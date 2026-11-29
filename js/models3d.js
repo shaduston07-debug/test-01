@@ -313,6 +313,44 @@ export function handPose(shape, side = 'both') {
 }
 const fists = () => handPose('Fist'), grips = () => handPose('Grip');
 
+// Hand controller (like Clip Studio's): a point in a triangle blends three hands — open and
+// spread, flat with the fingers together, closed fist — finger by finger (locked fingers keep
+// their weights), then each finger can be curled / spread on top. Left-hand degrees; the right
+// hand is mirrored. f = { w: [open, flat, fist], c: curl −1…1, s: spread −1…1 }
+export const HAND_FINGERS = FINGERS;
+const HC = {
+  open: { thumb: [[0, -42, 6], [0, 0, 4], [0, 0, 0]], index: [14, 0, 0, 0], middle: [4, 0, 0, 0], ring: [-7, 0, 0, 0], pinky: [-17, 0, 0, 0] },
+  flat: { thumb: [[0, -8, 0], [0, 0, -6], [0, 0, -4]], index: [2, 3, 3, 2], middle: [0, 3, 3, 2], ring: [-2, 3, 3, 2], pinky: [-4, 3, 3, 2] },
+  fist: { thumb: [[-35, -10, -20], [0, 0, -35], [0, 0, -30]], index: [3, 80, 100, 65], middle: [0, 82, 100, 65], ring: [-2, 84, 100, 65], pinky: [-5, 86, 100, 65] },
+};
+const SPREAD = { index: 1, middle: 0.35, ring: -0.45, pinky: -1 };
+export function fingerDegrees(fn, f) {
+  const [a, b, c] = f.w, out = {};
+  if (fn === 'thumb') {
+    for (let k = 0; k < 3; k++) {
+      const v = [0, 1, 2].map((i) => a * HC.open.thumb[k][i] + b * HC.flat.thumb[k][i] + c * HC.fist.thumb[k][i]);
+      if (k === 0) { v[0] -= 20 * f.c; v[1] -= 22 * f.s; } else v[2] -= (k === 1 ? 30 : 28) * f.c;
+      out['thumbL' + (k + 1)] = v;
+    }
+    return out;
+  }
+  const o = HC.open[fn], l = HC.flat[fn], x = HC.fist[fn];
+  const spread = a * o[0] + b * l[0] + c * x[0] + 16 * SPREAD[fn] * f.s;
+  for (let k = 1; k <= 3; k++) {
+    const bend = clamp(a * o[k] + b * l[k] + c * x[k] + f.c * [45, 55, 40][k - 1], -12, [95, 110, 80][k - 1]);
+    // spread fades as the finger closes (a fist's fingers lie side by side)
+    out[fn + 'L' + k] = [0, k === 1 ? spread * (1 - clamp(bend / 90, 0, 0.8)) : 0, -bend];
+  }
+  return out;
+}
+// stored pose values for one hand's fingers
+export function handFromState(side, st, only) {
+  let deg = {};
+  for (const fn of FINGERS) if (st[fn] && (!only || only.includes(fn))) Object.assign(deg, fingerDegrees(fn, st[fn]));
+  if (side === 'R') deg = mirrorPose(deg);
+  return poseFromDegrees(deg);
+}
+
 export const HUMAN_POSES = {
   Standing: {
     'Relaxed': {},

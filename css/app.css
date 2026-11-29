@@ -990,3 +990,9 @@ body.right-handed .tab3d { border-left: 1px solid var(--glass-edge); border-righ
 .hist-row small { opacity: 0.5; font-variant-numeric: tabular-nums; }
 .hist-row.cur { background: rgba(var(--accent-rgb), 0.22); box-shadow: inset 3px 0 0 var(--accent); }
 .hist-row.undone { opacity: 0.4; }
+.p3d-pad.p3d-hand { aspect-ratio: 290 / 190; }
+.hand-locks { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
+.hand-locks .chip { padding: 5px 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.06); color: inherit; font-size: 12px; }
+.hand-locks .chip.on { background: rgba(47,125,255,0.28); border-color: #2f7dff; }
+.hand-finger { padding: 2px 0 6px; border-bottom: 1px solid rgba(255,255,255,0.06); }
+.hand-zoom { display: flex; justify-content: flex-end; margin: 6px 0 2px; }

@@ -922,6 +922,7 @@ export function tool3d(app) {
         if (this.sel && !L.scene3d.objects.some((o) => o.id === this.sel)) { this.sel = null; this.joint = null; }
         await render3D(L, app.doc, 1); app.changed('active'); app.updateCtxBar && app.updateCtxBar();
         if (this.layer() === L) this.panelRefresh();
+        if (this.handRefresh) this.handRefresh();
         this.u3dButtons();
       })();
     },
@@ -980,6 +981,7 @@ export function tool3d(app) {
     },
     highlight(jointName) {
       const rt = runtimes.get(this.layer()); if (!rt) return;
+      { const m = this.handPick && /^(hand|thumb|index|middle|ring|pinky)([LR])\d?$/.exec(jointName || ''); if (m) this.handPick(m[2]); }
       for (const e of rt.objs.values()) if (e.figMat) {
         // skinned body: a blue overlay on the triangles that follow the selected joint
         const body = e.fig && e.fig.mesh;
@@ -1898,20 +1900,115 @@ export function tool3d(app) {
         ...(e.rig === 'human' ? [{ label: 'Import Clip Studio…', onClick: async () => { if (await this.importCsp()) { this.poseMenu(); } } }] : []),
         { label: 'Done', primary: true }], onClose: () => { fb.close(); this.commit('Pose preset', snap); this.redraw(1); } });
     },
+    // Hand window (like Clip Studio's hand setup): drag the dot in the triangle to blend open /
+    // flat / fist, lock fingers so the dot leaves them alone, fine-tune each finger's curl and
+    // spread, or start from a preset. Tapping a hand or finger on the figure picks that hand.
     handMenu() {
       const e = this.poseTarget(); if (!e || e.rig !== 'human') return;
-      const b = this.snapshot();
-      let side = 'both';
-      const sideSeg = h('div', { class: 'seg' }, ...[['both', 'Both'], ['L', 'Left'], ['R', 'Right']].map(([v, l]) => { const bt = h('button', { class: v === side ? 'on' : '', onclick: () => { side = v; for (const x of sideSeg.children) x.classList.remove('on'); bt.classList.add('on'); } }, l); return bt; }));
-      const grid = h('div', { class: 'lib3d-grid' });
-      for (const name of Object.keys(M.HAND_SHAPES)) grid.append(h('button', { class: 'lib3d-item', onclick: () => {
-        const hp = M.handPose(name, side), q = M.poseFromDegrees(hp);
-        const pose = { ...e.data.pose };
-        for (const k of Object.keys(pose)) if (/^(thumb|index|middle|ring|pinky)[LR]\d$/.test(k) && (side === 'both' || k.includes(side))) delete pose[k];
-        e.data.pose = name === 'Relaxed' ? pose : { ...pose, ...q };
-        syncObject(e); this.redraw(1);
-      } }, name));
-      dialog({ title: 'Hands', body: h('div', {}, sideSeg, grid, h('p', { class: 'hint' }, 'Fingers can also be posed one joint at a time: zoom in and tap a finger in Pose mode.')), actions: [{ label: 'Done', primary: true }], onClose: () => this.commit('Hand shape', b) });
+      const id = e.data.id, L0 = this.layer(), ent = () => { const rt = runtimes.get(L0); return (rt && rt.objs.get(id)) || e; }, F = M.HAND_FINGERS, NAMES = { thumb: 'Thumb', index: 'Index', middle: 'Middle', ring: 'Ring', pinky: 'Pinky' };
+      const locks = (this.handLocks ||= new Set());
+      const jSide = /[LR]\d?$/.test(this.joint || '') && /^(hand|thumb|index|middle|ring|pinky)/.test(this.joint) ? this.joint.match(/([LR])\d?$/)[1] : null;
+      let side = jSide || this.handSide || 'R';
+      const sides = () => (side === 'both' ? ['L', 'R'] : [side]);
+      const stOf = (s) => ((ent().data.hand ||= {})[s] ||= { pad: null, f: {} });
+      const cur = () => stOf(side === 'both' ? 'L' : side);
+      const write = (only) => this.edit('Hand', () => {
+        const x = ent(), pose = { ...x.data.pose };
+        for (const s of sides()) Object.assign(pose, M.handFromState(s, stOf(s).f, only));
+        x.data.pose = pose; syncObject(x);
+      });
+      // triangle: open at the top, flat bottom-left, fist bottom-right
+      const W = 290, Hh = 190, A = [W / 2, 20], B = [28, Hh - 22], C = [W - 28, Hh - 22];
+      const pad = h('canvas', { class: 'p3d-pad p3d-hand', width: W * 2, height: Hh * 2 });
+      const bary = (x, y) => {
+        const d = (B[1] - C[1]) * (A[0] - C[0]) + (C[0] - B[0]) * (A[1] - C[1]);
+        let a = ((B[1] - C[1]) * (x - C[0]) + (C[0] - B[0]) * (y - C[1])) / d, b = ((C[1] - A[1]) * (x - C[0]) + (A[0] - C[0]) * (y - C[1])) / d;
+        a = Math.max(0, a); b = Math.max(0, b); let c = Math.max(0, 1 - a - b); const t = a + b + c; return [a / t, b / t, c / t];
+      };
+      const draw = () => {
+        const x = pad.getContext('2d'); x.setTransform(2, 0, 0, 2, 0, 0); x.clearRect(0, 0, W, Hh);
+        x.fillStyle = 'rgba(0,0,0,0.28)'; x.fillRect(0, 0, W, Hh);
+        const g = x.createLinearGradient(0, A[1], 0, B[1]); g.addColorStop(0, 'rgba(120,150,255,0.30)'); g.addColorStop(1, 'rgba(120,150,255,0.10)');
+        x.fillStyle = g; x.strokeStyle = 'rgba(255,255,255,0.35)'; x.lineWidth = 1.5;
+        x.beginPath(); x.moveTo(...A); x.lineTo(...B); x.lineTo(...C); x.closePath(); x.fill(); x.stroke();
+        x.fillStyle = 'rgba(255,255,255,0.7)'; x.font = '11px system-ui'; x.textAlign = 'center';
+        x.fillText('Open', A[0], A[1] - 7); x.fillText('Flat', B[0] + 6, B[1] + 16); x.fillText('Fist', C[0] - 6, C[1] + 16);
+        const p = cur().pad;
+        if (p) {
+          const px = p[0] * A[0] + p[1] * B[0] + p[2] * C[0], py = p[0] * A[1] + p[1] * B[1] + p[2] * C[1];
+          x.fillStyle = '#2f7dff'; x.strokeStyle = '#fff'; x.lineWidth = 2; x.beginPath(); x.arc(px, py, 8, 0, Math.PI * 2); x.fill(); x.stroke();
+        }
+      };
+      const fromPad = (ev) => {
+        const r = pad.getBoundingClientRect(), w = bary((ev.clientX - r.left) / r.width * W, (ev.clientY - r.top) / r.height * Hh).map((v) => +v.toFixed(3));
+        const free = F.filter((f) => !locks.has(f)); if (!free.length) { toast('Every finger is locked'); return; }
+        for (const s of sides()) { const st = stOf(s); st.pad = w; for (const f of free) st.f[f] = { c: 0, s: 0, ...st.f[f], w }; }
+        draw(); write(free); refresh();
+      };
+      pad.addEventListener('pointerdown', (ev) => { pad.setPointerCapture(ev.pointerId); fromPad(ev); });
+      pad.addEventListener('pointermove', (ev) => { if (pad.hasPointerCapture(ev.pointerId)) fromPad(ev); });
+      // locks
+      const lockRow = h('div', { class: 'hand-locks' }, ...F.map((f) => {
+        const b = h('button', { class: 'chip' + (locks.has(f) ? ' on' : ''), title: 'Lock ' + NAMES[f] + ': the triangle leaves it as it is', onclick: () => { locks.has(f) ? locks.delete(f) : locks.add(f); b.classList.toggle('on', locks.has(f)); b.firstChild.textContent = locks.has(f) ? '🔒 ' : ''; } }, locks.has(f) ? '🔒 ' : '', NAMES[f]);
+        return b;
+      }));
+      // per finger fine-tuning
+      const sliders = {};
+      const fineSet = (f, key, v) => {
+        for (const s of sides()) { const st = stOf(s); st.f[f] = { w: st.pad || [0, 1, 0], c: 0, s: 0, ...st.f[f], [key]: v }; }
+        write([f]);
+      };
+      const pct = (v) => (v === 0 ? '0' : (v > 0 ? '+' : '−') + Math.abs(v) + '%');
+      const fine = h('div', {}, ...F.map((f) => {
+        const c = field(NAMES[f] + ' curl', { min: -100, max: 100, step: 1, value: 0, fmt: pct, onInput: (v) => fineSet(f, 'c', v / 100) });
+        const s = field(NAMES[f] + (f === 'thumb' ? ' out' : ' spread'), { min: -100, max: 100, step: 1, value: 0, fmt: pct, onInput: (v) => fineSet(f, 's', v / 100) });
+        sliders[f] = { c, s };
+        return h('div', { class: 'hand-finger' }, c, s);
+      }));
+      const refresh = () => { const st = cur(); for (const f of F) { const v = st.f[f] || {}; sliders[f].c.set(Math.round((v.c || 0) * 100)); sliders[f].s.set(Math.round((v.s || 0) * 100)); } };
+      // presets: the whole hand (locked fingers too, they're a starting point)
+      const presets = h('div', { class: 'lib3d-grid' }, ...Object.keys(M.HAND_SHAPES).map((name) => h('button', { class: 'lib3d-item', onclick: () => this.edit('Hand shape', () => {
+        const x = ent(), pose = { ...x.data.pose };
+        for (const s of sides()) {
+          for (const k of Object.keys(pose)) if (/^(thumb|index|middle|ring|pinky)[LR]\d$/.test(k) && k.includes(s)) delete pose[k];
+          if (name !== 'Relaxed') Object.assign(pose, M.poseFromDegrees(M.handPose(name, s)));
+          (x.data.hand ||= {})[s] = { pad: null, f: {} };
+        }
+        x.data.pose = pose; syncObject(x); draw(); refresh();
+      }) }, name)));
+      // a close look at the hand (the camera is put back with the second tap or on close);
+      // camera moves aren't undo steps
+      let camBack = null;
+      const aim = () => {
+        const x = ent(), L = this.layer(), sc = L.scene3d, s = side === 'both' ? 'R' : side, jh = x.joints && x.joints['hand' + s], jm = x.joints && x.joints['middle' + s + 1];
+        if (!jh) return;
+        x.node.updateMatrixWorld(true);
+        const c = jh.getWorldPosition(new T.Vector3()); if (jm) c.lerp(jm.getWorldPosition(new T.Vector3()), 0.6);
+        const pos = new T.Vector3(...sc.camera.pos), dir = pos.sub(new T.Vector3(...sc.camera.target)).normalize();
+        const dist = 0.26 * (x.fig && x.fig.H ? x.fig.H / 1.7 : 1) * (x.data.scale || 1) / Math.tan((sc.camera.fov * Math.PI / 180) / 2);
+        const b = this.snapshot(); sc.camera = { ...sc.camera, target: c.toArray(), pos: c.clone().add(dir.multiplyScalar(dist)).toArray() };
+        this.commit('Zoom camera', b); this.redraw(1);
+      };
+      const zoomBtn = h('button', { class: 'small-btn', onclick: () => {
+        const sc = this.layer().scene3d;
+        if (camBack) { const b = this.snapshot(); sc.camera = camBack; camBack = null; this.commit('Zoom camera', b); this.redraw(1); zoomBtn.textContent = 'Zoom to hand'; return; }
+        camBack = JSON.parse(JSON.stringify(sc.camera)); aim(); zoomBtn.textContent = 'Show whole figure';
+      } }, 'Zoom to hand');
+      const sideSeg = seg([['L', 'Left hand'], ['R', 'Right hand'], ['both', 'Both']], side, (v) => { side = this.handSide = v; draw(); refresh(); if (camBack) aim(); });
+      this.handPick = (s) => { if (side === s) return; side = this.handSide = s; for (const [i, b] of [...sideSeg.children].entries()) b.classList.toggle('on', ['L', 'R', 'both'][i] === s); draw(); refresh(); };
+      const body = h('div', { class: 'pop-body p3d' },
+        sideSeg, h('div', { class: 'hand-zoom' }, zoomBtn), pad,
+        h('div', { class: 'menu-section' }, 'Lock fingers'), lockRow,
+        h('p', { class: 'hint' }, 'Drag the dot to open or close the hand. Locked fingers stay as they are. Tap a hand on the figure to switch to it (left / right are the figure\'s own).'),
+        h('div', { class: 'menu-section' }, 'Each finger'), fine,
+        h('div', { class: 'menu-section' }, 'Presets'), presets,
+        h('p', { class: 'hint' }, 'For one joint at a time, zoom in and drag a finger\'s rings in Pose mode.'));
+      if (isFloating('3dhand')) closeFloat('3dhand');
+      const v0 = { ...app.view };
+      openFloating('3dhand', 'Hand', { width: 320, body, onClose: () => { this.handPick = null; this.handRefresh = null; if (camBack) { const b = this.snapshot(); this.layer().scene3d.camera = camBack; this.commit('Zoom camera', b); this.redraw(1); } this.slideView(v0); } });
+      this.handRefresh = () => { draw(); refresh(); };
+      draw(); refresh();
+      requestAnimationFrame(() => this.figureAside());
     },
     mirrorPose() { const e = this.poseTarget(); if (!e || e.rig !== 'human') return; const b = this.snapshot(); e.data.pose = M.mirrorStored(e.data.pose || {}); syncObject(e); this.commit('Mirror pose', b); this.redraw(1); },
     resetPose() { const e = this.poseTarget(); if (!e) return; const b = this.snapshot(); e.data.pose = {}; syncObject(e); this.commit('Reset pose', b); this.redraw(1); },
