@@ -128,68 +128,126 @@ async function headCommit(full, branch) {
   if (r.status) return null; // empty repository
   return r.object.sha;
 }
-// upload every canvas that changed since its last upload; returns how many were uploaded
+// Files go up one at a time and are committed every ~40 MB, so a slow or broken connection
+// keeps what already went up. A file bigger than PART is stored as numbered parts
+// (name.part-1-of-3 …): GitHub refuses very large uploads. 3D library items (downloaded models,
+// Clip Studio poses and bodies, saved figures) are one file each, uploaded when added or changed.
+const PART = 24e6, BATCH = 40e6;
+const assetPath = (id) => 'library3d/' + String(id).replace(/[^\w.-]+/g, '_') + '.inkwellbackup';
+const assetSig = (a) => [a.size || (a.bytes && a.bytes.byteLength) || 0, a.added || 0, a.name || '', a.updated || 0, JSON.stringify(a.data || a.pose || '').length].join(':');
+const PARTS = /^(.*\.inkwellbackup)\.part-(\d+)-of-(\d+)$/;
+
+// upload every canvas (and library file) that changed since its last upload; returns how many
+// canvases were uploaded
 export async function cloudBackup(metas, { force = false, onProgress } = {}) {
   const s = state(), c = s.cloud; if (!c || !c.repo) return 0;
   const { full, branch } = c.full ? c : await testCloud(c.repo);
-  const done = c.done || {};
+  const done = c.done || {}, doneAssets = c.assets || {};
   const todo = metas.filter((m) => force || !(done[m.id] >= m.updated));
   // brushes, fonts, palettes and settings: uploaded when they changed
   const libSig = await librarySignature();
   const libTodo = force || libSig !== c.lib;
-  if (!todo.length && !libTodo) return 0;
+  const assets = await Backup.myAssets();
+  const assetTodo = assets.filter((a) => force || doneAssets[a.id] !== assetSig(a));
+  const assetGone = Object.keys(doneAssets).filter((id) => !assets.some((a) => a.id === id));
+  if (!todo.length && !libTodo && !assetTodo.length && !assetGone.length) return 0;
   let parent = await headCommit(full, branch);
   if (!parent) { // an empty repository needs a first commit before the Git Data API works
-    await gh(`/repos/${full}/contents/README.md`, { method: 'PUT', body: JSON.stringify({ message: 'Inkwell Studio backups', content: btoa(unescape(encodeURIComponent('Automatic backups from Inkwell Studio. Each file in canvases/ is one canvas; restore it with Gallery › Backup › Restore from cloud, or Import.\n'))), branch }) });
+    await gh(`/repos/${full}/contents/README.md`, { method: 'PUT', body: JSON.stringify({ message: 'Inkwell Studio backups', content: btoa(unescape(encodeURIComponent('Automatic backups from Inkwell Studio. Each file in canvases/ is one canvas, library3d/ holds your 3D library; restore it with Gallery › Backup › Restore from cloud.\n'))), branch }) });
     parent = await headCommit(full, branch);
   }
-  const baseTree = (await gh(`/repos/${full}/git/commits/${parent}`)).tree.sha;
-  const tree = [];
+  // what is there now (to replace a file's old parts, or a whole file with parts)
+  const existing = await gh(`/repos/${full}/git/trees/${branch}?recursive=1`).then((r) => (r.tree || []).map((e) => e.path)).catch(() => []);
+  let tree = [], pending = 0, nDone = 0;
+  const newDone = {}, newAssets = {};
+  const flush = async (msg) => {
+    if (!tree.length) return;
+    const baseTree = (await gh(`/repos/${full}/git/commits/${parent}`)).tree.sha;
+    const t = await gh(`/repos/${full}/git/trees`, { method: 'POST', body: JSON.stringify({ base_tree: baseTree, tree }) });
+    const commit = await gh(`/repos/${full}/git/commits`, { method: 'POST', body: JSON.stringify({ message: msg, tree: t.sha, parents: [parent] }) });
+    await gh(`/repos/${full}/git/refs/heads/${branch}`, { method: 'PATCH', body: JSON.stringify({ sha: commit.sha }) });
+    parent = commit.sha; tree = []; pending = 0;
+    // remember what is safely in the cloud now
+    const s2 = state(); s2.cloud = { ...s2.cloud, full, branch, done: { ...(s2.cloud.done || {}), ...newDone }, assets: { ...(s2.cloud.assets || {}), ...newAssets } }; s2.lastCloud = Date.now(); save(s2);
+  };
+  const put = async (path, blob) => {
+    const n = blob.size > PART ? Math.ceil(blob.size / PART) : 1;
+    const names = n === 1 ? [path] : Array.from({ length: n }, (_, k) => `${path}.part-${k + 1}-of-${n}`);
+    for (let k = 0; k < n; k++) {
+      const piece = n === 1 ? blob : blob.slice(k * PART, (k + 1) * PART);
+      const sha = (await gh(`/repos/${full}/git/blobs`, { method: 'POST', body: JSON.stringify({ content: await b64(piece), encoding: 'base64' }) })).sha;
+      tree.push({ path: names[k], mode: '100644', type: 'blob', sha });
+    }
+    // old copies of this file in another shape go
+    for (const p of existing) if ((p === path || (PARTS.exec(p) || [])[1] === path) && !names.includes(p)) tree.push({ path: p, mode: '100644', type: 'blob', sha: null });
+    pending += blob.size;
+  };
   let i = 0;
+  const total = todo.length + assetTodo.length + (libTodo ? 1 : 0);
   for (const m of todo) {
-    i++; onProgress && onProgress(`Uploading ${i} / ${todo.length}: ${m.name}`);
+    onProgress && onProgress(`Uploading ${++i} / ${total}: ${m.name}`);
     const { blob } = await Backup.buildBackup({ onlyIds: [m.id] });
-    if (blob.size > 95e6) { console.warn('canvas too big for GitHub', m.name); continue; }
-    const sha = (await gh(`/repos/${full}/git/blobs`, { method: 'POST', body: JSON.stringify({ content: await b64(blob), encoding: 'base64' }) })).sha;
-    tree.push({ path: `canvases/${m.id}.inkwellbackup`, mode: '100644', type: 'blob', sha });
+    await put(`canvases/${m.id}.inkwellbackup`, blob);
+    newDone[m.id] = m.updated; nDone++;
+    if (pending > BATCH) await flush(`Backup (canvases so far: ${nDone})`);
+  }
+  for (const a of assetTodo) {
+    onProgress && onProgress(`Uploading ${++i} / ${total}: 3D library · ${a.name || a.id}`);
+    const { blob } = await Backup.buildBackup({ assetList: [a] });
+    await put(assetPath(a.id), blob);
+    newAssets[a.id] = assetSig(a);
+    if (pending > BATCH) await flush('Backup (3D library)');
+  }
+  for (const id of assetGone) {
+    for (const p of existing) if (p === assetPath(id) || (PARTS.exec(p) || [])[1] === assetPath(id)) tree.push({ path: p, mode: '100644', type: 'blob', sha: null });
+    newAssets[id] = undefined;
   }
   if (libTodo) {
-    onProgress && onProgress('Uploading brushes, fonts, palettes and settings');
-    const { blob } = await Backup.buildBackup({ library: true });
-    const sha = (await gh(`/repos/${full}/git/blobs`, { method: 'POST', body: JSON.stringify({ content: await b64(blob), encoding: 'base64' }) })).sha;
-    tree.push({ path: 'library.inkwellbackup', mode: '100644', type: 'blob', sha });
+    onProgress && onProgress(`Uploading ${++i} / ${total}: brushes, fonts, palettes and settings`);
+    const { blob } = await Backup.buildBackup({ library: true, library3d: false });
+    await put('library.inkwellbackup', blob);
   }
   // a readable list of what is in the backup
   const all = { ...(c.names || {}) }; for (const m of metas) all[m.id] = m.name;
   const listing = JSON.stringify(Object.entries(all).map(([id, name]) => ({ id, name, file: `canvases/${id}.inkwellbackup` })), null, 1);
   tree.push({ path: 'canvases.json', mode: '100644', type: 'blob', content: listing });
-  const t = await gh(`/repos/${full}/git/trees`, { method: 'POST', body: JSON.stringify({ base_tree: baseTree, tree }) });
-  const commit = await gh(`/repos/${full}/git/commits`, { method: 'POST', body: JSON.stringify({ message: `Backup ${todo.length} canvas${todo.length === 1 ? '' : 'es'}`, tree: t.sha, parents: [parent] }) });
-  await gh(`/repos/${full}/git/refs/heads/${branch}`, { method: 'PATCH', body: JSON.stringify({ sha: commit.sha }) });
-  const s2 = state(); s2.cloud = { ...s2.cloud, full, branch, names: all, lib: libSig, done: { ...(s2.cloud.done || {}), ...Object.fromEntries(todo.map((m) => [m.id, m.updated])) } }; s2.lastCloud = Date.now(); save(s2);
+  await flush(`Backup ${todo.length} canvas${todo.length === 1 ? '' : 'es'}${assetTodo.length ? ` and ${assetTodo.length} 3D library item${assetTodo.length === 1 ? '' : 's'}` : ''}`);
+  const s2 = state(); s2.cloud = { ...s2.cloud, names: all, lib: libSig, assets: Object.fromEntries(Object.entries(s2.cloud.assets || {}).filter(([, v]) => v)) }; save(s2);
   return todo.length;
 }
-// changes whenever a brush, font or palette is added, edited or removed
+// changes whenever a brush, font or palette is added, edited or removed (the 3D library is
+// tracked item by item)
 async function librarySignature() {
   const parts = [];
-  for (const name of ['brushes', 'fonts', 'assets']) { const recs = await store.dumpStore(name).catch(() => []); parts.push(name, recs.length, JSON.stringify(recs, (k, v) => (v instanceof Blob ? v.size : v instanceof ArrayBuffer ? v.byteLength : v)).length); }
+  for (const name of ['brushes', 'fonts']) { const recs = await store.dumpStore(name).catch(() => []); parts.push(name, recs.length, JSON.stringify(recs, (k, v) => (v instanceof Blob ? v.size : v instanceof ArrayBuffer ? v.byteLength : v)).length); }
   for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith('inkwell:') && !/^inkwell:(autobackup|learn\.|color|lastManualBackup|penSeen|penHasPressure|mig\.)/.test(k)) parts.push(k, (localStorage.getItem(k) || '').length); }
   return parts.join('|');
 }
-// every canvas file in the cloud backup, newest first
+// every backup file in the cloud (a file kept in parts is one entry with all its parts)
 export async function listCloud() {
   const s = state(), c = s.cloud; if (!c || !c.repo) throw new Error('Cloud backup is not set up');
   const { full, branch } = c.full ? c : await testCloud(c.repo);
   const r = await gh(`/repos/${full}/git/trees/${branch}?recursive=1`, { allow: [404, 409] });
   if (r.status) return [];
-  return r.tree.filter((e) => /^(canvases\/.*|library)\.inkwellbackup$/.test(e.path)).map((e) => ({ ...e, full, name: (c.names || {})[e.path.slice(9, -14)] || e.path }));
+  const files = new Map();
+  for (const e of r.tree) {
+    const pm = PARTS.exec(e.path), path = pm ? pm[1] : e.path;
+    if (!/^(canvases\/.*|library3d\/.*|library)\.inkwellbackup$/.test(path)) continue;
+    const f = files.get(path) || { path, full, parts: [], name: path.startsWith('canvases/') ? ((c.names || {})[path.slice(9, -14)] || path) : path.startsWith('library3d/') ? '3D library item' : 'Brushes, fonts and settings' };
+    if (pm) f.parts[+pm[2] - 1] = { sha: e.sha, of: +pm[3] }; else f.sha = e.sha;
+    files.set(path, f);
+  }
+  // the 3D library first, so canvases that use it find it; then the canvases; settings last
+  const rank = (p) => (p.startsWith('library3d/') ? 0 : p.startsWith('canvases/') ? 1 : 2);
+  return [...files.values()].filter((f) => f.sha || (f.parts.length && f.parts.length === f.parts[0].of && f.parts.every(Boolean))).sort((a, b) => rank(a.path) - rank(b.path));
 }
 export async function restoreCloud({ onProgress } = {}) {
   const files = await listCloud();
-  let n = 0;
+  let n = 0, k = 0;
   for (const f of files) {
-    onProgress && onProgress(`Restoring ${n + 1} / ${files.length}: ${f.name}`);
-    const blob = await gh(`/repos/${f.full}/git/blobs/${f.sha}`, { raw: true });
+    onProgress && onProgress(`Restoring ${++k} / ${files.length}: ${f.name}`);
+    const blob = f.sha ? await gh(`/repos/${f.full}/git/blobs/${f.sha}`, { raw: true })
+      : new Blob(await Promise.all(f.parts.map((p) => gh(`/repos/${f.full}/git/blobs/${p.sha}`, { raw: true }))));
     const r = await Backup.importBackup(blob);
     n += r.canvases;
   }
