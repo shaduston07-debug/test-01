@@ -935,6 +935,7 @@ async function modelThumb(layer, gen) {
 
 export function tool3d(app) {
   APP = app;
+  MH.setHitboxes(!(app.settings && app.settings.hitboxes3d === false));
   const t = {
     // 'object' works like Clip Studio's Object tool: tap to select a model (tap again on a body part
     // for its joint), drag the manipulator, drag a hand / foot of the selected figure (IK), drag
@@ -1415,6 +1416,10 @@ export function tool3d(app) {
       syncObject(g.e);
     },
     _rt() { return runtimes.get(this.layer()); }, // (tests)
+    // every figure on every 3D layer takes its pose again (after a setting that changes how poses show)
+    resyncFigures() {
+      for (const L of (app.doc ? app.doc.items : [])) { const rt = L.type === '3d' && runtimes.get(L); if (!rt) continue; for (const e of rt.objs.values()) if (e.joints) syncObject(e); render3D(L, app.doc, 1).then(() => app.requestRender()).catch(() => {}); }
+    },
     // a joint's move arrow: that part is pulled to a new place and the joints above it bend to
     // reach it (hands and feet use the arm / leg IK; others turn up to two joints above them)
     moveJoint(g, d) {
@@ -1612,6 +1617,7 @@ export function tool3d(app) {
       if (e.joints) {
         out.push(sec('Pose', grid(btn('Poses…', () => this.poseMenu()), human && btn('Hands…', () => this.handMenu()), human && btn('Mirror', () => this.mirrorPose()), human && btn('BVH…', () => this.bvhMenu()), btn('Reset pose', () => this.resetPose())),
           human && switchRow('IK (drag a hand / foot to move the limb)', this.ik, (v) => { this.ik = v; app.updateCtxBar(); }),
+          human && switchRow('Hit boxes: body parts touch, never pass through each other', app.settings.hitboxes3d !== false, (v) => { app.settings.hitboxes3d = v; store.prefs.set('settings', app.settings); MH.setHitboxes(v); this.resyncFigures(); }),
           field('Sensitivity', { min: 0.2, max: 1.5, step: 0.05, value: app.settings.sens3d ?? 0.6, fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => { app.settings.sens3d = v; app.applySettings(); } }),
           field('Pose drag sensitivity', { min: 0.25, max: 2, step: 0.05, value: app.settings.sensPose ?? 1, fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => { app.settings.sensPose = v; app.applySettings(); } }),
           switchRow('Fine rotation (¼ speed)', !!this.fineRot, (v) => { this.fineRot = v; store.prefs.set('fineRot', v); }),

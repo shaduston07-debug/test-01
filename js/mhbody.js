@@ -868,6 +868,9 @@ export function geometricRigMap(node) {
 let planarBuf = null;
 const PLANAR_MAP = { pelvis: 'pelvis_torsoControl', spine: 'lumbar2', chest: 'ribcage', neck: 'neck1', head: 'head',
   clav: 'clavicle', shoulder: 'upperArm', elbow: 'foreArm', hand: 'hand', hip: 'thigh', knee: 'calf', foot: 'footControl', toe: 'footToes' };
+// hit boxes on (Settings › 3D): body parts of the planar figures don't pass through each other
+let HITBOXES = true;
+export function setHitboxes(on) { HITBOXES = on !== false; }
 export const CAVE_IN = ['breast', 'breastSize', 'butt', 'buttSize', 'chest', 'traps', 'muscle'];
 export const PLANAR_DEFAULT = { armLen: 0.5, legLen: 0.5, muscle: 0.5, define: 0.5, fat: 0.5, chest: 0.5, breast: 0.5, breastSize: 0.5, waist: 0.5, hips: 0.5, butt: 0.5, buttSize: 0.5, shoulders: 0.5, traps: 0.5, neck: 0.5, head: 0.5, arms: 0.5, forearms: 0.5, wrist: 0.5, hands: 0.5, thighs: 0.5, calves: 0.5, feet: 0.5 };
 export async function buildPlanar(body = {}, color = '#c9c6c1') {
@@ -1061,6 +1064,75 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
     nb.n2.quaternion.copy(pW.invert().multiply(n2W2)); nb.n2.updateMatrixWorld(true);
     nb.hd.quaternion.copy(n2W2.clone().invert().multiply(w0)); nb.hd.updateMatrixWorld(true);
   };
+  // ── hit boxes ── every body part is a simple solid (a ball for the head, tubes for the rest);
+  // after each pose an arm or leg that would pass into another part turns back at its own joint
+  // (shoulder, elbow, hip, knee) just far enough to touch it. Sizes come from body proportions,
+  // and each pair is allowed as close as it already is in the figure's own standing pose.
+  const hit = (() => {
+    const B = (n) => boneBy(n); const need = ['ribcage', 'lumbar2', 'neck1', 'head', 'thigh.L', 'thigh.R', 'calf.L', 'calf.R', 'upperArm.L', 'upperArm.R', 'foreArm.L', 'foreArm.R', 'hand.L', 'hand.R'];
+    if (need.some((n) => !B(n))) return null;
+    const P = (bn) => bn.getWorldPosition(new T.Vector3());
+    const tip = (S, a, b) => () => { const A = P(B(a + '.' + S)), C = B(b + '.' + S) ? P(B(b + '.' + S)) : null; return C || A; };
+    // a part: two ends (functions of the current bones), radius as a share of the body height,
+    // the bone that turns it out of the way (and the joint it turns about), and its group
+    const parts = [];
+    const add = (name, a, b, r, mover, group) => parts.push({ name, a, b, r, mover, group });
+    const mid = (x, y) => () => P(B(x)).add(P(B(y))).multiplyScalar(0.5);
+    add('hips', () => P(B('thigh.L')), () => P(B('thigh.R')), 0.072, null, 'body');
+    add('belly', mid('thigh.L', 'thigh.R'), () => P(B('lumbar2')), 0.085, null, 'body');
+    add('chest', () => P(B('lumbar2')), () => P(B('neck1')), 0.088, null, 'body');
+    add('neck', () => P(B('neck1')), () => P(B('head')), 0.032, null, 'head');
+    for (const S of ['L', 'R']) {
+      add('upperArm' + S, () => P(B('upperArm.' + S)), () => P(B('foreArm.' + S)), 0.03, B('upperArm.' + S), 'arm' + S);
+      add('foreArm' + S, () => P(B('foreArm.' + S)), () => P(B('hand.' + S)), 0.026, B('foreArm.' + S), 'arm' + S);
+      add('hand' + S, () => P(B('hand.' + S)), B('middle1.' + S) ? () => P(B('middle1.' + S)) : () => P(B('hand.' + S)), 0.028, B('foreArm.' + S), 'arm' + S);
+      add('thigh' + S, () => P(B('thigh.' + S)), () => P(B('calf.' + S)), 0.058, B('thigh.' + S), 'leg' + S);
+      add('shin' + S, () => P(B('calf.' + S)), B('footArch.' + S) ? () => P(B('footArch.' + S)) : () => P(B('calf.' + S)), 0.042, B('calf.' + S), 'leg' + S);
+    }
+    // which parts are checked against which: arms against everything but their own arm; legs
+    // against the other leg and the chest; the head (a ball) against the arms is done above
+    const pairs = [];
+    for (const m of parts) for (const o of parts) {
+      if (!m.mover || m === o || m.group === o.group) continue;
+      const arm = /^arm/.test(m.group), leg = /^leg/.test(m.group);
+      if (leg && !(/^leg/.test(o.group) || o.name === 'chest')) continue;
+      if (arm && /^leg/.test(o.group) && !/thigh/.test(o.name)) continue;
+      if (o.mover && pairs.some((q) => q.m === o && q.o === m)) continue; // two moving parts: once, both give way
+      pairs.push({ m, o });
+    }
+    return { parts, pairs, upLen0: P(B('upperArm.L')).distanceTo(P(B('foreArm.L'))) };
+  })();
+  // closest points of two segments
+  const segSeg = (p1, q1, p2, q2) => {
+    const d1 = q1.clone().sub(p1), d2 = q2.clone().sub(p2), r = p1.clone().sub(p2), a = d1.dot(d1), e = d2.dot(d2), f = d2.dot(r);
+    let s2 = 0, t2 = 0;
+    if (a <= 1e-12 && e <= 1e-12) { s2 = t2 = 0; }
+    else if (a <= 1e-12) { t2 = Math.max(0, Math.min(1, f / e)); }
+    else { const c = d1.dot(r); if (e <= 1e-12) { s2 = Math.max(0, Math.min(1, -c / a)); } else { const b2 = d1.dot(d2), den = a * e - b2 * b2; s2 = den > 1e-12 ? Math.max(0, Math.min(1, (b2 * f - c * e) / den)) : 0; t2 = (b2 * s2 + f) / e; if (t2 < 0) { t2 = 0; s2 = Math.max(0, Math.min(1, -c / a)); } else if (t2 > 1) { t2 = 1; s2 = Math.max(0, Math.min(1, (b2 - c) / a)); } } }
+    const A = p1.clone().add(d1.multiplyScalar(s2)), B2 = p2.clone().add(d2.multiplyScalar(t2));
+    return { A, B: B2, d: A.distanceTo(B2) };
+  };
+  // allowed distance for each pair: touching, or as close as they already are standing
+  if (hit) { node.updateMatrixWorld(true); const H0w = hit.upLen0 / 0.186; for (const q of hit.pairs) { const rest = segSeg(q.m.a(), q.m.b(), q.o.a(), q.o.b()).d; q.allow0 = Math.min(q.m.r + q.o.r, (rest / H0w) * 0.97); } }
+  const hitboxes = () => {
+    if (!hit || !HITBOXES) return;
+    const Hw = hit.parts.find((x) => x.name === 'upperArmL').a().distanceTo(hit.parts.find((x) => x.name === 'upperArmL').b()) / 0.186;
+    for (let it = 0; it < 3; it++) {
+      let moved = false;
+      for (const q of hit.pairs) {
+        const c = segSeg(q.m.a(), q.m.b(), q.o.a(), q.o.b()), allow = q.allow0 * Hw, need = allow - c.d;
+        if (need <= 1e-4 * Hw) continue;
+        const n = c.d > 1e-9 ? c.A.clone().sub(c.B).normalize() : new T.Vector3(0, 1, 0);
+        const share = q.o.mover ? 0.5 : 1;
+        for (const [part, pt, dir] of [[q.m, c.A, n], ...(q.o.mover ? [[q.o, c.B, n.clone().negate()]] : [])]) {
+          const piv = part.mover.getWorldPosition(new T.Vector3());
+          turnBone(part.mover, piv, pt, pt.clone().add(dir.clone().multiplyScalar(need * share * 1.03)), 20 * Math.PI / 180);
+        }
+        moved = true;
+      }
+      if (!moved) break;
+    }
+  };
   fig.drive = () => {
     drive0();
     bendNeck();
@@ -1092,6 +1164,7 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
       a.up.updateMatrixWorld(true);
     }
     keepApart();
+    hitboxes();
   };
   // at rest the figure stands the way it was modelled (arms relaxed, palms in), not in the
   // generic rest pose, which twisted its forearms
