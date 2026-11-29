@@ -48,3 +48,9 @@ The wrist's skin weights (a gradual hand / forearm blend from about a third of t
 the forearm) and the forearm twist sharing follow "FREE [FPS Arms] GameReady - RIGGED" by bamenwo05
 (CC Attribution 4.0, https://sketchfab.com/3d-models/free-fps-arms-gameready-rigged-296d30fc705b4dff85c2c8a2d2724e7f),
 used as a reference only (none of its geometry is included).
+
+The planar figures' hand shapes (fist, relaxed, open, grab and the shapes made from them, in
+js/models3d.js PLANAR_HAND_SHAPES) are copied from the finger poses in "Fists (2025) | First Person
+Animations" by 1Matzh (CC Attribution 4.0,
+https://sketchfab.com/3d-models/fists-2025-first-person-animations-c7e8f959c4094be991b02213d4e66c20):
+each finger segment's direction relative to the palm in the Punch_R, Idle, Inspect and Take_Loop frames.
