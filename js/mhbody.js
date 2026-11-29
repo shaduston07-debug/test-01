@@ -1405,6 +1405,8 @@ function shapePlanar(mesh, b, H, inPlace = false) {
       const wSkip = wOf(i, (n) => /^(head|neck|hand|thumb|index|middle|ring|pinky|foot|toe)/.test(n), 'k11');
       let w = (1 - Math.min(1, wSkip)) * (roundPts[i] ? 0 : 1);
       if (b.sex !== 'male' && w > 0) { v.fromBufferAttribute(P, i); for (const sd2 of ['L', 'R']) { const brp = lm['breast' + sd2]; if (brp) { const dd = Math.hypot(v.x - brp.x, v.y - brp.y); w *= sst(0.06 * H, 0.085 * H, dd); if (dd < 0.075 * H && v.z > brp.z - 0.06 * H) roundPts[i] = 1; } } } // breasts stay smooth
+      // the seat stays round too: definition would cut it into flat planes
+      if (w > 0) { v.fromBufferAttribute(P, i); for (const sd2 of ['L', 'R']) { const bt = lm['butt' + sd2]; if (bt && v.z * fwd < J.pelvis_torsoControl.z * fwd) { const dd = Math.hypot(v.x - bt.x, (v.y - bt.y) * 0.8); w *= sst(0.07 * H, 0.1 * H, dd); if (dd < 0.08 * H) roundPts[i] = 1; } } }
       if (w < 0.01) continue;
       const k = keyOf[i];
       P.setXYZ(i, P.getX(i) + detail[k * 3] * kD * w, P.getY(i) + detail[k * 3 + 1] * kD * w, P.getZ(i) + detail[k * 3 + 2] * kD * w);
