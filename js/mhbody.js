@@ -954,8 +954,29 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
   node.updateMatrixWorld(true);
   const armDir = (a, out) => out.copy(a.fo.getWorldPosition(new T.Vector3())).sub(a.up.getWorldPosition(new T.Vector3())).normalize().applyQuaternion(a.cl.parent.getWorldQuaternion(new T.Quaternion()).invert());
   for (const a of arms) a.rest = armDir(a, new T.Vector3()); // the model's own arms (relaxed, down)
+  // a twisted hand turns the lower forearm half as much (the forearm's own twist bone), the way the
+  // radius rolls over the ulna, instead of wringing the wrist
+  const twists = ['L', 'R'].map((S) => ({ fo: boneBy('foreArm.' + S), fr: boneBy('foreArm_rotate.' + S), hd: boneBy('hand.' + S) })).filter((a) => a.fo && a.fr && a.hd && a.fr !== a.hd);
+  for (const a of twists) {
+    const foW = a.fo.getWorldQuaternion(new T.Quaternion());
+    a.frRest = a.fr.quaternion.clone();
+    a.rel0 = foW.clone().invert().multiply(a.hd.getWorldQuaternion(new T.Quaternion()));
+    a.axis = a.hd.getWorldPosition(new T.Vector3()).sub(a.fo.getWorldPosition(new T.Vector3())).applyQuaternion(foW.clone().invert()).normalize();
+    a.under = false; for (let o = a.hd.parent; o; o = o.parent) if (o === a.fr) a.under = true;
+  }
   fig.drive = () => {
     drive0();
+    for (const a of twists) {
+      a.fr.quaternion.copy(a.frRest); a.fr.updateMatrixWorld(true);
+      const foW = a.fo.getWorldQuaternion(new T.Quaternion()), hdW = a.hd.getWorldQuaternion(new T.Quaternion());
+      const D = foW.clone().invert().multiply(hdW).multiply(a.rel0.clone().invert());
+      const pr = a.axis.clone().multiplyScalar(D.x * a.axis.x + D.y * a.axis.y + D.z * a.axis.z);
+      const tw = new T.Quaternion(pr.x, pr.y, pr.z, D.w); if (tw.lengthSq() < 1e-10) continue; tw.normalize();
+      const half = new T.Quaternion().slerp(tw, 0.5), wHalf = foW.clone().multiply(half).multiply(foW.clone().invert());
+      const frW = a.fr.getWorldQuaternion(new T.Quaternion()), pW = a.fr.parent.getWorldQuaternion(new T.Quaternion());
+      a.fr.quaternion.copy(pW.invert().multiply(wHalf.multiply(frW))); a.fr.updateMatrixWorld(true);
+      if (a.under) { a.hd.quaternion.copy(a.hd.parent.getWorldQuaternion(new T.Quaternion()).invert().multiply(hdW)); a.hd.updateMatrixWorld(true); }
+    }
     for (const f of feet) {
       tmp.copy(f.bone.parent.matrixWorld).invert().multiply(f.joint.matrixWorld).multiply(f.off);
       tmp.decompose(f.bone.position, f.bone.quaternion, sc);
@@ -1084,7 +1105,7 @@ function fitPlanarHands(mesh, ref) {
   const add = []; const tris = [];
   let keep = new Uint8Array(idx0.length / 3).fill(1);
   const spineX = (() => { const k = names.indexOf('ribcage'); return k < 0 ? 0 : new T.Vector3().setFromMatrixPosition(inverses[k].clone().invert()).applyMatrix4(bindInv).x; })();
-  let done = 0;
+  let done = 0; const wristInfo = [];
   const figH = (() => { let lo = Infinity, hi2 = -Infinity; for (let i = 0; i < P0.count; i++) { const y = P0.getY(i); if (y < lo) lo = y; if (y > hi2) hi2 = y; } return hi2 - lo; })();
   for (const S of ['L', 'R']) {
     const hi = names.indexOf('hand.' + S); if (hi < 0) continue;
@@ -1191,23 +1212,49 @@ function fitPlanarHands(mesh, ref) {
       return made.get(key);
     };
     for (let t = 0; t < RF.length / 3; t++) { const a = vert(RF[t * 3], t), b = vert(RF[t * 3 + 1], t), c = vert(RF[t * 3 + 2], t); tris.push(...(mirror ? [a, c, b] : [a, b, c])); }
-    // stitch: the forearm's open edge to the new hand's wrist ring, both walked round the wrist
+    // stitch: the forearm's open edge to the new hand's wrist ring, with two rings in between so
+    // the wrist bends in a curve instead of folding at one line
     const ang = (p, c) => { const v = p.clone().sub(c); return Math.atan2(v.dot(tdir), v.dot(bdir)); };
     const ringN = ref.ring.map((i) => NP[i]), nc = ringN.reduce((t, p) => t.add(p.clone()), new T.Vector3()).divideScalar(ringN.length);
     const A = oldRing.map((i) => ({ p: pos(i), src: i, skin: null, a: ang(pos(i), oc) })).sort((x, y) => x.a - y.a);
     const B = ref.ring.map((i) => ({ p: NP[i], src: donor, skin: skins[i], a: ang(NP[i], nc) })).sort((x, y) => x.a - y.a);
+    // a ring's point at any angle round the wrist (along its polygon)
+    const onRing = (R, c, th) => {
+      for (let k = 0; k < R.length; k++) {
+        const a0 = R[k], a1 = R[(k + 1) % R.length]; let lo = a0.a, hi2 = a1.a; if (hi2 <= lo) hi2 += 2 * Math.PI;
+        let t2 = th; if (t2 < lo) t2 += 2 * Math.PI;
+        if (t2 >= lo && t2 <= hi2) { const f = (t2 - lo) / (hi2 - lo || 1); return a0.p.clone().lerp(a1.p, f); }
+      }
+      return R[0].p.clone();
+    };
+    const N = Math.max(A.length, B.length), rings = [A];
+    for (const f of [1 / 3, 2 / 3]) {
+      const R = [];
+      for (let k = 0; k < N; k++) { const th = -Math.PI + (k + 0.5) * 2 * Math.PI / N; const p = onRing(A, oc, th).lerp(onRing(B, nc, th), f); R.push({ p, src: oldRing[0], skin: [[hi, 1]], a: th }); }
+      rings.push(R);
+    }
+    rings.push(B);
     const bridgeV = (q) => { const idx = P0.count + add.length; add.push({ src: q.src, p: q.p, n: null, skin: q.skin, own: q.skin == null }); return idx; };
-    let i = 0, j = 0; const nA = A.length, nB = B.length, mid = oc.clone().add(origin).multiplyScalar(0.5), bt = [];
-    const aAt = (k) => A[k % nA].a + 2 * Math.PI * Math.floor(k / nA), bAt = (k) => B[k % nB].a + 2 * Math.PI * Math.floor(k / nB);
-    while (i < nA || j < nB) {
-      const a0 = A[i % nA], b0 = B[j % nB];
-      if (j >= nB || (i < nA && aAt(i + 1) < bAt(j + 1))) { bt.push([a0, A[(i + 1) % nA], b0]); i++; } else { bt.push([a0, B[(j + 1) % nB], b0]); j++; }
-    }
-    for (const [x, y, z] of bt) {
-      let n = y.p.clone().sub(x.p).cross(z.p.clone().sub(x.p)); const out = x.p.clone().add(y.p).add(z.p).divideScalar(3).sub(mid); out.sub(d.clone().multiplyScalar(out.dot(d)));
-      let o = [x, y, z]; if (n.dot(out) < 0) { o = [x, z, y]; n.negate(); }
-      const vs = o.map(bridgeV); n.normalize(); for (const v of vs) add[v - P0.count].n = n.clone(); tris.push(...vs);
-    }
+    const mid = oc.clone().add(origin).multiplyScalar(0.5);
+    const zip = (A2, B2) => {
+      const bt = []; let i = 0, j = 0; const nA = A2.length, nB = B2.length;
+      const aAt = (k) => A2[k % nA].a + 2 * Math.PI * Math.floor(k / nA), bAt = (k) => B2[k % nB].a + 2 * Math.PI * Math.floor(k / nB);
+      while (i < nA || j < nB) {
+        const a0 = A2[i % nA], b0 = B2[j % nB];
+        if (j >= nB || (i < nA && aAt(i + 1) < bAt(j + 1))) { bt.push([a0, A2[(i + 1) % nA], b0]); i++; } else { bt.push([a0, B2[(j + 1) % nB], b0]); j++; }
+      }
+      for (const [x, y, z] of bt) {
+        let n = y.p.clone().sub(x.p).cross(z.p.clone().sub(x.p)); const out = x.p.clone().add(y.p).add(z.p).divideScalar(3).sub(mid); out.sub(d.clone().multiplyScalar(out.dot(d)));
+        let o = [x, y, z]; if (n.dot(out) < 0) { o = [x, z, y]; n.negate(); }
+        if (n.lengthSq() < 1e-14) continue;
+        const vs = o.map(bridgeV); n.normalize(); for (const v of vs) add[v - P0.count].n = n.clone(); tris.push(...vs);
+      }
+    };
+    for (let k = 0; k + 1 < rings.length; k++) zip(rings[k], rings[k + 1]);
+    // the wrist's weights are spread later, once the whole mesh is built
+    const fr = names.indexOf('foreArm_rotate.' + S) >= 0 ? names.indexOf('foreArm_rotate.' + S) : names.indexOf('foreArm.' + S);
+    const midK = defs.find((f) => f.n === 'middle');
+    wristInfo.push({ hi, fr, fo: names.indexOf('foreArm.' + S), wrist: wrist.clone(), d: d.clone(), Lk: Math.max(1e-6, tOf(midK.root)), bi: new Set([hi, ...defs.flatMap((f) => f.bi)]) });
     done++;
   }
   if (!done) return false;
@@ -1228,6 +1275,24 @@ function fitPlanarHands(mesh, ref) {
   index.push(...tris);
   g.setIndex(index);
   for (const [name, list] of Object.entries(g0.morphAttributes || {})) g.morphAttributes[name] = list.map((a) => { const arr = new a.array.constructor(total * a.itemSize); arr.set(a.array); return new T.BufferAttribute(arr, a.itemSize); });
+  // across the wrist the skin follows the forearm less and the hand more, gradually (about a third
+  // of the palm's length up the forearm to a little way into the palm), as in game-ready arm rigs
+  for (const W of wristInfo) {
+    if (W.fr < 0) continue;
+    for (let i = 0; i < total; i++) {
+      const u = new T.Vector3(Pn.getX(i), Pn.getY(i), Pn.getZ(i)).sub(W.wrist).dot(W.d) / W.Lk;
+      if (u < -0.4 || u > 0.2) continue;
+      const ws = []; let hand = 0, arm = 0, other = 0;
+      for (let c = 0; c < 4; c++) { const b = g.attributes.skinIndex.getComponent(i, c), x = g.attributes.skinWeight.getComponent(i, c); if (x <= 0) continue; ws.push([b, x]); if (b === W.hi) hand += x; else if (b === W.fr || b === W.fo) arm += x; else if (W.bi.has(b)) other += x; else other += x; }
+      if (hand + arm < 0.5) continue; // another limb, or the fingers
+      if (!ws.some(([b]) => b === W.hi || b === W.fr || b === W.fo)) continue;
+      const h = sst(-0.32, 0.1, u), T2 = hand + arm, out = new Map();
+      for (const [b, x] of ws) if (b !== W.hi && b !== W.fr && b !== W.fo) out.set(b, (out.get(b) || 0) + x);
+      out.set(W.hi, T2 * h); out.set(W.fr, (out.get(W.fr) || 0) + T2 * (1 - h));
+      const top = [...out].filter(([, x]) => x > 1e-4).sort((p, q) => q[1] - p[1]).slice(0, 4), tot = top.reduce((a2, [, x]) => a2 + x, 0) || 1;
+      for (let c = 0; c < 4; c++) { g.attributes.skinIndex.setComponent(i, c, top[c] ? top[c][0] : 0); g.attributes.skinWeight.setComponent(i, c, top[c] ? top[c][1] / tot : 0); }
+    }
+  }
   g.userData = { ...g0.userData };
   mesh.geometry = g;
   mesh.bind(new T.Skeleton(bones, inverses), mesh.bindMatrix.clone());

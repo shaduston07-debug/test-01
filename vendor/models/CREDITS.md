@@ -43,3 +43,8 @@ https://sketchfab.com/3d-models/hand-base-mesh-e55a75d86ac844f9a59de7f0e8dd4eda
 Changed for Inkwell: re-posed (fingers brought together, thumb resting), segmented into fingers,
 re-oriented and stored as plain geometry; fitted to each figure's hands, stitched at the wrist and
 rigged to its finger joints in the app (js/mhbody.js, fitPlanarHands).
+
+The wrist's skin weights (a gradual hand / forearm blend from about a third of the palm's length up
+the forearm) and the forearm twist sharing follow "FREE [FPS Arms] GameReady - RIGGED" by bamenwo05
+(CC Attribution 4.0, https://sketchfab.com/3d-models/free-fps-arms-gameready-rigged-296d30fc705b4dff85c2c8a2d2724e7f),
+used as a reference only (none of its geometry is included).
