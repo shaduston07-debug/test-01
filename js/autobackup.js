@@ -134,6 +134,20 @@ async function headCommit(full, branch) {
 // Clip Studio poses and bodies, saved figures) are one file each, uploaded when added or changed.
 const PART = 24e6, BATCH = 40e6;
 const assetPath = (id) => 'library3d/' + String(id).replace(/[^\w.-]+/g, '_') + '.inkwellbackup';
+// downloaded / imported models are one file each; the small things (Clip Studio poses and body
+// types, saved models) go together in one file per kind
+const GROUPS = { csppose: 'clip-studio-poses', cspbody: 'clip-studio-bodies' };
+function libraryUnits(assets) {
+  const units = new Map();
+  for (const a of assets) {
+    const big = a.kind === 'model' || (a.size || 0) > 2e6;
+    const path = big ? assetPath(a.id) : 'library3d/' + (GROUPS[a.kind] || 'saved-' + String(a.kind || 'other').replace(/[^\w-]+/g, '_')) + '.inkwellbackup';
+    const u = units.get(path) || { path, items: [], label: big ? (a.name || a.id) : GROUPS[a.kind] ? (a.kind === 'csppose' ? 'Clip Studio poses' : 'Clip Studio body types') : 'saved 3D models' };
+    u.items.push(a); units.set(path, u);
+  }
+  for (const u of units.values()) u.sig = u.items.map(assetSig).sort().join('|');
+  return [...units.values()];
+}
 const assetSig = (a) => [a.size || (a.bytes && a.bytes.byteLength) || 0, a.added || 0, a.name || '', a.updated || 0, JSON.stringify(a.data || a.pose || '').length].join(':');
 const PARTS = /^(.*\.inkwellbackup)\.part-(\d+)-of-(\d+)$/;
 
@@ -142,15 +156,15 @@ const PARTS = /^(.*\.inkwellbackup)\.part-(\d+)-of-(\d+)$/;
 export async function cloudBackup(metas, { force = false, onProgress } = {}) {
   const s = state(), c = s.cloud; if (!c || !c.repo) return 0;
   const { full, branch } = c.full ? c : await testCloud(c.repo);
-  const done = c.done || {}, doneAssets = c.assets || {};
+  const done = c.done || {}, doneUnits = c.units || {};
   const todo = metas.filter((m) => force || !(done[m.id] >= m.updated));
   // brushes, fonts, palettes and settings: uploaded when they changed
   const libSig = await librarySignature();
   const libTodo = force || libSig !== c.lib;
-  const assets = await Backup.myAssets();
-  const assetTodo = assets.filter((a) => force || doneAssets[a.id] !== assetSig(a));
-  const assetGone = Object.keys(doneAssets).filter((id) => !assets.some((a) => a.id === id));
-  if (!todo.length && !libTodo && !assetTodo.length && !assetGone.length) return 0;
+  const units = libraryUnits(await Backup.myAssets());
+  const assetTodo = units.filter((u) => force || doneUnits[u.path] !== u.sig);
+  const unitGone = Object.keys(doneUnits).filter((p) => !units.some((u) => u.path === p));
+  if (!todo.length && !libTodo && !assetTodo.length && !unitGone.length && c.units) return 0;
   let parent = await headCommit(full, branch);
   if (!parent) { // an empty repository needs a first commit before the Git Data API works
     await gh(`/repos/${full}/contents/README.md`, { method: 'PUT', body: JSON.stringify({ message: 'Inkwell Studio backups', content: btoa(unescape(encodeURIComponent('Automatic backups from Inkwell Studio. Each file in canvases/ is one canvas, library3d/ holds your 3D library; restore it with Gallery › Backup › Restore from cloud.\n'))), branch }) });
@@ -159,7 +173,7 @@ export async function cloudBackup(metas, { force = false, onProgress } = {}) {
   // what is there now (to replace a file's old parts, or a whole file with parts)
   const existing = await gh(`/repos/${full}/git/trees/${branch}?recursive=1`).then((r) => (r.tree || []).map((e) => e.path)).catch(() => []);
   let tree = [], pending = 0, nDone = 0;
-  const newDone = {}, newAssets = {};
+  const newDone = {}, newUnits = {};
   const flush = async (msg) => {
     if (!tree.length) return;
     const baseTree = (await gh(`/repos/${full}/git/commits/${parent}`)).tree.sha;
@@ -168,7 +182,7 @@ export async function cloudBackup(metas, { force = false, onProgress } = {}) {
     await gh(`/repos/${full}/git/refs/heads/${branch}`, { method: 'PATCH', body: JSON.stringify({ sha: commit.sha }) });
     parent = commit.sha; tree = []; pending = 0;
     // remember what is safely in the cloud now
-    const s2 = state(); s2.cloud = { ...s2.cloud, full, branch, done: { ...(s2.cloud.done || {}), ...newDone }, assets: { ...(s2.cloud.assets || {}), ...newAssets } }; s2.lastCloud = Date.now(); save(s2);
+    const s2 = state(); s2.cloud = { ...s2.cloud, full, branch, done: { ...(s2.cloud.done || {}), ...newDone }, units: { ...(s2.cloud.units || {}), ...newUnits } }; s2.lastCloud = Date.now(); save(s2);
   };
   const put = async (path, blob) => {
     const n = blob.size > PART ? Math.ceil(blob.size / PART) : 1;
@@ -191,17 +205,17 @@ export async function cloudBackup(metas, { force = false, onProgress } = {}) {
     newDone[m.id] = m.updated; nDone++;
     if (pending > BATCH) await flush(`Backup (canvases so far: ${nDone})`);
   }
-  for (const a of assetTodo) {
-    onProgress && onProgress(`Uploading ${++i} / ${total}: 3D library · ${a.name || a.id}`);
-    const { blob } = await Backup.buildBackup({ assetList: [a] });
-    await put(assetPath(a.id), blob);
-    newAssets[a.id] = assetSig(a);
+  for (const u of assetTodo) {
+    onProgress && onProgress(`Uploading ${++i} / ${total}: 3D library · ${u.label}`);
+    const { blob } = await Backup.buildBackup({ assetList: u.items });
+    await put(u.path, blob);
+    newUnits[u.path] = u.sig;
     if (pending > BATCH) await flush('Backup (3D library)');
   }
-  for (const id of assetGone) {
-    for (const p of existing) if (p === assetPath(id) || (PARTS.exec(p) || [])[1] === assetPath(id)) tree.push({ path: p, mode: '100644', type: 'blob', sha: null });
-    newAssets[id] = undefined;
-  }
+  // 3D library files for things you deleted (or from an older layout) go
+  const keep = new Set(units.map((u) => u.path));
+  for (const p of existing) { const base = (PARTS.exec(p) || [])[1] || p; if (base.startsWith('library3d/') && !keep.has(base)) tree.push({ path: p, mode: '100644', type: 'blob', sha: null }); }
+  for (const p of unitGone) newUnits[p] = undefined;
   if (libTodo) {
     onProgress && onProgress(`Uploading ${++i} / ${total}: brushes, fonts, palettes and settings`);
     const { blob } = await Backup.buildBackup({ library: true, library3d: false });
@@ -212,7 +226,7 @@ export async function cloudBackup(metas, { force = false, onProgress } = {}) {
   const listing = JSON.stringify(Object.entries(all).map(([id, name]) => ({ id, name, file: `canvases/${id}.inkwellbackup` })), null, 1);
   tree.push({ path: 'canvases.json', mode: '100644', type: 'blob', content: listing });
   await flush(`Backup ${todo.length} canvas${todo.length === 1 ? '' : 'es'}${assetTodo.length ? ` and ${assetTodo.length} 3D library item${assetTodo.length === 1 ? '' : 's'}` : ''}`);
-  const s2 = state(); s2.cloud = { ...s2.cloud, names: all, lib: libSig, assets: Object.fromEntries(Object.entries(s2.cloud.assets || {}).filter(([, v]) => v)) }; save(s2);
+  const s2 = state(); s2.cloud = { ...s2.cloud, names: all, lib: libSig, units: Object.fromEntries(Object.entries(s2.cloud.units || {}).filter(([, v]) => v)) }; delete s2.cloud.assets; save(s2);
   return todo.length;
 }
 // changes whenever a brush, font or palette is added, edited or removed (the 3D library is
@@ -233,7 +247,7 @@ export async function listCloud() {
   for (const e of r.tree) {
     const pm = PARTS.exec(e.path), path = pm ? pm[1] : e.path;
     if (!/^(canvases\/.*|library3d\/.*|library)\.inkwellbackup$/.test(path)) continue;
-    const f = files.get(path) || { path, full, parts: [], name: path.startsWith('canvases/') ? ((c.names || {})[path.slice(9, -14)] || path) : path.startsWith('library3d/') ? '3D library item' : 'Brushes, fonts and settings' };
+    const f = files.get(path) || { path, full, parts: [], name: path.startsWith('canvases/') ? ((c.names || {})[path.slice(9, -14)] || path) : path.startsWith('library3d/') ? '3D library' : 'Brushes, fonts and settings' };
     if (pm) f.parts[+pm[2] - 1] = { sha: e.sha, of: +pm[3] }; else f.sha = e.sha;
     files.set(path, f);
   }

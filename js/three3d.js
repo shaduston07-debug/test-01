@@ -40,6 +40,10 @@ const figureObject2 = (x = 0, sex = 'female') => ({ id: uid(), kind: 'figure', r
 // the drawing figures: planar study figures (rig 3), each on its own, shaped by the Body settings
 const figureObject = (x = 0, sex = 'female') => ({ id: uid(), kind: 'figure', rig: 3, name: sex === 'male' ? 'Planar figure (male)' : 'Planar figure (female)', pos: [x, 0, 0], quat: [0, 0, 0, 1], scale: 1, pose: {}, color: '#ecebe8',
   body: { sex, height: sex === 'male' ? 1.75 : 1.62, ...MH.PLANAR_DEFAULT } });
+// a body you saved, as its own model in the library: a planar figure with that shape and name
+const savedBodies = () => store.prefs.get('savedBodies', []);
+const bodyFigure = (sb, x = 0) => { const o = figureObject(x, sb.body.sex === 'male' ? 'male' : 'female'); Object.assign(o.body, JSON.parse(JSON.stringify(sb.body))); o.name = sb.name; if (sb.color) o.color = sb.color; return o; };
+const bodyKey = (sb) => { let h = 0; for (const c of JSON.stringify(sb.body) + (sb.color || '')) h = (h * 31 + c.charCodeAt(0)) | 0; return 'body:' + sb.name + ':' + (h >>> 0).toString(36); };
 // built-in library models (generated, no download)
 export const LIBRARY = [
   ['Figures', [['figure-female', 'Planar figure (female)'], ['figure-male', 'Planar figure (male)'], ['knight', 'Knight (medieval armour)'], ['scifi', 'Sci-fi armour'], ['planarhead', 'Planar head (study)']]],
@@ -810,7 +814,9 @@ async function modelThumb(layer, gen) {
   try { const a = await store.getAsset(key); if (a && a.url) { thumbMem.set(key, a.url); return a.url; } } catch { /* none */ }
   await three();
   const fake = { scene: new T.Scene(), objs: new Map(), outlineW: { value: 0.008 } };
-  const o = gen === 'figure-female' || gen === 'figure-male' ? figureObject(0, gen.endsWith('male') && !gen.endsWith('female') ? 'male' : 'female')
+  const sb = gen.startsWith('body:') && savedBodies().find((x) => bodyKey(x) === gen);
+  if (gen.startsWith('body:') && !sb) return null;
+  const o = sb ? bodyFigure(sb) : gen === 'figure-female' || gen === 'figure-male' ? figureObject(0, gen.endsWith('male') && !gen.endsWith('female') ? 'male' : 'female')
     : gen === 'mannequin-male' || gen === 'mannequin-female' ? { id: uid(), kind: 'mannequin', sex: gen.endsWith('female') ? 'female' : 'male', pos: [0, 0, 0], quat: [0, 0, 0, 1], scale: 1, pose: {}, color: '#e2e1dd' }
       : gen === 'knight' || gen === 'scifi' ? Object.assign(figureObject2(0, gen === 'knight' ? 'male' : 'female'), { outfit: gen === 'knight' ? 'medieval' : 'scifi' })
         : gen.startsWith('w:') ? { id: uid(), kind: 'weapon', weapon: gen.slice(2), pos: [0, 0, 0], quat: [0, 0, 0, 1], scale: 1, color: '#cccccc' }
@@ -1433,7 +1439,7 @@ export function tool3d(app) {
           field('Height', { min: 1.2, max: 2.1, step: 0.01, value: b.height, fmt: (v) => v.toFixed(2) + ' m', onInput: (v) => re(() => { b.height = v; }) }),
           sl('Musculature', 'muscle'), sl('Arm length', 'armLen'), sl('Wrist width', 'wrist'), sl('Leg length', 'legLen'), sl('Shoulder width', 'shoulders'), sl('Traps', 'traps'), sl('Chest', 'chest'), sl(b.sex === 'male' ? 'Pec volume' : 'Breast volume', 'breast'), sl(b.sex === 'male' ? 'Pec size' : 'Breast size', 'breastSize'), sl('Waist', 'waist'), sl('Hips', 'hips'), sl('Butt volume', 'butt'), sl('Butt size', 'buttSize'),
           switchRow('Nothing caves in (breasts, butt, chest, traps, muscles start at the model\'s shape)', noShrink(), (v) => { app.settings.bodyNoShrink = v; app.applySettings(); refreshBodies(); this.panelRefresh(); }),
-          grid(btn('More…', () => this.bodyMore(o)), btn('My bodies…', () => this.bodiesMenu(o)), btn('Save body…', () => this.saveBody(o)), btn('Reset body', () => re(() => { Object.assign(b, MH.PLANAR_DEFAULT, { height: b.sex === 'male' ? 1.75 : 1.62 }); setTimeout(() => this.panelRefresh(), 400); })))));
+          grid(btn('More…', () => this.bodyMore(o)), btn('My bodies…', () => this.libraryMenu('mybodies')), btn('Save body…', () => this.saveBody(o)), btn('Reset body', () => re(() => { Object.assign(b, MH.PLANAR_DEFAULT, { height: b.sex === 'male' ? 1.75 : 1.62 }); setTimeout(() => this.panelRefresh(), 400); })))));
       }
       if (o.kind === 'figure' && o.rig === 2) {
         const b = o.body;
@@ -1561,25 +1567,8 @@ export function tool3d(app) {
       const name = await promptDialog('Name for this body', (o.body.sex === 'male' ? 'Male' : 'Female') + ' body ' + (store.prefs.get('savedBodies', []).length + 1));
       if (!name) return;
       const list = store.prefs.get('savedBodies', []).filter((x) => x.name !== name);
-      list.push({ name, body: JSON.parse(JSON.stringify(o.body)), at: Date.now() });
-      store.prefs.set('savedBodies', list); toast('Saved body “' + name + '”');
-    },
-    bodiesMenu(o) {
-      const grid = h('div', { class: 'lib3d-grid' });
-      const fill = () => {
-        grid.textContent = '';
-        const list = store.prefs.get('savedBodies', []);
-        if (!list.length) grid.append(h('p', { class: 'hint' }, 'No saved bodies yet. Shape the figure, then tap Save body….'));
-        for (const sb of list) grid.append(h('div', { class: 'lib3d-item', style: { display: 'flex', alignItems: 'center', gap: '8px' } },
-          h('button', { style: { flex: 1, textAlign: 'left', background: 'none' }, onclick: () => {
-            this.edit('Body', () => { const keepH = o.body.height; Object.assign(o.body, MH.PLANAR_DEFAULT, JSON.parse(JSON.stringify(sb.body))); if (!sb.body.height) o.body.height = keepH; o.name = (o.name || '').replace(/\((fe)?male\)/, '(' + o.body.sex + ')'); }, true);
-            setTimeout(() => this.panelRefresh(), 400); toast('Body “' + sb.name + '”', 1200);
-          } }, h('b', {}, sb.name), h('div', { class: 'hint' }, (sb.body.sex === 'male' ? 'Male' : 'Female') + (sb.body.height ? ' · ' + sb.body.height.toFixed(2) + ' m' : ''))),
-          h('button', { class: 'small-btn', title: 'Delete', onclick: () => { store.prefs.set('savedBodies', store.prefs.get('savedBodies', []).filter((x) => x.name !== sb.name)); fill(); } }, '✕')));
-      };
-      fill();
-      dialog({ title: 'My bodies', body: h('div', { class: 'lib3d' }, h('p', { class: 'hint' }, 'Tap one to put it on the selected figure.'), grid), actions: [
-        { label: 'Save current…', onClick: async () => { await this.saveBody(o); fill(); return false; } }, { label: 'Done', primary: true }] });
+      list.push({ name, body: JSON.parse(JSON.stringify(o.body)), color: o.color || null, at: Date.now() });
+      store.prefs.set('savedBodies', list); toast('Saved “' + name + '” — it\'s in ＋ Models › My bodies');
     },
     bodyMore(o) {
       const b = o.body, re = (fn) => this.edit('Body', fn, true);
@@ -1792,27 +1781,33 @@ export function tool3d(app) {
         { label: 'Female', onClick: () => this.addFigure('female') }, { label: 'Male', onClick: () => this.addFigure('male') }, { label: 'Cancel', primary: true },
       ] });
     },
-    async libraryMenu() {
+    async libraryMenu(open) {
       const L = this.layer(); if (!L) return;
+      if (open) store.prefs.set('libFolder', open);
       let dlg = null;
       const folders = LIBRARY.map(([cat, items]) => ({ key: 'lib:' + cat, label: cat, group: 'Built-in', items: items.map(([gen, label]) => ({ key: gen, label, gen, thumb: () => modelThumb(L, gen) })) }));
       folders.push({ key: 'shapes', label: 'Shapes', group: 'Built-in', items: SHAPES.map(([k, l]) => ({ key: 'shape:' + k, label: l, shape: k, thumb: () => modelThumb(L, 'shape:' + k) })) });
       const all = await store.listAssets().catch(() => []);
       const presets = all.filter((a) => a.kind === 'preset').sort((a, b) => b.added - a.added);
       if (presets.length) folders.unshift({ key: 'mine', label: 'My models', group: 'Mine', items: presets.map((rec) => ({ key: rec.id, label: rec.name, preset: rec, thumb: rec.thumb ? URL.createObjectURL(new Blob([rec.thumb], { type: 'image/png' })) : undefined })) });
+      const sbs = savedBodies();
+      folders.unshift({ key: 'mybodies', label: 'My bodies', group: 'Mine', items: sbs.map((sb) => ({ key: bodyKey(sb), label: sb.name, body: sb, thumb: () => modelThumb(L, bodyKey(sb)) })) });
       const mine = all.filter((a) => a.kind === 'model' && a.bytes).sort((a, b) => b.added - a.added);
       const posable = mine.filter((a) => AS.modelRigged(a)), stat = mine.filter((a) => !AS.modelRigged(a));
       const dl = (list) => list.map((a) => ({ key: a.id, label: a.name, rec: a, thumb: AS.assetThumb(a) || undefined }));
       if (posable.length) folders.push({ key: 'dl-pose', label: 'Posable', sub: 'rigged', group: 'Downloaded', items: dl(posable) });
       if (stat.length) folders.push({ key: 'dl-static', label: 'Not posable', sub: 'Make posable in the panel', group: 'Downloaded', items: dl(stat) });
-      const fb = folderBrowser({ title: '3D models', folders, remember: 'libFolder', hint: 'Tap a model to add it to the scene.',
-        onPick: (it) => { dlg && dlg.close(); if (it.rec) this.addAssetModel(it.rec); else if (it.preset) this.addPreset(it.preset); else if (it.shape) this.addShape(it.shape, it.label); else this.addLibrary(it.gen); },
-        onHold: (it, gone) => { if (!it.preset) return; dialog({ title: it.label, body: h('p', {}, 'Delete this saved model?'), actions: [{ label: 'Cancel' }, { label: 'Delete', primary: true, onClick: async () => { await store.deleteAsset(it.preset.id); gone(); } }] }); } });
+      const fb = folderBrowser({ title: '3D models', folders, remember: 'libFolder', hint: 'Tap a model to add it to the scene. Hold one of your own to delete it. Save a body from the panel (Body › Save body…) to add it to My bodies.',
+        onPick: (it) => { dlg && dlg.close(); if (it.body) this.addSavedBody(it.body); else if (it.rec) this.addAssetModel(it.rec); else if (it.preset) this.addPreset(it.preset); else if (it.shape) this.addShape(it.shape, it.label); else this.addLibrary(it.gen); },
+        onHold: (it, gone) => {
+          if (it.body) { dialog({ title: it.label, body: h('p', {}, 'Delete this saved body? Figures already using it keep their shape.'), actions: [{ label: 'Cancel' }, { label: 'Delete', primary: true, onClick: () => { store.prefs.set('savedBodies', savedBodies().filter((x) => x.name !== it.body.name)); gone(); } }] }); return; }
+          if (!it.preset) return; dialog({ title: it.label, body: h('p', {}, 'Delete this saved model?'), actions: [{ label: 'Cancel' }, { label: 'Delete', primary: true, onClick: async () => { await store.deleteAsset(it.preset.id); gone(); } }] }); } });
       dlg = dialog({ title: '3D models', wide: true, body: fb.body, actions: [
         { label: 'Open a file…', onClick: () => { this.importModel(); } },
         { label: 'Sketchfab & Poly Haven…', onClick: () => { this.assetMenu(); } },
         { label: 'Close', primary: true }], onClose: fb.close });
     },
+    addSavedBody(sb) { const n = this.layer().scene3d.objects.filter((o) => o.kind === 'figure').length; return this.addObject(bodyFigure(sb, n * 0.7), 'Add ' + sb.name); },
     async addLibrary(gen) { return this.group('Add model', () => this._addLibrary(gen)); },
     async _addLibrary(gen) {
       const L = this.layer(), n = L.scene3d.objects.length;
