@@ -867,7 +867,7 @@ let planarBuf = null;
 const PLANAR_MAP = { pelvis: 'pelvis_torsoControl', spine: 'lumbar2', chest: 'ribcage', neck: 'neck1', head: 'head',
   clav: 'clavicle', shoulder: 'upperArm', elbow: 'foreArm', hand: 'hand', hip: 'thigh', knee: 'calf', foot: 'footControl', toe: 'footToes' };
 export const CAVE_IN = ['breast', 'breastSize', 'butt', 'buttSize', 'chest', 'traps', 'muscle'];
-export const PLANAR_DEFAULT = { armLen: 0.5, legLen: 0.5, muscle: 0.5, fat: 0.5, chest: 0.5, breast: 0.5, breastSize: 0.5, waist: 0.5, hips: 0.5, butt: 0.5, buttSize: 0.5, shoulders: 0.5, traps: 0.5, neck: 0.5, head: 0.5, arms: 0.5, forearms: 0.5, wrist: 0.5, hands: 0.5, thighs: 0.5, calves: 0.5, feet: 0.5 };
+export const PLANAR_DEFAULT = { armLen: 0.5, legLen: 0.5, muscle: 0.5, define: 0.5, fat: 0.5, chest: 0.5, breast: 0.5, breastSize: 0.5, waist: 0.5, hips: 0.5, butt: 0.5, buttSize: 0.5, shoulders: 0.5, traps: 0.5, neck: 0.5, head: 0.5, arms: 0.5, forearms: 0.5, wrist: 0.5, hands: 0.5, thighs: 0.5, calves: 0.5, feet: 0.5 };
 export async function buildPlanar(body = {}, color = '#c9c6c1') {
   planarBuf ||= fetch(new URL('../vendor/models/planar-humans.glb', import.meta.url)).then((r) => { if (!r.ok) throw new Error('figure model missing'); return r.arrayBuffer(); });
   const gltf = await new Promise(async (res, rej) => new T.GLTFLoader().parse((await planarBuf).slice(0), '', res, rej));
@@ -1381,8 +1381,9 @@ function shapePlanar(mesh, b, H, inPlace = false) {
   }
   // musculature: more defined — the model's own muscle forms (the difference between its
   // surface and a smoothed copy of it) are deepened; the head, hands and feet are left alone
-  const def = s(b.muscle);
-  if (def && g.userData.adj) {
+  // Muscle definition adds to (or, below base, takes from) what musculature brings
+  const kD = Math.max(-0.6, Math.min(1.7, (s(b.muscle) > 0 ? 0.65 : 0.5) * s(b.muscle) + 1.0 * s(b.define ?? 0.5)));
+  if (Math.abs(kD) > 1e-4 && g.userData.adj) {
     const { keyOf, adj, members } = g.userData.adj, K = members.length;
     let detail = g.userData.detail;
     if (!detail) {
@@ -1400,7 +1401,6 @@ function shapePlanar(mesh, b, H, inPlace = false) {
       for (let k = 0; k < K; k++) { const l = Math.hypot(detail[k * 3], detail[k * 3 + 1], detail[k * 3 + 2]); const f = l > cap ? Math.max(0, 2 * cap - l) / l : 1; detail[k * 3] *= f; detail[k * 3 + 1] *= f; detail[k * 3 + 2] *= f; }
       g.userData.detail = detail;
     }
-    const kD = def > 0 ? 0.65 * def : 0.5 * def; // negative: softer (when shrinking is allowed)
     for (let i = 0; i < P.count; i++) {
       const wSkip = wOf(i, (n) => /^(head|neck|hand|thumb|index|middle|ring|pinky|foot|toe)/.test(n), 'k11');
       let w = (1 - Math.min(1, wSkip)) * (roundPts[i] ? 0 : 1);
