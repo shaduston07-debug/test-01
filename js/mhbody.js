@@ -508,6 +508,15 @@ export function rigImported(node, mapNames) {
 }
 
 // rest pose: arms relaxed down, fingers as sculpted (no extra curl)
+export const PLANAR_REST = (() => {
+  const r = {};
+  for (const s of ['L', 'R']) {
+    const x = s === 'L' ? 1 : -1;
+    for (const [f, c, sp] of [['index', 14, 3], ['middle', 18, 0], ['ring', 22, -3], ['pinky', 26, -6]]) { r[f + s + 1] = [0, x * sp, -x * c]; r[f + s + 2] = [0, 0, -x * c * 1.5]; r[f + s + 3] = [0, 0, -x * c * 0.9]; }
+    r['thumb' + s + 1] = [-x * 0, -x * 12, -x * 6]; r['thumb' + s + 2] = [0, 0, -x * 14]; r['thumb' + s + 3] = [0, 0, -x * 12];
+  }
+  return r;
+})();
 export const MH_REST = { ...Object.fromEntries(Object.entries(HUMAN_REST).filter(([k]) => !/^(thumb|index|middle|ring|pinky)/.test(k))), hipL: [0, 0, -4], hipR: [0, 0, 4], footL: [0, 0, 4], footR: [0, 0, -4] };
 
 function vertexNormals(P, quads) {
@@ -898,13 +907,18 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
   // the model's own normals carry its planes: no flat shading, no recomputed normals
   const mat = new T.MeshStandardMaterial({ color, roughness: 0.75, metalness: 0 });
   mesh.material = mat; mesh.castShadow = true; mesh.frustumCulled = false;
-  try { addPlanarFingers(mesh); } catch (e) { console.warn('finger joints', e); }
+  // new hands (with their finger joints); the old finger finder only if they can't be fitted
+  const hRef = body.oldHands ? null : await handRef();
+  let fitted = false;
+  if (hRef) { const g0 = mesh.geometry, sk0 = mesh.skeleton; try { fitted = fitPlanarHands(mesh, hRef); } catch (e) { console.warn('hands', e); mesh.geometry = g0; mesh.bind(sk0, mesh.bindMatrix.clone()); } }
+  if (!fitted) try { addPlanarFingers(mesh); } catch (e) { console.warn('finger joints', e); }
   try { refineChest(mesh); } catch (e) { console.warn('chest detail', e); }
   mesh.geometry = mesh.geometry.clone();
   const basePos = mesh.geometry.attributes.position.array.slice(), baseNrm = mesh.geometry.attributes.normal.array.slice();
   mesh.geometry.userData.basePos = basePos;
   mesh.geometry.userData.adj = pointGraph(mesh.geometry);
   shapePlanar(mesh, { ...PLANAR_DEFAULT, ...body }, H0, true);
+  outlineNormals(mesh.geometry);
   const base = (n) => (n || '').replace(/_\d+$/, '');
   const mapNames = (list) => {
     const map = {};
@@ -921,6 +935,8 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
   };
   const fig = rigImported(node, mapNames);
   if (!fig) throw new Error('figure rig not recognised');
+  // the new hands are modelled flat and open: at rest they hang relaxed, softly curled
+  if (fitted) fig.rest = { ...(fig.rest || MH_REST), ...PLANAR_REST };
   // the feet hang off the rig's root (old IK controls), not off the legs: they are carried by
   // our foot joints
   node.updateMatrixWorld(true);
@@ -970,6 +986,7 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
   fig.reshape = (b) => {
     const g = mesh.geometry; g.attributes.position.array.set(basePos); g.attributes.normal.array.set(baseNrm);
     shapePlanar(mesh, { ...PLANAR_DEFAULT, ...b }, H0, true);
+    outlineNormals(g);
     fig.hk = (b.height || height) / height;
   };
   return fig;
@@ -1033,6 +1050,190 @@ function lengthenLimbs(mesh, armK, legK) {
 // hand falls into four separate pieces — the fingers — and a lower cut leaves the thumb on its
 // own. Each gets three bones along its length (same orientation as the hand bone), and the
 // hand's vertices are re-skinned to them: rigid along each segment, blended at the knuckles.
+// outlines push every point out along its normal: a faceted model's split normals would tear
+// the outline apart at each crease, so the outline gets one averaged normal per point
+export function outlineNormals(g) {
+  const P = g.attributes.position, N = g.attributes.normal; if (!N) return;
+  const key = (i) => Math.round(P.getX(i) * 20000) + ',' + Math.round(P.getY(i) * 20000) + ',' + Math.round(P.getZ(i) * 20000);
+  const sum = new Map(), keys = new Array(P.count);
+  for (let i = 0; i < P.count; i++) { const k = keys[i] = key(i); const a = sum.get(k) || [0, 0, 0]; a[0] += N.getX(i); a[1] += N.getY(i); a[2] += N.getZ(i); sum.set(k, a); }
+  const arr = (g.attributes.olNormal && g.attributes.olNormal.count === P.count) ? g.attributes.olNormal.array : new Float32Array(P.count * 3);
+  for (let i = 0; i < P.count; i++) { const a = sum.get(keys[i]), l = Math.hypot(a[0], a[1], a[2]) || 1; arr[i * 3] = a[0] / l; arr[i * 3 + 1] = a[1] / l; arr[i * 3 + 2] = a[2] / l; }
+  if (!g.attributes.olNormal || g.attributes.olNormal.array !== arr) g.setAttribute('olNormal', new T.BufferAttribute(arr, 3)); else g.attributes.olNormal.needsUpdate = true;
+}
+// ── hands ──
+// The planar figures' own hands are thin flat strips with open finger ends. They are replaced by a
+// proper low-poly hand ("Hand Base Mesh" by Diego.Gonzalez2, CC BY 4.0; re-posed, segmented and
+// stored in vendor/models/hand-planar.json): fitted to each hand's length, width and direction,
+// stitched to the forearm at the wrist, given finger joints at its own knuckles, and skinned to them.
+let handRefP = null;
+const handRef = () => (handRefP ||= fetch(new URL('../vendor/models/hand-planar.json', import.meta.url)).then((r) => (r.ok ? r.json() : null)).catch(() => null));
+const FINGER_ORDER = ['index', 'middle', 'ring', 'pinky', 'thumb'];
+function fitPlanarHands(mesh, ref) {
+  const g0 = mesh.geometry, P0 = g0.attributes.position, si0 = g0.attributes.skinIndex, sw0 = g0.attributes.skinWeight;
+  const sk = mesh.skeleton, base = (n) => (n || '').replace(/_\d+$/, '');
+  const names = sk.bones.map((bn) => base(bn.userData.name || bn.name));
+  const bindInv = new T.Matrix4().copy(mesh.bindMatrix).invert();
+  const bones = sk.bones.slice(), inverses = sk.boneInverses.map((m) => m.clone());
+  const idx0 = g0.index ? Array.from(g0.index.array) : [...Array(P0.count).keys()];
+  const pos = (i) => new T.Vector3().fromBufferAttribute(P0, i);
+  const sst = (a, c, x) => { const t = Math.max(0, Math.min(1, (x - a) / (c - a))); return t * t * (3 - 2 * t); };
+  const RV = ref.v, RF = ref.f, RN = RV.length / 3, lab = ref.lab;
+  const attrs = Object.keys(g0.attributes);
+  // new vertices: [source vertex for the other attributes, position, normal, skin {bone: weight}]
+  const add = []; const tris = [];
+  let keep = new Uint8Array(idx0.length / 3).fill(1);
+  const spineX = (() => { const k = names.indexOf('ribcage'); return k < 0 ? 0 : new T.Vector3().setFromMatrixPosition(inverses[k].clone().invert()).applyMatrix4(bindInv).x; })();
+  let done = 0;
+  const figH = (() => { let lo = Infinity, hi2 = -Infinity; for (let i = 0; i < P0.count; i++) { const y = P0.getY(i); if (y < lo) lo = y; if (y > hi2) hi2 = y; } return hi2 - lo; })();
+  for (const S of ['L', 'R']) {
+    const hi = names.indexOf('hand.' + S); if (hi < 0) continue;
+    const hw = (i) => { let w = 0; for (let k = 0; k < 4; k++) if (si0.getComponent(i, k) === hi) w += sw0.getComponent(i, k); return w; };
+    const hv = []; for (let i = 0; i < P0.count; i++) if (hw(i) > 0.5) hv.push(i);
+    if (hv.length < 40) continue;
+    const handBind = inverses[hi].clone().invert(), wrist = new T.Vector3().setFromMatrixPosition(handBind).applyMatrix4(bindInv);
+    // the hand's direction (wrist → fingertips) and its flat across-the-palm direction
+    const far = hv.map((i) => [pos(i).distanceTo(wrist), i]).sort((p, q) => q[0] - p[0]).slice(0, Math.ceil(hv.length * 0.1));
+    const tipC = far.reduce((t, [, i]) => t.add(pos(i)), new T.Vector3()).divideScalar(far.length);
+    const d = tipC.clone().sub(wrist).normalize();
+    const C = new T.Matrix3(), e = C.elements, mean = hv.reduce((t, i) => t.add(pos(i)), new T.Vector3()).divideScalar(hv.length);
+    for (const i of hv) { const v = pos(i).sub(mean); v.sub(d.clone().multiplyScalar(v.dot(d))); const a = [v.x, v.y, v.z]; for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) e[c * 3 + r] += a[r] * a[c]; }
+    let w = new T.Vector3(0, 0, 1); for (let it = 0; it < 60; it++) { w = w.applyMatrix3(C); w.sub(d.clone().multiplyScalar(w.dot(d))).normalize(); }
+    // hanging hands: the thumb is in front (+Z), the back of the hand faces out
+    const tdir = w.z < 0 ? w.clone().negate() : w.clone();
+    let bdir = d.clone().cross(tdir).normalize(); if (bdir.x * (wrist.x - spineX) < 0) bdir.negate();
+    const tOf = (p) => p.clone().sub(wrist).dot(d);
+    let Lfig = 0; for (const i of hv) Lfig = Math.max(Lfig, tOf(pos(i)));
+    // a real hand is about a tenth of the body's height (the model's own ran a little short)
+    Lfig = Math.max(Lfig, 0.107 * figH);
+    let wFig = 0; for (const i of hv) { const p = pos(i); const t = tOf(p); if (t > 0.2 * Lfig && t < 0.42 * Lfig) wFig = Math.max(wFig, Math.abs(p.clone().sub(wrist).dot(tdir))); }
+    // cut the old hand off just past the wrist
+    const tCut = 0.07 * Lfig, gap = 0.06 * Lfig;
+    const removed = new Set();
+    for (let t = 0; t < idx0.length / 3; t++) {
+      if (!keep[t]) continue;
+      const vs = [idx0[t * 3], idx0[t * 3 + 1], idx0[t * 3 + 2]];
+      if (vs.every((v) => hw(v) > 0.3) && vs.reduce((s2, v) => s2 + tOf(pos(v)), 0) / 3 > tCut) { keep[t] = 0; removed.add(t); }
+    }
+    // the open edge left on the forearm (by position: the mesh may have split vertices)
+    const pk = (i) => { const p = pos(i); return Math.round(p.x * 20000) + ',' + Math.round(p.y * 20000) + ',' + Math.round(p.z * 20000); };
+    const edgeUse = new Map(), rep = new Map();
+    for (let t = 0; t < idx0.length / 3; t++) {
+      if (!keep[t]) continue;
+      for (let k = 0; k < 3; k++) {
+        const a = idx0[t * 3 + k], b = idx0[t * 3 + (k + 1) % 3], ka = pk(a), kb = pk(b);
+        if (!rep.has(ka)) rep.set(ka, a); if (!rep.has(kb)) rep.set(kb, b);
+        const key = ka < kb ? ka + '|' + kb : kb + '|' + ka; edgeUse.set(key, (edgeUse.get(key) || 0) + 1);
+      }
+    }
+    const ring0 = new Set(); for (const [key, n] of edgeUse) if (n === 1) { const [ka, kb] = key.split('|'); for (const k of [ka, kb]) { const v = rep.get(k), t = tOf(pos(v)); if (t > -0.2 * Lfig && t < tCut + 0.15 * Lfig && pos(v).distanceTo(wrist) < 0.6 * Lfig) ring0.add(k); } }
+    const oldRing = [...ring0].map((k) => rep.get(k));
+    if (oldRing.length < 6) { for (const t of removed) keep[t] = 1; continue; }
+    // flatten that edge into one clean ring across the arm (every copy of each point moves)
+    const ringT = oldRing.reduce((a2, i) => a2 + tOf(pos(i)), 0) / oldRing.length, ringKeys = new Set(oldRing.map(pk));
+    for (let i = 0; i < P0.count; i++) if (ringKeys.has(pk(i))) { const p = pos(i), dt = tOf(p) - ringT; P0.setXYZ(i, p.x - d.x * dt, p.y - d.y * dt, p.z - d.z * dt); }
+    const oc = oldRing.reduce((t, i) => t.add(pos(i)), new T.Vector3()).divideScalar(oldRing.length);
+    const rms = (list, f) => Math.sqrt(list.reduce((a2, v) => a2 + f(v) ** 2, 0) / list.length);
+    const oB = rms(oldRing, (i) => pos(i).sub(oc).dot(bdir)), oT = rms(oldRing, (i) => pos(i).sub(oc).dot(tdir));
+    // the new hand: scaled to the old one's length (and palm width), turned to its direction
+    const s = Lfig - tOf(oc) - gap;
+    const refW = (() => { let m = 0; for (let i = 0; i < RN; i++) if (RV[i * 3] > 0.2 && RV[i * 3] < 0.42 && lab[i] === -1) m = Math.max(m, Math.abs(RV[i * 3 + 2])); return m || 0.3; })();
+    const kW = Math.max(0.8, Math.min(1.25, wFig / (refW * s)));
+    const origin = oc.clone().add(d.clone().multiplyScalar(gap));
+    // the new wrist takes the forearm's size and centre, blending into the hand's own shape
+    const rr = ref.ring, cy = rr.reduce((a2, i) => a2 + RV[i * 3 + 1], 0) / rr.length, cz = rr.reduce((a2, i) => a2 + RV[i * 3 + 2], 0) / rr.length;
+    const nB0 = rms(rr, (i) => RV[i * 3 + 1] - cy) * s * kW, nT0 = rms(rr, (i) => RV[i * 3 + 2] - cz) * s * kW;
+    const M = (x, y, z) => {
+      const k = sst(0, 0.2, x), fb = oB / nB0 + (1 - oB / nB0) * k, ft = oT / nT0 + (1 - oT / nT0) * k;
+      const Y = cy * s * kW * k + (y - cy) * s * kW * fb, Z = cz * s * kW * k + (z - cz) * s * kW * ft;
+      return origin.clone().add(d.clone().multiplyScalar(x * s)).add(bdir.clone().multiplyScalar(Y)).add(tdir.clone().multiplyScalar(Z));
+    };
+    const mirror = d.clone().cross(bdir).dot(tdir) < 0; // (fingers, back, thumb) left- or right-handed
+    const NP = []; for (let i = 0; i < RN; i++) NP.push(M(RV[i * 3], RV[i * 3 + 1], RV[i * 3 + 2]));
+    // finger joints at the reference's knuckles
+    const defs = FINGER_ORDER.map((n) => { const f = ref.fingers[n]; const root = M(...f.root), tip = M(f.root[0] + f.ax[0] * f.len, f.root[1] + f.ax[1] * f.len, f.root[2] + f.ax[2] * f.len); const ax = tip.clone().sub(root); const len = ax.length(); ax.normalize(); return { n, root, ax, len, rad: f.rad * s * kW, split: f.split }; });
+    for (const f of defs) {
+      f.bi = []; let parent = bones[hi], parentInv = inverses[hi];
+      for (let k = 0; k < 3; k++) {
+        const pg = f.root.clone().add(f.ax.clone().multiplyScalar(f.len * f.split[k])), pb = pg.clone().applyMatrix4(mesh.bindMatrix);
+        const world = handBind.clone().setPosition(pb), inv = world.clone().invert();
+        const bn = new T.Bone(); bn.name = f.n + (k + 1) + S; bn.userData.name = f.n + (k + 1) + '.' + S;
+        bn.position.copy(pb).applyMatrix4(parentInv); parent.add(bn);
+        f.bi.push(bones.length); bones.push(bn); inverses.push(inv); parent = bn; parentInv = inv;
+      }
+    }
+    // weights: palm → hand; each finger's vertices along its three joints (soft at each crease)
+    const skinOf = (i) => {
+      const p = NP[i], L = lab[i]; let best = null;
+      defs.forEach((f, k) => {
+        if (L >= 0 && L !== k) return;
+        const v = p.clone().sub(f.root), sAl = v.dot(f.ax), r = v.sub(f.ax.clone().multiplyScalar(sAl)).length();
+        if (L < 0 && (sAl < -0.1 * f.len || r > f.rad * 2.2)) return;
+        if (!best || r / f.rad < best.q) best = { f, u: sAl / f.len, q: r / f.rad };
+      });
+      if (!best) return [[hi, 1]];
+      const { f, u } = best, z = 0.06;
+      const k1 = sst(-z, z, u - f.split[0]), k2 = sst(-z, z, u - f.split[1]), k3 = sst(-z, z, u - f.split[2]);
+      const ws = [[hi, 1 - k1], [f.bi[0], k1 * (1 - k2)], [f.bi[1], k2 * (1 - k3)], [f.bi[2], k3]].filter(([, x]) => x > 1e-4);
+      const tot = ws.reduce((a, [, x]) => a + x, 0); return ws.map(([b, x]) => [b, x / tot]);
+    };
+    // the nearest old hand vertex lends its other attributes (colour, uv…)
+    const donor = oldRing[0];
+    // faceted normals: faces meeting at under ~35° share a normal, sharper edges stay crisp
+    const fn = []; for (let t = 0; t < RF.length; t += 3) { const a = NP[RF[t]], b = NP[RF[t + 1]], c = NP[RF[t + 2]]; let n = b.clone().sub(a).cross(c.clone().sub(a)); if (mirror) n.negate(); fn.push(n); }
+    const vf = Array.from({ length: RN }, () => []); for (let t = 0; t < RF.length / 3; t++) for (let k = 0; k < 3; k++) vf[RF[t * 3 + k]].push(t);
+    const skins = NP.map((_, i) => skinOf(i)), made = new Map();
+    const vert = (i, t) => {
+      const n0 = fn[t].clone().normalize(), n = new T.Vector3();
+      for (const t2 of vf[i]) { const m = fn[t2].clone().normalize(); if (m.dot(n0) > 0.82) n.add(fn[t2]); }
+      n.normalize(); const key = i + ':' + Math.round(n.x * 50) + ',' + Math.round(n.y * 50) + ',' + Math.round(n.z * 50);
+      if (!made.has(key)) { made.set(key, P0.count + add.length); add.push({ src: donor, p: NP[i], n, skin: skins[i] }); }
+      return made.get(key);
+    };
+    for (let t = 0; t < RF.length / 3; t++) { const a = vert(RF[t * 3], t), b = vert(RF[t * 3 + 1], t), c = vert(RF[t * 3 + 2], t); tris.push(...(mirror ? [a, c, b] : [a, b, c])); }
+    // stitch: the forearm's open edge to the new hand's wrist ring, both walked round the wrist
+    const ang = (p, c) => { const v = p.clone().sub(c); return Math.atan2(v.dot(tdir), v.dot(bdir)); };
+    const ringN = ref.ring.map((i) => NP[i]), nc = ringN.reduce((t, p) => t.add(p.clone()), new T.Vector3()).divideScalar(ringN.length);
+    const A = oldRing.map((i) => ({ p: pos(i), src: i, skin: null, a: ang(pos(i), oc) })).sort((x, y) => x.a - y.a);
+    const B = ref.ring.map((i) => ({ p: NP[i], src: donor, skin: skins[i], a: ang(NP[i], nc) })).sort((x, y) => x.a - y.a);
+    const bridgeV = (q) => { const idx = P0.count + add.length; add.push({ src: q.src, p: q.p, n: null, skin: q.skin, own: q.skin == null }); return idx; };
+    let i = 0, j = 0; const nA = A.length, nB = B.length, mid = oc.clone().add(origin).multiplyScalar(0.5), bt = [];
+    const aAt = (k) => A[k % nA].a + 2 * Math.PI * Math.floor(k / nA), bAt = (k) => B[k % nB].a + 2 * Math.PI * Math.floor(k / nB);
+    while (i < nA || j < nB) {
+      const a0 = A[i % nA], b0 = B[j % nB];
+      if (j >= nB || (i < nA && aAt(i + 1) < bAt(j + 1))) { bt.push([a0, A[(i + 1) % nA], b0]); i++; } else { bt.push([a0, B[(j + 1) % nB], b0]); j++; }
+    }
+    for (const [x, y, z] of bt) {
+      let n = y.p.clone().sub(x.p).cross(z.p.clone().sub(x.p)); const out = x.p.clone().add(y.p).add(z.p).divideScalar(3).sub(mid); out.sub(d.clone().multiplyScalar(out.dot(d)));
+      let o = [x, y, z]; if (n.dot(out) < 0) { o = [x, z, y]; n.negate(); }
+      const vs = o.map(bridgeV); n.normalize(); for (const v of vs) add[v - P0.count].n = n.clone(); tris.push(...vs);
+    }
+    done++;
+  }
+  if (!done) return false;
+  // build the new geometry: kept triangles + the new hands
+  const total = P0.count + add.length, g = new T.BufferGeometry();
+  for (const name of attrs) {
+    const a = g0.attributes[name], is = a.itemSize, arr = new a.array.constructor(total * is); arr.set(a.array.subarray(0, P0.count * is));
+    for (let k = 0; k < add.length; k++) for (let c = 0; c < is; c++) arr[(P0.count + k) * is + c] = a.array[add[k].src * is + c];
+    g.setAttribute(name, new T.BufferAttribute(arr, is, a.normalized));
+  }
+  const Pn = g.attributes.position, Nn = g.attributes.normal, SI = g.attributes.skinIndex, SW = g.attributes.skinWeight;
+  add.forEach((v, k) => {
+    const i = P0.count + k; Pn.setXYZ(i, v.p.x, v.p.y, v.p.z); if (Nn && v.n) Nn.setXYZ(i, v.n.x, v.n.y, v.n.z);
+    if (!v.own) { const sk2 = v.skin.slice().sort((p, q) => q[1] - p[1]).slice(0, 4); for (let c = 0; c < 4; c++) { SI.setComponent(i, c, sk2[c] ? sk2[c][0] : 0); SW.setComponent(i, c, sk2[c] ? sk2[c][1] : 0); } }
+  });
+  if (SI.array.constructor !== Uint16Array && bones.length > 255) g.setAttribute('skinIndex', new T.Uint16BufferAttribute(Array.from(SI.array), 4));
+  const index = []; for (let t = 0; t < idx0.length / 3; t++) if (keep[t]) index.push(idx0[t * 3], idx0[t * 3 + 1], idx0[t * 3 + 2]);
+  index.push(...tris);
+  g.setIndex(index);
+  for (const [name, list] of Object.entries(g0.morphAttributes || {})) g.morphAttributes[name] = list.map((a) => { const arr = new a.array.constructor(total * a.itemSize); arr.set(a.array); return new T.BufferAttribute(arr, a.itemSize); });
+  g.userData = { ...g0.userData };
+  mesh.geometry = g;
+  mesh.bind(new T.Skeleton(bones, inverses), mesh.bindMatrix.clone());
+  return true;
+}
+
 function addPlanarFingers(mesh) {
   const g = mesh.geometry = mesh.geometry.clone(), P = g.attributes.position, si = g.attributes.skinIndex, sw = g.attributes.skinWeight;
   const sk = mesh.skeleton, base = (n) => (n || '').replace(/_\d+$/, '');

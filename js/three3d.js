@@ -143,19 +143,23 @@ function applyPose(rt, obj) {
 }
 
 // ───────── outlines (inverted hull) ─────────
-function outlineMaterial(widthRef) {
+// (models with an averaged 'olNormal' per point use it, so a faceted surface's outline stays whole)
+function outlineMaterial(widthRef, ol = false) {
   const m = new T.MeshBasicMaterial({ color: 0x111111, side: T.BackSide });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.outlineW = widthRef;
-    sh.vertexShader = 'uniform float outlineW;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed += normalize(normal) * outlineW;');
+    sh.vertexShader = 'uniform float outlineW;\n' + (ol ? 'attribute vec3 olNormal;\n' : '') + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed += normalize(' + (ol ? 'olNormal' : 'normal') + ') * outlineW;');
   };
+  m.customProgramCacheKey = () => (ol ? 'outline-ol' : 'outline');
   return m;
 }
 function addOutlines(root, widthRef) {
   const mat = outlineMaterial(widthRef), add = [];
+  let matOl = null;
   root.traverse((o) => {
     if (!o.isMesh || o.userData.outline || o.userData.overlay) return;
-    const c = o.isSkinnedMesh ? new T.SkinnedMesh(o.geometry, mat) : new T.Mesh(o.geometry, mat);
+    const m2 = o.geometry.attributes.olNormal ? (matOl ||= outlineMaterial(widthRef, true)) : mat;
+    const c = o.isSkinnedMesh ? new T.SkinnedMesh(o.geometry, m2) : new T.Mesh(o.geometry, m2);
     if (o.isSkinnedMesh) c.bind(o.skeleton, o.bindMatrix);
     c.userData.outline = true; c.raycast = () => {};
     c.position.copy(o.position); c.quaternion.copy(o.quaternion); c.scale.copy(o.scale);

@@ -35,3 +35,11 @@ Built from scratch in Blender with scripts/blender-mannequin.py (original work, 
 "PLANAR HUMAN BASE RIGS" by dacancino (a modification of Alexander Lee's female rig, with a male
 model added), licensed CC Attribution 4.0.
 https://sketchfab.com/3d-models/planar-human-base-rigs-15a1d670d29b4195a10c23dca0d13da9
+
+## hand-planar.json (the planar figures' hands)
+
+"Hand Base Mesh" by Diego.Gonzalez2, licensed CC Attribution 4.0.
+https://sketchfab.com/3d-models/hand-base-mesh-e55a75d86ac844f9a59de7f0e8dd4eda
+Changed for Inkwell: re-posed (fingers brought together, thumb resting), segmented into fingers,
+re-oriented and stored as plain geometry; fitted to each figure's hands, stitched at the wrist and
+rigged to its finger joints in the app (js/mhbody.js, fitPlanarHands).
