@@ -964,6 +964,60 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
     a.axis = a.hd.getWorldPosition(new T.Vector3()).sub(a.fo.getWorldPosition(new T.Vector3())).applyQuaternion(foW.clone().invert()).normalize();
     a.under = false; for (let o = a.hd.parent; o; o = o.parent) if (o === a.fr) a.under = true;
   }
+  // the head and a raised arm can't pass through each other: measured once (head as a ball, the
+  // arm as two tubes), then after every pose a head that would sink into the arm tilts the neck a
+  // little away and swings the arm a little out, just enough that they touch instead of fuse
+  const avoid = (() => {
+    const g = mesh.geometry, P = g.attributes.position, SI = g.attributes.skinIndex, SW = g.attributes.skinWeight, bones = mesh.skeleton.bones, invs = mesh.skeleton.boneInverses;
+    const idx = (nm) => bones.findIndex((bn) => base(bn.userData.name || bn.name) === nm);
+    const hi = idx('head'), ni = idx('neck1') >= 0 ? idx('neck1') : idx('neck'); if (hi < 0 || ni < 0) return null;
+    const bw = (k) => new T.Vector3().setFromMatrixPosition(invs[k].clone().invert());
+    const v = new T.Vector3(), headL = [], arm = { L: [], R: [] };
+    const ai = { L: [idx('upperArm.L'), idx('foreArm.L'), idx('hand.L')], R: [idx('upperArm.R'), idx('foreArm.R'), idx('hand.R')] };
+    for (let i = 0; i < P.count; i++) {
+      let wh = 0; for (let k = 0; k < 4; k++) if (SI.getComponent(i, k) === hi) wh += SW.getComponent(i, k);
+      v.fromBufferAttribute(P, i).applyMatrix4(mesh.bindMatrix);
+      if (wh > 0.6) headL.push(v.clone().applyMatrix4(invs[hi]));
+      for (const S of ['L', 'R']) { if (ai[S][0] < 0) continue; let wu = 0; for (let k = 0; k < 4; k++) if (SI.getComponent(i, k) === ai[S][0]) wu += SW.getComponent(i, k); if (wu > 0.6) arm[S].push(v.clone()); }
+    }
+    if (headL.length < 20) return null;
+    const c = headL.reduce((t, q) => t.add(q), new T.Vector3()).divideScalar(headL.length);
+    const dist = headL.map((q) => q.distanceTo(c)).sort((p2, q2) => p2 - q2), rHead = dist[Math.floor(dist.length * 0.55)];
+    const sides = ['L', 'R'].filter((S) => ai[S].every((k) => k >= 0) && arm[S].length > 10).map((S) => {
+      const A = bw(ai[S][0]), B = bw(ai[S][1]), seg = B.clone().sub(A), len2 = seg.lengthSq();
+      const ds = arm[S].map((q) => { const t2 = Math.max(0, Math.min(1, q.clone().sub(A).dot(seg) / len2)); return q.distanceTo(A.clone().add(seg.clone().multiplyScalar(t2))); }).sort((p2, q2) => p2 - q2);
+      return { S, up: bones[ai[S][0]], fo: bones[ai[S][1]], hd: bones[ai[S][2]], rArm: ds[Math.floor(ds.length * 0.5)], bindLen: Math.sqrt(len2) };
+    });
+    return { head: bones[hi], neck: bones[ni], c, rHead, sides };
+  })();
+  const closestOn = (p, a, b) => { const ab = b.clone().sub(a), t2 = Math.max(0, Math.min(1, p.clone().sub(a).dot(ab) / (ab.lengthSq() || 1))); return a.clone().add(ab.multiplyScalar(t2)); };
+  const turnBone = (bn, pivot, from, to, maxAng) => {
+    const v0 = from.clone().sub(pivot), v1 = to.clone().sub(pivot); if (v0.lengthSq() < 1e-12 || v1.lengthSq() < 1e-12) return;
+    let q = new T.Quaternion().setFromUnitVectors(v0.normalize(), v1.normalize());
+    const ang = 2 * Math.acos(Math.min(1, Math.abs(q.w))); if (ang > maxAng) q = new T.Quaternion().slerp(q, maxAng / ang);
+    const pw = bn.parent.getWorldQuaternion(new T.Quaternion()), bw2 = bn.getWorldQuaternion(new T.Quaternion());
+    bn.quaternion.copy(pw.invert().multiply(q.multiply(bw2))); bn.updateMatrixWorld(true);
+  };
+  const keepApart = () => {
+    if (!avoid) return;
+    for (const sd of avoid.sides) for (let it = 0; it < 3; it++) {
+      const A = sd.up.getWorldPosition(new T.Vector3()), B = sd.fo.getWorldPosition(new T.Vector3()), C = sd.hd.getWorldPosition(new T.Vector3());
+      // sizes from body proportions (head ~15 % of the height across, upper arm ~5.5 %)
+      const Hw = sd.bindLen * (A.distanceTo(B) / sd.bindLen) / 0.186, k = Hw;
+      const hc = avoid.c.clone().applyMatrix4(avoid.head.matrixWorld), rr = (0.064 + 0.03) * Hw;
+      let q = closestOn(hc, A, B), q2 = closestOn(hc, B, C); if (q2.distanceTo(hc) < q.distanceTo(hc)) q = q2;
+      const d = q.distanceTo(hc), need = rr - d; if (need <= 1e-4 * k) break;
+      const away = d > 1e-6 ? hc.clone().sub(q).normalize() : new T.Vector3(0, 1, 0);
+      // half by the neck (the head leans away), half by the arm (it swings out)
+      const np = avoid.neck.getWorldPosition(new T.Vector3());
+      turnBone(avoid.neck, np, hc, hc.clone().add(away.clone().multiplyScalar(need * 0.55)), 25 * Math.PI / 180);
+      const hc2 = avoid.c.clone().applyMatrix4(avoid.head.matrixWorld);
+      let qa = closestOn(hc2, A, B), qb = closestOn(hc2, B, C); const onFore = qb.distanceTo(hc2) < qa.distanceTo(hc2), qq = onFore ? qb : qa;
+      const need2 = rr - qq.distanceTo(hc2); if (need2 <= 0) continue;
+      const away2 = qq.clone().sub(hc2).normalize();
+      turnBone(sd.up, A, qq, qq.clone().add(away2.multiplyScalar(need2 * 1.02)), 25 * Math.PI / 180);
+    }
+  };
   fig.drive = () => {
     drive0();
     for (const a of twists) {
@@ -993,6 +1047,7 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
       a.up.quaternion.copy(a.up.parent.getWorldQuaternion(new T.Quaternion()).invert().multiply(upW));
       a.up.updateMatrixWorld(true);
     }
+    keepApart();
   };
   // at rest the figure stands the way it was modelled (arms relaxed, palms in), not in the
   // generic rest pose, which twisted its forearms

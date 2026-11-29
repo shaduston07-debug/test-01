@@ -208,6 +208,7 @@ function buildGizmo() {
   const add = (handle, geos, pick, rot) => {
     const part = new T.Group(); part.userData.handle = handle;
     if (rot) part.rotation.set(...rot);
+    part.userData.q0 = part.quaternion.clone();
     for (const geo of geos) { const m = new T.Mesh(geo, vis(GIZMO_COL[handle[1]])); m.renderOrder = 1000; m.raycast = () => {}; part.add(m); }
     const p = new T.Mesh(pick, pickMat); p.userData.handle = handle; p.renderOrder = 1000; part.add(p);
     g.add(part);
@@ -250,10 +251,15 @@ function placeGizmo(rt) {
   const c = gizmoCenter(e, tg.joint);
   g.position.copy(c);
   g.scale.setScalar(rt.camera.position.distanceTo(c) * Math.tan(rt.camera.fov * Math.PI / 360) * (tg.joint ? 0.2 : 0.3));
-  for (const p of g.children) p.visible = !tg.joint || p.userData.handle[0] === 'r';
-  // a joint's rings follow the bone, like Clip Studio: one twists along it, two bend it
+  // a joint gets its rings and the three move arrows (the arrows pull that part along, the
+  // joints above it follow); the floor square, ball and scale handles are for whole models
+  for (const p of g.children) p.visible = !tg.joint || p.userData.handle[0] === 'r' || /^m[xyz]$/.test(p.userData.handle);
+  // a joint's rings follow the bone, like Clip Studio: one twists along it, two bend it; its
+  // arrows stay level with the world (left / right, up / down, forward / back)
   const j = tg.joint && e.joints && e.joints[tg.joint];
   if (j) j.getWorldQuaternion(g.quaternion); else g.quaternion.identity();
+  const inv = g.quaternion.clone().invert();
+  for (const p of g.children) if (p.userData.handle[0] === 'm' && p.userData.q0) p.quaternion.copy(j ? inv.clone().multiply(p.userData.q0) : p.userData.q0);
 }
 
 const mannequinBlobs = {};
@@ -1125,7 +1131,9 @@ export function tool3d(app) {
       // in any mode; a tap still selects
       const camWith = app.settings.cam3d || 'touch', pt = ev && ev.pointerType;
       // the rings / arrows come first, whichever hand (pencil or finger) touches them
+      // (a tap that lands on a body part still picks that part: the rings only take a drag)
       const gh = this.gizmoHit(p);
+      this.tapBody = gh ? this.pick(p) : null;
       if (gh && this.startGizmo(gh, p)) { this.camDrag = false; this.dragging = true; return; }
       this.camDrag = camWith !== 'none' && ((camWith === 'touch' && pt === 'touch') || (camWith === 'pen' && (pt === 'pen' || pt === 'mouse')));
       if (this.camDrag) { this.tapHit = this.pick(p); this.dragging = true; return; }
@@ -1255,6 +1263,7 @@ export function tool3d(app) {
       }
       if (this.gz) {
         const g = this.gz; this.gz = null;
+        if (!this.moved && this.tapBody) { const hit = this.tapBody; this.tapBody = null; this.selBefore = this.sel; this.tapSelect(hit); this.syncGizmo && this.syncGizmo(); this.redraw(1); return; }
         this.commit(g.joint ? 'Pose' : g.handle === 'sc' ? 'Scale object' : g.handle[0] === 'r' ? 'Rotate object' : 'Move object', this.before);
         this.redraw(1); return;
       }
@@ -1400,9 +1409,34 @@ export function tool3d(app) {
         if (now == null || g.last == null) { g.last = now; return; }
         const d = typeof now === 'number' ? g.axis.clone().multiplyScalar(now - g.last) : now.clone().sub(g.last);
         g.last = now;
+        if (g.joint && g.e.joints && !/^(pelvis|hips|root)$/i.test(g.joint)) { this.moveJoint(g, d); return; }
         o.pos = node.parent.worldToLocal(node.getWorldPosition(new T.Vector3()).add(d)).toArray();
       }
       syncObject(g.e);
+    },
+    _rt() { return runtimes.get(this.layer()); }, // (tests)
+    // a joint's move arrow: that part is pulled to a new place and the joints above it bend to
+    // reach it (hands and feet use the arm / leg IK; others turn up to two joints above them)
+    moveJoint(g, d) {
+      const e = g.e, o = e.data, J = e.joints, name = g.joint, j = J[name]; if (!j) return;
+      e.node.updateMatrixWorld(true);
+      g.tgt = (g.tgt || j.getWorldPosition(new T.Vector3())).add(d);
+      const changed = new Set();
+      if (e.rig === 'human' && M.IK_CHAINS[name]) for (const n of M.solveIK(J, name, g.tgt)) changed.add(n);
+      else {
+        const byObj = new Map(Object.entries(J).map(([k, v]) => [v, k])), chain = [];
+        for (let a = j.parent; a && chain.length < 2; a = a.parent) { const k = byObj.get(a); if (!k) continue; if (/^(pelvis|hips|root|_root)$/i.test(k)) break; chain.push(k); }
+        for (let it = 0; it < 6; it++) for (const k of chain) {
+          const a = J[k]; a.updateMatrixWorld(true);
+          const pa = a.getWorldPosition(new T.Vector3()), v0 = j.getWorldPosition(new T.Vector3()).sub(pa), v1 = g.tgt.clone().sub(pa);
+          if (v0.lengthSq() < 1e-10 || v1.lengthSq() < 1e-10) continue;
+          const q = new T.Quaternion().setFromUnitVectors(v0.normalize(), v1.normalize());
+          const pw = a.parent.getWorldQuaternion(new T.Quaternion()), aw = a.getWorldQuaternion(new T.Quaternion());
+          a.quaternion.copy(pw.invert().multiply(q.multiply(aw))); a.updateMatrixWorld(true); changed.add(k);
+        }
+      }
+      o.pose = { ...(o.pose || {}) }; for (const n of changed) o.pose[n] = J[n].quaternion.toArray();
+      syncObject(e);
     },
     // another layer picked while a 3D layer showed its manipulator / selection: that layer is
     // drawn again clean (no rings and arrows left in its picture), and the selection resets
