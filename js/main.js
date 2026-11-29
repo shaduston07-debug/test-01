@@ -677,7 +677,10 @@ class App {
     return clamp(1.05 - this.spdV * 0.35, 0.3, 1);
   }
 
-  touchesDown() { let n = 0; for (const p of this.ptrs.values()) if (p.type === 'touch') n++; return n; }
+  touchesDown() { let n = 0; for (const p of this.ptrs.values()) if (p.type === 'touch' && !p.ignored) n++; return n; }
+  // the Apple Pencil is drawing, or lifted a moment ago: a hand resting on the screen then is a
+  // palm, not an undo tap
+  penRecent() { return (this.active && this.active.type === 'pen') || !!this.pendingStroke || performance.now() - (this.lastPenUp || 0) < 700; }
   fingerDraws() {
     const s = this.settings.penOnly;
     if (s === 'on') return false;
@@ -712,6 +715,10 @@ class App {
     }
 
     if (e.pointerType === 'touch') {
+      // palms: a large contact, or any touch while the pencil is drawing, is left out entirely
+      // (no undo tap, no zoom in the middle of a line)
+      const rec = this.ptrs.get(e.pointerId);
+      if (Math.max(e.width || 0, e.height || 0) > 70 || (this.active && this.active.type === 'pen')) { rec.ignored = true; return; }
       const n = this.touchesDown();
       if (n >= 2 || this.gesture) {
         // a finger stroke that just started becomes a gesture instead
@@ -761,6 +768,7 @@ class App {
       return;
     }
     rec.sx = p.sx; rec.sy = p.sy;
+    if (rec.ignored) return;
     if (this.gesture) { this.updateGesture(); return; }
     if (this.hold && this.hold.id === e.pointerId) {
       if (this.hold.picking) { this.updatePicker(p); return; }
@@ -802,9 +810,10 @@ class App {
   onUp(e, cancelled) {
     if (!this.doc) return;
     if (this.recordPen) this.logPen(cancelled ? 'cancel' : 'up', e);
-    if (e.pointerType === 'pen') this.endPenStat();
+    if (e.pointerType === 'pen') { this.endPenStat(); this.lastPenUp = performance.now(); }
     const rec = this.ptrs.get(e.pointerId);
     this.ptrs.delete(e.pointerId);
+    if (rec && rec.ignored) return;
     const p = this.pt(e);
     if (this.gesture) {
       this.gesture.maxTouches = Math.max(this.gesture.maxTouches, this.gesture.ids.length);
@@ -840,19 +849,23 @@ class App {
   // ── two+ finger gestures: pinch-zoom, rotate, pan; taps = undo / redo / hide UI ──
   startGesture(keep) {
     this.flushStroke();
-    const ids = [...this.ptrs.values()].filter((p) => p.type === 'touch').map((p) => p.id);
+    const ids = [...this.ptrs.values()].filter((p) => p.type === 'touch' && !p.ignored).map((p) => p.id);
     const prev = this.gesture;
+    // a real two / three finger tap lands all fingers together; a hand settling onto the screen
+    // one contact at a time, or right after the pencil, isn't one
+    const t0s = ids.map((id) => this.ptrs.get(id).t0), spread = Math.max(...t0s) - Math.min(...t0s);
+    const noTap = (keep && prev && prev.noTap) || this.penRecent() || spread > 200;
     this.gesture = {
       ids, view: { ...this.view }, start: ids.map((id) => ({ ...this.ptrs.get(id) })),
       t0: keep && prev ? prev.t0 : performance.now(), maxTouches: Math.max(ids.length, prev && keep ? prev.maxTouches : 0),
       moved: keep && prev ? prev.moved : false, zoom0: keep && prev ? prev.zoom0 : this.view.zoom,
       repeat: keep && prev ? prev.repeat : null, repeating: keep && prev ? prev.repeating : false,
       // how far the fingers have moved over the whole gesture (kept when one finger lifts first)
-      travel: keep && prev ? (prev.travel || 0) : 0, lastC: keep && prev ? prev.lastC : null, base: keep && prev ? (prev.base || 0) + (prev.travelNow || 0) : 0,
+      noTap, travel: keep && prev ? (prev.travel || 0) : 0, lastC: keep && prev ? prev.lastC : null, base: keep && prev ? (prev.base || 0) + (prev.travelNow || 0) : 0,
     };
     // hold two fingers = keep undoing, three = keep redoing (until they lift or move)
     const g = this.gesture;
-    if (!g.repeating && this.settings.holdRepeat !== false && (ids.length === 2 || ids.length === 3)) {
+    if (!g.repeating && !g.noTap && this.settings.holdRepeat !== false && (ids.length === 2 || ids.length === 3)) {
       if (g.repeat) g.repeat();
       const redo = ids.length === 3, label = redo ? 'Redo' : 'Undo';
       let first = true;
@@ -902,7 +915,7 @@ class App {
     if (g.repeat) g.repeat();
     if (g.repeating) return;
     const dt = performance.now() - g.t0;
-    if (!g.moved && dt < this.tapSlack().time) {
+    if (!g.moved && !g.noTap && dt < this.tapSlack().time) {
       if (g.maxTouches === 2) { if (this.settings.tapUndo !== false) this.undo(); }
       else if (g.maxTouches === 3) { if (this.settings.tapUndo !== false) this.redo(); }
       else if (g.maxTouches >= 4) document.body.classList.toggle('ui-hidden');
