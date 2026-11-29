@@ -142,6 +142,33 @@ function applyPose(rt, obj) {
   }
 }
 
+// Touch pads in a scrolling panel (body shape, light, hand): a finger that sweeps up or down
+// straight away is scrolling the panel, so the pad waits a moment before it reacts to a finger
+// (mouse and pencil act at once). A quick tap still sets the pad.
+function padInput(c, set) {
+  let g = null;
+  c.addEventListener('pointerdown', (ev) => {
+    c.setPointerCapture(ev.pointerId);
+    if (ev.pointerType !== 'touch') { g = { live: true }; set(ev); return; }
+    const sc = c.closest('.pop-body, .modal-body, .scroll');
+    g = { live: false, x: ev.clientX, y: ev.clientY, t: performance.now(), sc, top: sc ? sc.scrollTop : 0, last: ev };
+    g.timer = setTimeout(() => { if (g && !g.live && !g.scroll) { g.live = true; set(g.last); } }, 140);
+  });
+  c.addEventListener('pointermove', (ev) => {
+    if (!g || !c.hasPointerCapture(ev.pointerId)) return;
+    if (g.scroll) { g.sc.scrollTop = g.top - (ev.clientY - g.y); return; }
+    if (!g.live) {
+      g.last = ev; const dx = Math.abs(ev.clientX - g.x), dy = Math.abs(ev.clientY - g.y);
+      if (dy > 8 && dy > dx * 1.3 && g.sc) { g.scroll = true; clearTimeout(g.timer); g.sc.scrollTop = g.top - (ev.clientY - g.y); return; }
+      if (dx > 8 || dy > 8) { g.live = true; clearTimeout(g.timer); }
+      else return;
+    }
+    set(ev);
+  });
+  const end = (ev) => { if (g && !g.live && !g.scroll && ev.type === 'pointerup') set(ev); if (g) clearTimeout(g.timer); g = null; };
+  c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
+}
+
 // ───────── outlines (inverted hull) ─────────
 // (models with an averaged 'olNormal' per point use it, so a faceted surface's outline stays whole)
 function outlineMaterial(widthRef, ol = false) {
@@ -1601,8 +1628,7 @@ export function tool3d(app) {
         if (Math.abs(w - 1) < 0.04) w = 1; if (Math.abs(l - 1) < 0.04) l = 1; // snap back to normal
         setPart(w, l);
       };
-      c.addEventListener('pointerdown', (ev) => { c.setPointerCapture(ev.pointerId); set(ev); });
-      c.addEventListener('pointermove', (ev) => { if (c.hasPointerCapture(ev.pointerId)) set(ev); });
+      padInput(c, set);
       c.addEventListener('dblclick', () => setPart(1, 1));
       box.append(chips, c, h('div', { class: 'p3d-partrow' }, val, h('button', { class: 'pill', onclick: () => setPart(1, 1) }, 'Reset part')));
       drawChips(); draw();
@@ -1722,8 +1748,7 @@ export function tool3d(app) {
         draw();
         this.edit('Body shape', () => { o.body.muscle = +st.muscle.toFixed(3); o.body.fat = +st.fat.toFixed(3); o.body.build = o.body.muscle; }, true);
       };
-      c.addEventListener('pointerdown', (ev) => { c.setPointerCapture(ev.pointerId); set(ev); });
-      c.addEventListener('pointermove', (ev) => { if (c.hasPointerCapture(ev.pointerId)) set(ev); });
+      padInput(c, set);
       draw();
       return c;
     },
@@ -1744,8 +1769,7 @@ export function tool3d(app) {
         this.edit('Light', () => { sc.light.az = Math.round(Math.atan2(dx, dy) * 180 / Math.PI); sc.light.el = Math.round((1 - r) * 90); });
         draw();
       };
-      c.addEventListener('pointerdown', (ev) => { c.setPointerCapture(ev.pointerId); set(ev); });
-      c.addEventListener('pointermove', (ev) => { if (c.hasPointerCapture(ev.pointerId)) set(ev); });
+      padInput(c, set);
       draw();
       return c;
     },
@@ -2023,8 +2047,7 @@ export function tool3d(app) {
         for (const s of sides()) { const st = stOf(s); st.pad = w; for (const f of free) st.f[f] = { c: 0, s: 0, ...st.f[f], w }; }
         draw(); write(free); refresh();
       };
-      pad.addEventListener('pointerdown', (ev) => { pad.setPointerCapture(ev.pointerId); fromPad(ev); });
-      pad.addEventListener('pointermove', (ev) => { if (pad.hasPointerCapture(ev.pointerId)) fromPad(ev); });
+      padInput(pad, fromPad);
       // locks
       const lockRow = h('div', { class: 'hand-locks' }, ...F.map((f) => {
         const b = h('button', { class: 'chip' + (locks.has(f) ? ' on' : ''), title: 'Lock ' + NAMES[f] + ': the triangle leaves it as it is', onclick: () => { locks.has(f) ? locks.delete(f) : locks.add(f); b.classList.toggle('on', locks.has(f)); b.firstChild.textContent = locks.has(f) ? '🔒 ' : ''; } }, locks.has(f) ? '🔒 ' : '', NAMES[f]);

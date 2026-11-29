@@ -241,8 +241,18 @@ function stepButton(inp, label, mult) {
   const b = h('button', { type: 'button', class: 'rstep-b' + (Math.abs(mult) > 1 ? ' big' : ''), 'aria-label': (mult > 0 ? 'plus ' : 'minus ') + Math.abs(mult) }, label);
   let t = null, rep = null;
   const stop = () => { clearTimeout(t); clearInterval(rep); t = rep = null; };
-  b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); nudge(inp, mult); t = setTimeout(() => { rep = setInterval(() => nudge(inp, mult), 70); }, 380); });
-  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(ev, stop);
+  // a finger steps on a tap (not as it lands), so scrolling past the buttons changes nothing;
+  // holding still keeps stepping. Mouse and pencil step at once, as before.
+  let start = null, fired = false;
+  b.addEventListener('pointerdown', (e) => {
+    e.stopPropagation(); fired = false;
+    if (e.pointerType !== 'touch') { e.preventDefault(); fired = true; nudge(inp, mult); }
+    start = { x: e.clientX, y: e.clientY };
+    t = setTimeout(() => { if (!start) return; if (!fired) { fired = true; nudge(inp, mult); } rep = setInterval(() => nudge(inp, mult), 70); }, 380);
+  });
+  b.addEventListener('pointermove', (e) => { if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) { start = null; stop(); } });
+  b.addEventListener('pointerup', () => { if (start && !fired) nudge(inp, mult); start = null; stop(); });
+  for (const ev of ['pointercancel', 'pointerleave']) b.addEventListener(ev, () => { start = null; stop(); });
   b.addEventListener('click', (e) => e.preventDefault());
   return b;
 }
@@ -252,6 +262,30 @@ export function enhanceRange(inp) {
   const wrap = h('span', { class: 'rstep' });
   inp.parentNode.insertBefore(wrap, inp);
   wrap.append(stepButton(inp, '−10', -10), stepButton(inp, '−1', -1), inp, stepButton(inp, '+1', 1), stepButton(inp, '+10', 10));
+  scrollGuard(inp);
+}
+// A finger that lands on a slider while scrolling a panel moves it. If the finger goes mostly up
+// or down, it was a scroll: the slider goes back to where it was and stays there until the finger lifts.
+function scrollGuard(inp) {
+  let g = null;
+  inp.addEventListener('pointerdown', (e) => { g = e.pointerType === 'touch' ? { x: e.clientX, y: e.clientY, v: inp.value, mode: null } : null; }, true);
+  inp.addEventListener('pointermove', (e) => {
+    if (!g || g.mode) return;
+    const dx = Math.abs(e.clientX - g.x), dy = Math.abs(e.clientY - g.y);
+    if (dx > 8 && dx > dy) g.mode = 'slide';
+    else if (dy > 10 && dy > dx * 1.2) {
+      g.mode = 'scroll';
+      if (inp.value !== g.v) { inp.value = g.v; g.reverting = true; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true })); g.reverting = false; }
+    }
+  }, true);
+  const swallow = (e) => { if (g && g.mode === 'scroll' && !g.reverting) { e.stopImmediatePropagation(); inp.value = g.v; } };
+  inp.addEventListener('input', swallow, true); inp.addEventListener('change', swallow, true);
+  inp.addEventListener('pointerup', () => { setTimeout(() => { g = null; }, 0); }, true);
+  // the browser took the touch over to scroll the panel: nothing it did to the slider counts
+  inp.addEventListener('pointercancel', () => {
+    if (g && g.mode !== 'slide' && inp.value !== g.v) { inp.value = g.v; g.reverting = true; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true })); }
+    setTimeout(() => { g = null; }, 0);
+  }, true);
 }
 export function enhanceAllRanges(root = document) {
   for (const inp of root.querySelectorAll('input[type=range]')) enhanceRange(inp);

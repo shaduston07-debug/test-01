@@ -996,3 +996,11 @@ body.right-handed .tab3d { border-left: 1px solid var(--glass-edge); border-righ
 .hand-locks .chip.on { background: rgba(47,125,255,0.28); border-color: #2f7dff; }
 .hand-finger { padding: 2px 0 6px; border-bottom: 1px solid rgba(255,255,255,0.06); }
 .hand-zoom { display: flex; justify-content: flex-end; margin: 6px 0 2px; }
+/* floating windows: roomier rows, and a strip down the right edge with no controls to scroll by */
+.float-win .pop-body { padding-right: 30px; background-image: linear-gradient(to left, rgba(255,255,255,0.045) 22px, transparent 22px); background-repeat: no-repeat; }
+.float-win .pop-body .field { margin: 12px 0 14px; }
+.float-win .pop-body .toggle-row { padding: 9px 0; }
+.float-win .pop-body .lib3d-grid { gap: 9px; margin: 8px 0; }
+.float-win .pop-body .menu-section { margin-top: 16px; }
+.float-win .pop-body .rstep { gap: 7px; }
+.float-win .pop-body input[type=range] { touch-action: pan-y; }
