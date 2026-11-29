@@ -912,6 +912,7 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
   let fitted = false;
   if (hRef) { const g0 = mesh.geometry, sk0 = mesh.skeleton; try { fitted = fitPlanarHands(mesh, hRef); } catch (e) { console.warn('hands', e); mesh.geometry = g0; mesh.bind(sk0, mesh.bindMatrix.clone()); } }
   if (!fitted) try { addPlanarFingers(mesh); } catch (e) { console.warn('finger joints', e); }
+  try { planarNeckWeights(mesh); } catch (e) { console.warn('neck weights', e); }
   try { refineChest(mesh); } catch (e) { console.warn('chest detail', e); }
   mesh.geometry = mesh.geometry.clone();
   const basePos = mesh.geometry.attributes.position.array.slice(), baseNrm = mesh.geometry.attributes.normal.array.slice();
@@ -988,7 +989,13 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
       const ds = arm[S].map((q) => { const t2 = Math.max(0, Math.min(1, q.clone().sub(A).dot(seg) / len2)); return q.distanceTo(A.clone().add(seg.clone().multiplyScalar(t2))); }).sort((p2, q2) => p2 - q2);
       return { S, up: bones[ai[S][0]], fo: bones[ai[S][1]], hd: bones[ai[S][2]], rArm: ds[Math.floor(ds.length * 0.5)], bindLen: Math.sqrt(len2) };
     });
-    return { head: bones[hi], neck: bones[ni], c, rHead, sides };
+    // the jaw: the lowest part of the head (it is what meets a shoulder or the chest first)
+    const u = c.clone().normalize(), low = headL.slice().sort((p2, q2) => p2.dot(u) - q2.dot(u)).slice(0, Math.max(5, Math.floor(headL.length * 0.15)));
+    const chin = low.reduce((t, q) => t.add(q), new T.Vector3()).divideScalar(low.length);
+    // the chest's own up (rest): from the ribcage toward the neck, in the ribcage's frame
+    const ci = idx('ribcage'); let chest = null, chestUp0 = null, chestQ0 = null;
+    if (ci >= 0) { chest = bones[ci]; const wq = chest.getWorldQuaternion(new T.Quaternion()); chestUp0 = bones[ni].getWorldPosition(new T.Vector3()).sub(chest.getWorldPosition(new T.Vector3())).normalize().applyQuaternion(wq.clone().invert()); chestQ0 = new T.Quaternion(); }
+    return { head: bones[hi], neck: bones[ni], c, chin, rHead, sides, chest, chestUp0, chestQ0 };
   })();
   const closestOn = (p, a, b) => { const ab = b.clone().sub(a), t2 = Math.max(0, Math.min(1, p.clone().sub(a).dot(ab) / (ab.lengthSq() || 1))); return a.clone().add(ab.multiplyScalar(t2)); };
   const turnBone = (bn, pivot, from, to, maxAng) => {
@@ -1000,6 +1007,33 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
   };
   const keepApart = () => {
     if (!avoid) return;
+    // a real neck bends about 60° at most (head and neck together, from the chest): past that the
+    // jaw would sink into a shoulder or the chest, so the neck stops there
+    if (avoid.chest) {
+      const nb = avoid.neck.getWorldPosition(new T.Vector3());
+      const up0 = avoid.chestUp0.clone().applyQuaternion(avoid.chest.getWorldQuaternion(new T.Quaternion()));
+      const hc = avoid.c.clone().applyMatrix4(avoid.head.matrixWorld), hu = hc.clone().sub(nb).normalize();
+      const ang = Math.acos(Math.max(-1, Math.min(1, hu.dot(up0)))), lim = 60 * Math.PI / 180;
+      if (ang > lim) {
+        const axis = new T.Vector3().crossVectors(hu, up0); if (axis.lengthSq() > 1e-10) {
+          const target = up0.clone().applyAxisAngle(axis.normalize(), -lim).multiplyScalar(hc.distanceTo(nb)).add(nb);
+          turnBone(avoid.neck, nb, hc, target, ang - lim + 0.01);
+        }
+      }
+    }
+    // the head can't sink into the top of a shoulder either: the neck straightens just enough
+    for (const sd of avoid.sides) for (let it = 0; it < 3; it++) {
+      const nb = avoid.neck.getWorldPosition(new T.Vector3()), A = sd.up.getWorldPosition(new T.Vector3()), B = sd.fo.getWorldPosition(new T.Vector3());
+      const Hw = A.distanceTo(B) / 0.186, S0 = nb.clone().lerp(A, 0.22);
+      let worst = null;
+      for (const [pt, r] of [[avoid.c, 0.05], [avoid.chin, 0.03]]) {
+        const hc = pt.clone().applyMatrix4(avoid.head.matrixWorld), q = closestOn(hc, S0, A), need = (r + 0.058) * Hw - q.distanceTo(hc);
+        if (!worst || need > worst.need) worst = { hc, q, need };
+      }
+      if (worst.need <= 1e-4 * Hw) break;
+      const away = worst.hc.clone().sub(worst.q).normalize();
+      turnBone(avoid.neck, nb, worst.hc, worst.hc.clone().add(away.multiplyScalar(worst.need * 1.02)), 30 * Math.PI / 180);
+    }
     for (const sd of avoid.sides) for (let it = 0; it < 3; it++) {
       const A = sd.up.getWorldPosition(new T.Vector3()), B = sd.fo.getWorldPosition(new T.Vector3()), C = sd.hd.getWorldPosition(new T.Vector3());
       // sizes from body proportions (head ~15 % of the height across, upper arm ~5.5 %)
@@ -1018,8 +1052,25 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
       turnBone(sd.up, A, qq, qq.clone().add(away2.multiplyScalar(need2 * 1.02)), 25 * Math.PI / 180);
     }
   };
+  // the neck bends along its length: part of the head's tilt / turn goes to the upper neck bone
+  // (which no joint drives), the head still ends up facing exactly where it was posed
+  const neckBend = (() => {
+    const n2 = boneBy('neck2'), hd = boneBy('head'); if (!n2 || !hd || hd.parent !== n2) return null;
+    return { n2, hd, n2Rest: n2.quaternion.clone(), hdRest: hd.quaternion.clone() };
+  })();
+  const bendNeck = () => {
+    const nb = neckBend; if (!nb) return;
+    nb.n2.quaternion.copy(nb.n2Rest); nb.n2.updateMatrixWorld(true);
+    const n2W = nb.n2.getWorldQuaternion(new T.Quaternion()), w0 = nb.hd.getWorldQuaternion(new T.Quaternion());
+    const Dw = w0.clone().multiply(n2W.clone().multiply(nb.hdRest).invert()); // the head's turn since rest, in the world
+    const part = new T.Quaternion().slerp(Dw, 0.5);
+    const n2W2 = part.multiply(n2W), pW = nb.n2.parent.getWorldQuaternion(new T.Quaternion());
+    nb.n2.quaternion.copy(pW.invert().multiply(n2W2)); nb.n2.updateMatrixWorld(true);
+    nb.hd.quaternion.copy(n2W2.clone().invert().multiply(w0)); nb.hd.updateMatrixWorld(true);
+  };
   fig.drive = () => {
     drive0();
+    bendNeck();
     for (const a of twists) {
       a.fr.quaternion.copy(a.frRest); a.fr.updateMatrixWorld(true);
       const foW = a.fo.getWorldQuaternion(new T.Quaternion()), hdW = a.hd.getWorldQuaternion(new T.Quaternion());
@@ -1136,6 +1187,38 @@ export function outlineNormals(g) {
   const arr = (g.attributes.olNormal && g.attributes.olNormal.count === P.count) ? g.attributes.olNormal.array : new Float32Array(P.count * 3);
   for (let i = 0; i < P.count; i++) { const a = sum.get(keys[i]), l = Math.hypot(a[0], a[1], a[2]) || 1; arr[i * 3] = a[0] / l; arr[i * 3 + 1] = a[1] / l; arr[i * 3 + 2] = a[2] / l; }
   if (!g.attributes.olNormal || g.attributes.olNormal.array !== arr) g.setAttribute('olNormal', new T.BufferAttribute(arr, 3)); else g.attributes.olNormal.needsUpdate = true;
+}
+// The neck's skin mostly followed the head bone, so a turned or tilted head swung the whole neck
+// with it and folded at the collarbones. Points in the neck tube now blend gradually from the lower
+// neck to the upper neck to the head along its length (the face and skull stay on the head).
+function planarNeckWeights(mesh) {
+  const g = mesh.geometry, P = g.attributes.position, SI = g.attributes.skinIndex, SW = g.attributes.skinWeight;
+  const bones = mesh.skeleton.bones, invs = mesh.skeleton.boneInverses, base = (n) => (n || '').replace(/_\d+$/, '');
+  const idx = (n) => bones.findIndex((bn) => base(bn.userData.name || bn.name) === n);
+  const n1 = idx('neck1'), n2 = idx('neck2'), hd = idx('head'); if (n1 < 0 || n2 < 0 || hd < 0) return;
+  const bindInv = new T.Matrix4().copy(mesh.bindMatrix).invert();
+  const at = (k) => new T.Vector3().setFromMatrixPosition(invs[k].clone().invert()).applyMatrix4(bindInv);
+  const A = at(n1), B = at(hd), ax = B.clone().sub(A), L = ax.length(); ax.normalize();
+  const set = new Set([n1, n2, hd]), v = new T.Vector3();
+  const pts = [];
+  for (let i = 0; i < P.count; i++) {
+    let w = 0; for (let k = 0; k < 4; k++) if (set.has(SI.getComponent(i, k))) w += SW.getComponent(i, k);
+    if (w < 0.6) continue;
+    v.fromBufferAttribute(P, i); const t = v.clone().sub(A).dot(ax) / L, r = v.clone().sub(A).sub(ax.clone().multiplyScalar(t * L)).length();
+    pts.push([i, t, r]);
+  }
+  const mid = pts.filter(([, t]) => t > 0.3 && t < 0.7).map(([, , r]) => r).sort((p2, q) => p2 - q);
+  if (mid.length < 8) return;
+  const rNeck = mid[Math.floor(mid.length * 0.6)];
+  const sst = (a, c, x) => { const t = Math.max(0, Math.min(1, (x - a) / (c - a))); return t * t * (3 - 2 * t); };
+  for (const [i, t, r] of pts) {
+    if (t < -0.1 || t > 1.25 || r > rNeck * 1.35) continue; // the neck tube only (not the jaw, face, shoulders)
+    let wn = 0, other = []; for (let k = 0; k < 4; k++) { const b = SI.getComponent(i, k), x = SW.getComponent(i, k); if (set.has(b)) wn += x; else if (x > 0) other.push([b, x]); }
+    const hW = sst(0.7, 1.2, t), n1W = 1 - sst(-0.05, 0.5, t), n2W = Math.max(0, 1 - hW - n1W);
+    const out = [...other, [n1, wn * n1W], [n2, wn * n2W], [hd, wn * hW]].filter(([, x]) => x > 1e-4).sort((p2, q) => q[1] - p2[1]).slice(0, 4), tot = out.reduce((a2, [, x]) => a2 + x, 0) || 1;
+    for (let k = 0; k < 4; k++) { SI.setComponent(i, k, out[k] ? out[k][0] : 0); SW.setComponent(i, k, out[k] ? out[k][1] / tot : 0); }
+  }
+  SI.needsUpdate = true; SW.needsUpdate = true;
 }
 // ── hands ──
 // The planar figures' own hands are thin flat strips with open finger ends. They are replaced by a
