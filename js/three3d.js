@@ -964,9 +964,13 @@ export function tool3d(app) {
       if (before === after) return;
       // the 3D layer keeps its own list of model changes too, so the panel's ↶ / ↷ can step
       // through them even after other work on the canvas
-      // just looking around (turning / sliding / zooming the camera) isn't an undo step — like
-      // moving the canvas view; undo goes straight to the last change to the models
-      if (/^(Orbit|Pan|Zoom) camera$/.test(label)) { app.changed('active'); return; }
+      // turning / sliding / zooming the camera: an undo step for the canvas undo (two / three
+      // finger taps) that only moves the camera back; the panel's ↶ / ↷ stay for the models
+      if (/^(Orbit|Pan|Zoom) camera$/.test(label)) {
+        const cb = JSON.parse(before).camera, ca = JSON.parse(after).camera;
+        if (JSON.stringify(cb) !== JSON.stringify(ca)) app.history.push(this.camCmd(L, label, cb, ca));
+        app.changed('active'); return;
+      }
       const st = u3d(L); st.redo.length = 0;
       app.history.push(this.cmd3d(L, label, before, after, true));
       app.changed('active');
@@ -974,6 +978,11 @@ export function tool3d(app) {
       this.u3dButtons();
     },
     // a 3D step on the canvas's history; `stack`: also one of the model ↶ / ↷ steps
+    camCmd(L, label, before, after) {
+      const put = (cam) => { if (!L.scene3d) return; L.scene3d.camera = JSON.parse(JSON.stringify(cam)); return this.redrawLayer(L); };
+      return { label, bytes: 200, undo: () => put(before), redo: () => put(after), ser: async () => ({ k: 'cam', lid: L.id, label, before, after }) };
+    },
+    async redrawLayer(L) { await render3D(L, app.doc, 1); app.changed('active'); if (this.layer() === L && this.handRefresh) this.handRefresh(); },
     cmd3d(L, label, before, after, stack, undone = false) {
       const st = u3d(L), rec = { label, before, after }, camStep = /camera|perspective/i.test(label);
       if (stack) { (undone ? st.redo : st.undo).push(rec); if (st.undo.length > 200) st.undo.shift(); }

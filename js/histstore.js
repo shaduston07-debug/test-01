@@ -58,6 +58,10 @@ async function revive(app, d, row, undone) {
     if (!L || !tool || !tool.cmd3d) return null;
     return tool.cmd3d(L, label, rec.before, rec.after, rec.stack, undone);
   }
+  if (rec.k === 'cam') {
+    const L = d.items.find((x) => x.id === rec.lid && x.type === '3d'), tool = app.tools && app.tools['3d'];
+    return L && tool && tool.camCmd ? tool.camCmd(L, label, rec.before, rec.after) : null;
+  }
   if (rec.k === 'st') return structFrom(app, d, rec, label);
   if (rec.k === 'bg') return { label, undo() { d.bg = rec.before; app.changed(); }, redo() { d.bg = rec.after; app.changed(); }, ser: async () => rec };
   if (rec.k === 'sel') return { label, undo() {}, redo() {}, ser: async () => rec }; // the selection itself isn't kept
