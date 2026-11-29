@@ -236,6 +236,7 @@ async function runtimeFor(layer) {
   let rt = runtimes.get(layer);
   if (rt) return rt;
   rt = { scene: new T.Scene(), camera: new T.PerspectiveCamera(35, 1, 0.02, 2000), objs: new Map(), outlineW: { value: 0.008 } };
+  rt.pcam = rt.camera;
   rt.hemi = new T.HemisphereLight(0xffffff, 0x8a8478, 1);
   rt.sun = new T.DirectionalLight(0xffffff, 2.4);
   rt.scene.add(rt.hemi, rt.sun);
@@ -586,9 +587,23 @@ export function cameraFromGuide(doc, cam) {
 function applySceneSettings(layer, rt, doc) {
   const s = layer.scene3d;
   if (s.followPersp) { const c2 = cameraFromGuide(doc, s.camera); if (c2) s.camera = c2; }
-  const c = rt.camera;
-  c.fov = s.camera.fov; c.aspect = doc.width / doc.height; c.updateProjectionMatrix();
-  c.position.set(...s.camera.pos); c.lookAt(new T.Vector3(...s.camera.target));
+  // lens: flat (orthographic), fish-eye (a wider render bent into a curved image) or normal
+  const cs = s.camera, A = doc.width / doc.height, pc = (rt.pcam ||= rt.camera);
+  const dist = Math.max(1e-3, new T.Vector3(...cs.pos).distanceTo(new T.Vector3(...cs.target)));
+  rt.lens = null;
+  let c = pc;
+  if (cs.ortho) {
+    const oc = (rt.ocam ||= new T.OrthographicCamera(-1, 1, 1, -1, 0.01, 4000)), hh = dist * Math.tan((cs.fov * Math.PI / 180) / 2);
+    Object.assign(oc, { left: -hh * A, right: hh * A, top: hh, bottom: -hh, near: 0.01, far: dist * 8 + 2000 }); oc.fov = cs.fov; c = oc;
+  } else {
+    const k = Math.max(0, Math.min(1, cs.fish || 0));
+    pc.fov = cs.fov;
+    if (k > 0.001) { rt.lens = lensFor(cs.fov, A, k); pc.fov = 2 * Math.atan(rt.lens.tanR / Math.sqrt(A * A + 1)) * 180 / Math.PI; }
+  }
+  rt.camera = c;
+  if (c.isPerspectiveCamera) c.aspect = A;
+  c.updateProjectionMatrix();
+  c.position.set(...cs.pos); c.lookAt(new T.Vector3(...cs.target));
   const az = s.light.az * Math.PI / 180, el = s.light.el * Math.PI / 180;
   rt.sun.position.set(Math.sin(az) * Math.cos(el) * 10, Math.sin(el) * 10, Math.cos(az) * Math.cos(el) * 10);
   rt.sun.intensity = s.light.intensity; rt.hemi.intensity = s.light.ambient;
@@ -638,7 +653,7 @@ function renderNow(layer, doc, rt, scale = 1, live = false) {
   w = Math.round(w * k); hh = Math.round(hh * k);
   const el = renderer.domElement;
   if (el.width !== w || el.height !== hh) renderer.setSize(w, hh, false); // resize only when the size really changes
-  renderer.render(rt.scene, rt.camera);
+  if (rt.lens) lensRender(rt, w, hh, max); else renderer.render(rt.scene, rt.camera);
   // while dragging, the compositor draws the WebGL canvas directly (no full-size copy)
   if (live) { layer._live = el; return; }
   layer._live = null;
@@ -647,6 +662,56 @@ function renderNow(layer, doc, rt, scale = 1, live = false) {
   x.imageSmoothingQuality = scale < 1 ? 'low' : 'high';
   x.drawImage(el, 0, 0, doc.width, doc.height);
   touch(layer.canvas);
+}
+
+// ── fish-eye ──
+// The image is bent so the view angle grows evenly from the middle (an equidistant fish-eye),
+// blended with the normal lens by the strength k. Works in "diagonal" units: 1 = a corner.
+// tanO: the normal lens's corner, phiK: the fish-eye's corner angle, tanR: the wider render's corner.
+function lensFor(fov, A, k) {
+  const d = Math.sqrt(A * A + 1), tanO = Math.tan((fov * Math.PI / 180) / 2) * d, phiO = Math.atan(tanO);
+  const phiK = phiO + k * Math.max(0, 1.36 - phiO), phiR = (1 - k) * phiO + k * phiK;
+  return { k, A, tanO, phiK, tanR: Math.tan(phiR) };
+}
+const lensTheta = (L, r) => (1 - L.k) * Math.atan(r * L.tanO) + L.k * r * L.phiK;
+// a point of the finished (bent) image → the same point in the wider render, both in -1…1
+function lensInv(L, x, y) {
+  const d = Math.sqrt(L.A * L.A + 1), r = Math.hypot(x * L.A / d, y / d); if (r < 1e-9) return [x, y];
+  const f = Math.tan(Math.min(1.55, lensTheta(L, r))) / L.tanR / r; return [x * f, y * f];
+}
+// and back: where a point of the render lands in the finished image
+function lensFwd(L, x, y) {
+  const d = Math.sqrt(L.A * L.A + 1), rs = Math.hypot(x * L.A / d, y / d); if (rs < 1e-9) return [x, y];
+  const th = Math.atan(rs * L.tanR); let lo = 0, hi = 4;
+  for (let i = 0; i < 32; i++) { const m = (lo + hi) / 2; if (lensTheta(L, m) < th) lo = m; else hi = m; }
+  const f = (lo + hi) / 2 / rs; return [x * f, y * f];
+}
+// a world point → -1…1 on the finished image (with the lens bend)
+function projOut(rt, v) { const q = v.clone().project(rt.camera); if (rt.lens) { const [x, y] = lensFwd(rt.lens, q.x, q.y); q.x = x; q.y = y; } return q; }
+let lensRT = null, lensQuad = null;
+function lensRender(rt, w, hh, max) {
+  const L = rt.lens, ss = Math.min(max / Math.max(w, hh), 1 + 0.8 * L.k), rw = Math.round(w * ss), rh = Math.round(hh * ss);
+  if (!lensRT) lensRT = new T.WebGLRenderTarget(rw, rh, { type: T.HalfFloatType, samples: 4 });
+  if (lensRT.width !== rw || lensRT.height !== rh) lensRT.setSize(rw, rh);
+  if (!lensQuad) {
+    const mat = new T.ShaderMaterial({
+      uniforms: { tex: { value: null }, k: { value: 0 }, A: { value: 1 }, tanO: { value: 1 }, phiK: { value: 1 }, tanR: { value: 1 } },
+      vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: `uniform sampler2D tex; uniform float k, A, tanO, phiK, tanR; varying vec2 vUv;
+        void main() {
+          vec2 n = vUv * 2.0 - 1.0; float d = sqrt(A * A + 1.0); float r = length(vec2(n.x * A, n.y) / d); float f = 1.0;
+          if (r > 1e-6) { float th = min(1.55, (1.0 - k) * atan(r * tanO) + k * r * phiK); f = tan(th) / tanR / r; }
+          vec2 s = n * f * 0.5 + 0.5;
+          gl_FragColor = (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) ? vec4(0.0) : texture2D(tex, s);
+          #include <colorspace_fragment>
+        }`,
+      depthTest: false, depthWrite: false, blending: T.NoBlending });
+    lensQuad = { scene: new T.Scene(), cam: new T.OrthographicCamera(-1, 1, 1, -1, 0, 1), mat };
+    lensQuad.scene.add(new T.Mesh(new T.PlaneGeometry(2, 2), mat));
+  }
+  renderer.setRenderTarget(lensRT); renderer.clear(); renderer.render(rt.scene, rt.camera); renderer.setRenderTarget(null);
+  const u = lensQuad.mat.uniforms; u.tex.value = lensRT.texture; for (const key of ['k', 'A', 'tanO', 'phiK', 'tanR']) u[key].value = L[key];
+  renderer.render(lensQuad.scene, lensQuad.cam);
 }
 
 // ───────── tool ─────────
@@ -972,7 +1037,12 @@ export function tool3d(app) {
         this.commit(label, b, false); this.redraw(1);
       }, rebuild ? 250 : 350);
     },
-    ndc(p) { return new T.Vector2((p.x / app.doc.width) * 2 - 1, -(p.y / app.doc.height) * 2 + 1); },
+    ndc(p) {
+      const v = new T.Vector2((p.x / app.doc.width) * 2 - 1, -(p.y / app.doc.height) * 2 + 1);
+      const rt = this.layer() && runtimes.get(this.layer());
+      if (rt && rt.lens) { const [x, y] = lensInv(rt.lens, v.x, v.y); v.set(x, y); } // through the fish-eye
+      return v;
+    },
     pick(p) {
       const rt = runtimes.get(this.layer()); if (!rt) return null;
       const ray = new T.Raycaster(); ray.setFromCamera(this.ndc(p), rt.camera);
@@ -1168,7 +1238,7 @@ export function tool3d(app) {
       if (!m) return null;
       m.geometry.computeBoundingBox();
       const local = handle[0] === 'r' ? new T.Vector3(Math.SQRT1_2, Math.SQRT1_2, 0) : m.geometry.boundingBox.getCenter(new T.Vector3());
-      const w = m.localToWorld(local).project(rt.camera);
+      const w = projOut(rt, m.localToWorld(local));
       const d = app.docToScreen((w.x + 1) / 2 * app.doc.width, (1 - w.y) / 2 * app.doc.height), r = app.canvas.getBoundingClientRect();
       return [r.left + d.x, r.top + d.y];
     },
@@ -1216,7 +1286,7 @@ export function tool3d(app) {
       // rings turn by how far the pencil moves along the ring where it was grabbed (Clip Studio
       // style): steady and 1:1 under the pencil, however close to the centre it is
       if (handle[0] === 'r') {
-        const toDoc = (v) => { const q = v.clone().project(rt.camera); return new T.Vector2((q.x + 1) / 2 * app.doc.width, (1 - q.y) / 2 * app.doc.height); };
+        const toDoc = (v) => { const q = projOut(rt, v); return new T.Vector2((q.x + 1) / 2 * app.doc.width, (1 - q.y) / 2 * app.doc.height); };
         if (this.gz.last) {
           const p0 = this.gz.c.clone().add(this.gz.last), p1 = this.gz.c.clone().add(this.gz.last.clone().applyAxisAngle(axis, 0.01));
           const ts = toDoc(p1).sub(toDoc(p0)).multiplyScalar(100);
@@ -1419,7 +1489,7 @@ export function tool3d(app) {
         field('Line width', { min: 0.002, max: 0.03, step: 0.001, value: s.outlineWidth, fmt: (v) => v.toFixed(3), onInput: (v) => this.edit('Line width', () => { s.outlineWidth = v; }) })));
       // camera
       out.push(sec('Camera', grid(...CAM_ANGLES.map(([label, ...a]) => btn(label, () => this.camAngle(...a)))),
-        field('Lens (field of view)', { min: 10, max: 90, step: 1, value: s.camera.fov, fmt: (v) => v + '°', onInput: (v) => this.edit('Lens', () => { s.camera.fov = v; }) }),
+        ...this.lensControls(s),
         grid(btn('Reset camera', () => { const b = this.snapshot(); L.scene3d.camera = defaultScene().camera; s.followPersp = false; this.commit('Reset camera', b); this.redraw(1); this.panelRefresh(); }),
           btn('Match perspective guide', () => this.matchPersp())),
         switchRow('Follow the perspective guide', !!s.followPersp, (v) => { if (v && !this.matchPersp(true)) { this.panelRefresh(); return; } const b = this.snapshot(); s.followPersp = v; this.commit('Follow perspective', b); this.redraw(1); }),
@@ -1593,7 +1663,7 @@ export function tool3d(app) {
       const wins = [...document.querySelectorAll('.float-win')].map((w) => w.getBoundingClientRect()).filter((r) => r.width && r.left > innerWidth * 0.3);
       if (!wins.length) return;
       const free = Math.min(...wins.map((r) => r.left)), cr = app.canvas.getBoundingClientRect();
-      const c = new T.Box3().setFromObject(e.node).getCenter(new T.Vector3()).project(rt.camera);
+      const c = projOut(rt, new T.Box3().setFromObject(e.node).getCenter(new T.Vector3()));
       const sc = app.docToScreen((c.x + 1) / 2 * app.doc.width, (1 - c.y) / 2 * app.doc.height);
       const x = cr.left + sc.x, side = document.body.classList.contains('right-handed') ? 0 : 70;
       const target = side + (free - side) / 2;
@@ -1671,7 +1741,7 @@ export function tool3d(app) {
       const at = e ? gizmoCenter(e, null) : new T.Vector3(...s.camera.target);
       const dist = Math.max(1.2, new T.Vector3(...s.camera.pos).distanceTo(new T.Vector3(...s.camera.target)));
       const b = this.snapshot(), d = new T.Vector3(...dirv).normalize().multiplyScalar(dist * dk);
-      s.camera = { pos: at.clone().add(d).toArray(), target: [at.x, at.y + dy, at.z], fov };
+      s.camera = { ...s.camera, pos: at.clone().add(d).toArray(), target: [at.x, at.y + dy, at.z], fov: s.camera.lensSet ? s.camera.fov : fov };
       this.commit('Camera angle', b); this.redraw(1);
     },
     bar() {
@@ -2357,7 +2427,7 @@ export function tool3d(app) {
         const snap = makeCanvas(L.canvas.width, L.canvas.height); snap.getContext('2d').drawImage(L.canvas, 0, 0);
         this.off = wasOff; this.syncGizmo(); this.highlight(this.joint); this.redraw(1);
         const rt = runtimes.get(L), c = snap, box = new T.Box3().setFromObject(e.node);
-        const pts = [box.min, box.max, new T.Vector3(box.min.x, box.max.y, box.min.z), new T.Vector3(box.max.x, box.min.y, box.max.z)].map((v) => v.clone().project(rt.camera));
+        const pts = [box.min, box.max, new T.Vector3(box.min.x, box.max.y, box.min.z), new T.Vector3(box.max.x, box.min.y, box.max.z)].map((v) => projOut(rt, v));
         const xs = pts.map((p) => (p.x + 1) / 2 * c.width), ys = pts.map((p) => (1 - p.y) / 2 * c.height);
         let x0 = Math.max(0, Math.min(...xs)), x1 = Math.min(c.width, Math.max(...xs)), y0 = Math.max(0, Math.min(...ys)), y1 = Math.min(c.height, Math.max(...ys));
         const side = Math.max(x1 - x0, y1 - y0, 20) * 1.1, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
@@ -2477,6 +2547,35 @@ export function tool3d(app) {
         actions: [{ label: 'Done', primary: true }], onClose: () => { this.live = false; if (e) { const o = s.objects.find((x) => x.id === e.data.id); if (o) o.color = e.data.color; } this.commit('3D style', b); this.redraw(1); } });
     },
     async rasterize() { return rasterizeLayer(app, this.layer(), false); },
+    // Lens: presets like a camera's (telephoto … ultra-wide, fish-eye, flat), the field of view,
+    // fish-eye strength and flat (no perspective). Changing the lens keeps the model the same size
+    // on the canvas (the camera moves in or out), so only the perspective changes, unless turned off.
+    lensControls(s) {
+      const btn = (label, fn) => h('button', { class: 'lib3d-item', onclick: fn }, label);
+      const grid = (...b) => h('div', { class: 'lib3d-grid' }, ...b.filter(Boolean));
+      const mm = (fov) => Math.round(12 / Math.tan((fov * Math.PI / 180) / 2));
+      const keep = () => store.prefs.get('lensKeepSize', true);
+      const setFov = (cam, fov) => {
+        if (keep() && !cam.ortho) {
+          const t = new T.Vector3(...cam.target), p = new T.Vector3(...cam.pos), d = p.clone().sub(t), k = Math.tan((cam.fov * Math.PI / 180) / 2) / Math.tan((fov * Math.PI / 180) / 2);
+          cam.pos = t.add(d.multiplyScalar(k)).toArray();
+        }
+        cam.fov = fov; cam.lensSet = true;
+      };
+      const lens = (label, fn) => this.edit(label, () => { fn(s.camera); });
+      const P = [['Telephoto 135 mm', 10, 0], ['Portrait 85 mm', 16, 0], ['Normal 50 mm', 27, 0], ['Wide 24 mm', 53, 0], ['Ultra-wide 14 mm', 81, 0], ['Fish-eye', 100, 1]];
+      const cur = s.camera;
+      return [
+        h('div', { class: 'menu-section' }, 'Lens'),
+        grid(...P.map(([label, fov, fish]) => btn(label, () => { lens(label, (c) => { c.ortho = false; setFov(c, fov); c.fish = fish; }); setTimeout(() => this.panelRefresh(), 400); })),
+          btn('Flat (no perspective)', () => { lens('Flat', (c) => { c.ortho = true; c.fish = 0; c.lensSet = true; }); setTimeout(() => this.panelRefresh(), 400); })),
+        field('Field of view', { min: 6, max: 120, step: 1, value: cur.fov, fmt: (v) => v + '° · ' + mm(v) + ' mm', onInput: (v) => this.edit('Lens', () => setFov(s.camera, v)) }),
+        field('Fish-eye', { min: 0, max: 100, step: 1, value: Math.round((cur.fish || 0) * 100), fmt: (v) => (v ? v + '%' : 'off'), onInput: (v) => this.edit('Fish-eye', () => { s.camera.fish = v / 100; if (v) s.camera.ortho = false; }) }),
+        switchRow('Flat (no perspective)', !!cur.ortho, (v) => { this.edit('Lens', () => { s.camera.ortho = v; if (v) s.camera.fish = 0; s.camera.lensSet = true; }); }),
+        switchRow('Keep the model\'s size when changing the lens', keep(), (v) => store.prefs.set('lensKeepSize', v)),
+        h('p', { class: 'hint' }, 'Wide lenses and fish-eye exaggerate perspective (near parts look bigger, like a dramatic close-up); telephoto and Flat flatten it.'),
+      ];
+    },
   };
   return t;
 }
