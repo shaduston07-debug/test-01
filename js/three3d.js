@@ -1498,20 +1498,28 @@ export function tool3d(app) {
     },
     panelRefresh() {
       if (!this.panelEl) return;
-      const keep = this.panelEl.scrollTop;
-      this.panelEl.replaceChildren(...this.panelBuild());
-      this.panelEl.scrollTop = keep;
+      const keep = this.panelEl.scrollTop, tab0 = this.panelTab;
+      this.panelEl.replaceChildren(...this.panelTabs(this.panelBuild()));
+      this.panelEl.scrollTop = tab0 === this.panelTab ? keep : 0;
+    },
+    // the panel's sections as tabs (one page at a time instead of one long scroll)
+    panelTabs(items) {
+      const TAB = { Objects: 'Models', Object: 'Models', Body: 'Body', Shape: 'Shape', Pose: 'Pose', 'Light source': 'Light', Lines: 'Light', Camera: 'Camera', Lens: 'Lens' };
+      const ORDER = ['Models', 'Body', 'Shape', 'Pose', 'Light', 'Camera', 'Lens'];
+      const pages = new Map();
+      for (const el of items) { const t = TAB[el.dataset && el.dataset.sec] || 'Models'; if (!pages.has(t)) pages.set(t, []); pages.get(t).push(el); }
+      const tabs = ORDER.filter((t) => pages.has(t));
+      if (!tabs.includes(this.panelTab)) this.panelTab = tabs[0];
+      const bar = h('div', { class: 'p3d-tabs', role: 'tablist' }, ...tabs.map((t) => h('button', { class: 'p3d-tab' + (t === this.panelTab ? ' on' : ''), role: 'tab', onclick: () => { this.panelTab = t; store.prefs.set('panel3dTab', t); this.panelRefresh(); } }, t)));
+      const e = this.selEntry(), name = e && ['Body', 'Shape', 'Pose'].includes(this.panelTab) ? h('div', { class: 'p3d-title' }, e.data.name || e.data.kind) : null;
+      return [bar, ...(name ? [name] : []), ...pages.get(this.panelTab)];
     },
     panelBuild() {
       const L = this.layer();
       if (!L) return [h('p', { class: 'hint' }, 'Select a 3D layer to edit it.')];
       const s = L.scene3d, e = this.selEntry();
-      const sec = (title, ...kids) => {
-        const d = h('details', { class: 'p3d-sec' }, h('summary', {}, title), ...kids);
-        d.open = this.panelOpen[title] !== false;
-        d.addEventListener('toggle', () => { this.panelOpen[title] = d.open; });
-        return d;
-      };
+      this.panelTab ||= store.prefs.get('panel3dTab', 'Models');
+      const sec = (title, ...kids) => { const d = h('div', { class: 'p3d-sec' }, h('div', { class: 'menu-section' }, title), ...kids); d.dataset.sec = title; return d; };
       const btn = (label, fn) => h('button', { class: 'lib3d-item', onclick: fn }, label);
       const grid = (...b) => h('div', { class: 'lib3d-grid' }, ...b.filter(Boolean));
       const out = [];
@@ -1528,13 +1536,14 @@ export function tool3d(app) {
       out.push(sec('Lines', switchRow('Outlines', s.outline, (v) => this.edit('Outlines', () => { s.outline = v; })),
         field('Line width', { min: 0.002, max: 0.03, step: 0.001, value: s.outlineWidth, fmt: (v) => v.toFixed(3), onInput: (v) => this.edit('Line width', () => { s.outlineWidth = v; }) })));
       // camera
+      out.push(sec('Lens', ...this.lensControls(s).slice(1)));
       out.push(sec('Camera', grid(...CAM_ANGLES.map(([label, ...a]) => btn(label, () => this.camAngle(...a)))),
-        ...this.lensControls(s),
         grid(btn('Reset camera', () => { const b = this.snapshot(); L.scene3d.camera = defaultScene().camera; s.followPersp = false; this.commit('Reset camera', b); this.redraw(1); this.panelRefresh(); }),
           btn('Match perspective guide', () => this.matchPersp())),
         switchRow('Follow the perspective guide', !!s.followPersp, (v) => { if (v && !this.matchPersp(true)) { this.panelRefresh(); return; } const b = this.snapshot(); s.followPersp = v; this.commit('Follow perspective', b); this.redraw(1); }),
         h('p', { class: 'hint' }, 'The 3D camera takes the lens, eye level and direction of the canvas’s 1-, 2- or 3-point perspective guide, so models sit in the same space as your drawing. With Follow on, moving the guide moves the camera.')));
-      out.push(h('button', { class: 'pill primary p3d-wide', onclick: () => this.rasterize() }, 'Rasterize (make it paintable)'));
+      const ras = h('button', { class: 'pill primary p3d-wide', onclick: () => this.rasterize() }, 'Rasterize (make it paintable)'); ras.dataset.sec = 'Object';
+      out.push(ras);
       return out;
     },
     panelObject(e, sec, btn, grid) {
@@ -1547,9 +1556,11 @@ export function tool3d(app) {
           h('div', { class: 'stack' }, seg([['female', 'Female'], ['male', 'Male']], b.sex, (v) => re(() => { b.sex = v; b.height = v === 'male' ? 1.75 : 1.62; o.name = o.name.replace(/\((fe)?male\)/, '(' + v + ')'); }))),
           h('div', { class: 'p3d-lab' }, 'Physique — tap or drag'), this.shapePad(o),
           field('Height', { min: 1.2, max: 2.1, step: 0.01, value: b.height, fmt: (v) => v.toFixed(2) + ' m', onInput: (v) => re(() => { b.height = v; }) }),
-          sl('Musculature', 'muscle'), sl('Muscle definition', 'define'), sl('Arm length', 'armLen'), sl('Wrist width', 'wrist'), sl('Leg length', 'legLen'), sl('Shoulder width', 'shoulders'), sl('Traps', 'traps'), sl('Chest', 'chest'), sl(b.sex === 'male' ? 'Pec volume' : 'Breast volume', 'breast'), sl(b.sex === 'male' ? 'Pec size' : 'Breast size', 'breastSize'), sl('Waist', 'waist'), sl('Hips', 'hips'), sl('Butt volume', 'butt'), sl('Butt size', 'buttSize'),
           switchRow('Nothing caves in (breasts, butt, chest, traps, muscles start at the model\'s shape)', noShrink(), (v) => { app.settings.bodyNoShrink = v; app.applySettings(); refreshBodies(); this.panelRefresh(); }),
           grid(btn('More…', () => this.bodyMore(o)), btn('My bodies…', () => this.libraryMenu('mybodies')), btn('Save body…', () => this.saveBody(o)), btn('Reset body', () => re(() => { Object.assign(b, MH.PLANAR_DEFAULT, { height: b.sex === 'male' ? 1.75 : 1.62 }); setTimeout(() => this.panelRefresh(), 400); })))));
+        // the shape sliders on their own tab
+        out.push(sec('Shape', sl('Musculature', 'muscle'), sl('Muscle definition', 'define'), sl('Shoulder width', 'shoulders'), sl('Traps', 'traps'), sl('Chest', 'chest'), sl(b.sex === 'male' ? 'Pec volume' : 'Breast volume', 'breast'), sl(b.sex === 'male' ? 'Pec size' : 'Breast size', 'breastSize'), sl('Waist', 'waist'), sl('Hips', 'hips'), sl('Butt volume', 'butt'), sl('Butt size', 'buttSize'),
+          sl('Arm length', 'armLen'), sl('Wrist width', 'wrist'), sl('Leg length', 'legLen'), grid(btn('More…', () => this.bodyMore(o)))));
       }
       if (o.kind === 'figure' && o.rig === 2) {
         const b = o.body;
@@ -1682,7 +1693,7 @@ export function tool3d(app) {
     bodyMore(o) {
       const b = o.body, re = (fn) => this.edit('Body', fn, true);
       const sl = (label, key) => { const b0 = BASE0.has(key) || (noShrink() && MH.CAVE_IN.includes(key)); return field(label, { min: b0 ? 50 : 0, max: BIG.has(key) ? 150 : 100, step: 1, value: Math.max(b0 ? 50 : 0, Math.round((b[key] ?? 0.5) * 100)), fmt: (v) => (v === 50 ? (b0 ? 'base' : 'standard') : (v > 50 ? '+' : '−') + Math.abs(v - 50) * 2 + '%'), onInput: (v) => re(() => { b[key] = v / 100; }) }); };
-      const group = (t, ...kids) => h('div', {}, h('div', { class: 'menu-section' }, t), ...kids);
+      const group = (t, ...kids) => { const g = h('div', { class: 'p3d-page' }, ...kids); g.dataset.tab = t; return g; };
       const body = h('div', { class: 'p3d' },
         group('Build', sl('Musculature', 'muscle'), sl('Muscle definition', 'define'), sl('Body fat', 'fat')),
         group('Torso', sl('Shoulder width', 'shoulders'), sl('Traps', 'traps'), sl('Chest', 'chest'), sl(b.sex === 'male' ? 'Pec volume' : 'Breast volume', 'breast'), sl(b.sex === 'male' ? 'Pec size' : 'Breast size', 'breastSize'), sl('Waist', 'waist'), sl('Hips', 'hips'), sl('Butt volume', 'butt'), sl('Butt size', 'buttSize')),
@@ -1691,6 +1702,12 @@ export function tool3d(app) {
         group('Legs', sl('Leg length', 'legLen'), sl('Thighs', 'thighs'), sl('Lower legs', 'calves'), sl('Feet', 'feet')));
       // a side window instead of a dialog over the middle: the canvas slides left so the figure
       // sits in the free space and every change can be watched; it slides back on close
+      // one group at a time, picked from tabs
+      const pages = [...body.children], tabT = this.bodyTab && pages.some((g) => g.dataset.tab === this.bodyTab) ? this.bodyTab : pages[0].dataset.tab;
+      const bar = h('div', { class: 'p3d-tabs' });
+      const show = (t) => { this.bodyTab = t; for (const g of pages) g.hidden = g.dataset.tab !== t; for (const x of bar.children) x.classList.toggle('on', x.textContent === t); const sc = body.closest('.pop-body'); if (sc) sc.scrollTop = 0; };
+      for (const g of pages) bar.append(h('button', { class: 'p3d-tab', onclick: () => show(g.dataset.tab) }, g.dataset.tab));
+      body.prepend(bar); show(tabT);
       if (isFloating('3dbody')) closeFloat('3dbody');
       const v0 = { ...app.view };
       openFloating('3dbody', 'Body — all settings', { width: 330, body: h('div', { class: 'pop-body p3d' }, body), onClose: () => { this.panelRefresh(); this.slideView(v0); } });

@@ -1129,12 +1129,16 @@ function fitPlanarHands(mesh, ref) {
     Lfig = Math.max(Lfig, 0.107 * figH);
     let wFig = 0; for (const i of hv) { const p = pos(i); const t = tOf(p); if (t > 0.2 * Lfig && t < 0.42 * Lfig) wFig = Math.max(wFig, Math.abs(p.clone().sub(wrist).dot(tdir))); }
     // cut the old hand off just past the wrist
-    const tCut = 0.07 * Lfig, gap = 0.06 * Lfig;
+    // cut on the forearm just before the wrist (the old hand already flares out at the wrist)
+    const tCut = -0.04 * Lfig, tW = 0.03 * Lfig;
+    const foI = [names.indexOf('foreArm.' + S), names.indexOf('foreArm_rotate.' + S)].filter((k) => k >= 0);
+    const armW = (i) => { let w = 0; for (let k = 0; k < 4; k++) { const b = si0.getComponent(i, k); if (b === hi || foI.includes(b)) w += sw0.getComponent(i, k); } return w; };
+    const radial = (p) => { const v = p.clone().sub(wrist); return v.sub(d.clone().multiplyScalar(v.dot(d))).length(); };
     const removed = new Set();
     for (let t = 0; t < idx0.length / 3; t++) {
       if (!keep[t]) continue;
       const vs = [idx0[t * 3], idx0[t * 3 + 1], idx0[t * 3 + 2]];
-      if (vs.every((v) => hw(v) > 0.3) && vs.reduce((s2, v) => s2 + tOf(pos(v)), 0) / 3 > tCut) { keep[t] = 0; removed.add(t); }
+      if (vs.every((v) => armW(v) > 0.5 && radial(pos(v)) < 0.45 * Lfig) && vs.reduce((s2, v) => s2 + tOf(pos(v)), 0) / 3 > tCut) { keep[t] = 0; removed.add(t); }
     }
     // the open edge left on the forearm (by position: the mesh may have split vertices)
     const pk = (i) => { const p = pos(i); return Math.round(p.x * 20000) + ',' + Math.round(p.y * 20000) + ',' + Math.round(p.z * 20000); };
@@ -1157,10 +1161,10 @@ function fitPlanarHands(mesh, ref) {
     const rms = (list, f) => Math.sqrt(list.reduce((a2, v) => a2 + f(v) ** 2, 0) / list.length);
     const oB = rms(oldRing, (i) => pos(i).sub(oc).dot(bdir)), oT = rms(oldRing, (i) => pos(i).sub(oc).dot(tdir));
     // the new hand: scaled to the old one's length (and palm width), turned to its direction
-    const s = Lfig - tOf(oc) - gap;
+    const s = Lfig - tW;
     const refW = (() => { let m = 0; for (let i = 0; i < RN; i++) if (RV[i * 3] > 0.2 && RV[i * 3] < 0.42 && lab[i] === -1) m = Math.max(m, Math.abs(RV[i * 3 + 2])); return m || 0.3; })();
     const kW = Math.max(0.8, Math.min(1.25, wFig / (refW * s)));
-    const origin = oc.clone().add(d.clone().multiplyScalar(gap));
+    const origin = oc.clone().add(d.clone().multiplyScalar(tW - tOf(oc)));
     // the new wrist takes the forearm's size and centre, blending into the hand's own shape
     const rr = ref.ring, cy = rr.reduce((a2, i) => a2 + RV[i * 3 + 1], 0) / rr.length, cz = rr.reduce((a2, i) => a2 + RV[i * 3 + 2], 0) / rr.length;
     const nB0 = rms(rr, (i) => RV[i * 3 + 1] - cy) * s * kW, nT0 = rms(rr, (i) => RV[i * 3 + 2] - cz) * s * kW;
@@ -1247,7 +1251,8 @@ function fitPlanarHands(mesh, ref) {
         let n = y.p.clone().sub(x.p).cross(z.p.clone().sub(x.p)); const out = x.p.clone().add(y.p).add(z.p).divideScalar(3).sub(mid); out.sub(d.clone().multiplyScalar(out.dot(d)));
         let o = [x, y, z]; if (n.dot(out) < 0) { o = [x, z, y]; n.negate(); }
         if (n.lengthSq() < 1e-14) continue;
-        const vs = o.map(bridgeV); n.normalize(); for (const v of vs) add[v - P0.count].n = n.clone(); tris.push(...vs);
+        // smooth round shading across the wrist (each point's normal points straight out from the arm)
+        const vs = o.map(bridgeV); for (const v of vs) { const q = add[v - P0.count].p.clone().sub(mid); q.sub(d.clone().multiplyScalar(q.dot(d))); add[v - P0.count].n = q.lengthSq() > 1e-12 ? q.normalize() : n.clone().normalize(); } tris.push(...vs);
       }
     };
     for (let k = 0; k + 1 < rings.length; k++) zip(rings[k], rings[k + 1]);

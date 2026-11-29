@@ -1004,3 +1004,10 @@ body.right-handed .tab3d { border-left: 1px solid var(--glass-edge); border-righ
 .float-win .pop-body .menu-section { margin-top: 16px; }
 .float-win .pop-body .rstep { gap: 7px; }
 .float-win .pop-body input[type=range] { touch-action: pan-y; }
+/* the 3D windows' tabs: one page at a time */
+.p3d-tabs { position: sticky; top: -1px; z-index: 2; display: flex; gap: 4px; padding: 6px 0 8px; margin: 0 0 4px; background: var(--glass-strong); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); overflow-x: auto; scrollbar-width: none; }
+.p3d-tabs::-webkit-scrollbar { display: none; }
+.p3d-tabs { flex-wrap: wrap; }
+.p3d-tab { flex: 1 1 auto; min-width: 0; padding: 8px 6px; border-radius: 9px; background: var(--fill-1); color: var(--muted); font: 600 12px/1 -apple-system, system-ui, sans-serif; white-space: nowrap; }
+.p3d-tab.on { background: var(--accent, #2f7dff); color: #fff; }
+.p3d-sec > .menu-section:first-child { margin-top: 6px; }
