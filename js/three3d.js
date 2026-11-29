@@ -1725,8 +1725,11 @@ export function tool3d(app) {
       store.prefs.set('savedBodies', list); toast('Saved “' + name + '” — it\'s in ＋ Models › My bodies');
     },
     bodyMore(o) {
-      const b = o.body, re = (fn) => this.edit('Body', fn, true);
-      const sl = (label, key) => { const b0 = BASE0.has(key) || (noShrink() && MH.CAVE_IN.includes(key)); return field(label, { min: b0 ? 50 : 0, max: BIG.has(key) ? 150 : 100, step: 1, value: Math.max(b0 ? 50 : 0, Math.round((b[key] ?? 0.5) * 100)), fmt: (v) => (v === 50 ? (b0 ? 'base' : 'standard') : (v > 50 ? '+' : '−') + Math.abs(v - 50) * 2 + '%'), onInput: (v) => re(() => { b[key] = v / 100; }) }); };
+      // the figure is looked up again on every change: after an undo (or another figure picked and
+      // this one picked again) the window still changes the figure on the canvas
+      const id = o.id, L0 = this.layer(), live = () => { const rt = runtimes.get(L0), x = rt && rt.objs.get(id); return x ? x.data : o; };
+      const b = o.body, re = (fn) => { const cur = live(); if (this.sel !== id) { this.sel = id; app.updateCtxBar(); } this.edit('Body', () => fn(cur.body || (cur.body = {})), true); };
+      const sl = (label, key) => { const b0 = BASE0.has(key) || (noShrink() && MH.CAVE_IN.includes(key)); return field(label, { min: b0 ? 50 : 0, max: BIG.has(key) ? 150 : 100, step: 1, value: Math.max(b0 ? 50 : 0, Math.round((b[key] ?? 0.5) * 100)), fmt: (v) => (v === 50 ? (b0 ? 'base' : 'standard') : (v > 50 ? '+' : '−') + Math.abs(v - 50) * 2 + '%'), onInput: (v) => re((bb) => { bb[key] = v / 100; }) }); };
       const group = (t, ...kids) => { const g = h('div', { class: 'p3d-page' }, ...kids); g.dataset.tab = t; return g; };
       const body = h('div', { class: 'p3d' },
         group('Build', sl('Musculature', 'muscle'), sl('Muscle definition', 'define'), sl('Body fat', 'fat')),
@@ -2023,7 +2026,7 @@ export function tool3d(app) {
       let mirror = !!store.prefs.get('cspMirror', false), last = null;
       const keepHands = () => Object.fromEntries(Object.entries(e.data.pose || {}).filter(([k]) => /^(thumb|index|middle|ring|pinky)[LR]\d$/.test(k)));
       // each item knows how to make its pose; thumbnails show it on this very figure
-      const make = (it) => (it.def ? { ...(e.rig === 'human' ? keepHands() : {}), ...M.poseFromDegrees(it.def) } : it.pose ? JSON.parse(JSON.stringify(it.pose)) : it.csp ? M.retargetCSP(it.csp, e.fig) : {});
+      const make = (it) => (it.def ? { ...(e.rig === 'human' ? keepHands() : {}), ...M.poseFromDegrees(e.fig && e.fig.planarHands ? M.planarizeHands(it.def) : it.def) } : it.pose ? JSON.parse(JSON.stringify(it.pose)) : it.csp ? M.retargetCSP(it.csp, e.fig) : {});
       const put = (it) => { try { const ps = make(it); e.data.pose = mirror && e.rig === 'human' ? M.mirrorStored(ps) : ps; syncObject(e); this.redraw(this.previewScale()); last = it; } catch (err) { console.error(err); toast('Could not apply that pose: ' + err.message, 4000); } };
       const thumbOf = (key, it) => () => {
         const k = 'pose:' + e.data.id + ':' + key; if (thumbMem.has(k)) return thumbMem.get(k);
@@ -2067,7 +2070,7 @@ export function tool3d(app) {
       const cur = () => stOf(side === 'both' ? 'L' : side);
       const write = (only) => this.edit('Hand', () => {
         const x = ent(), pose = { ...x.data.pose };
-        for (const s of sides()) Object.assign(pose, M.handFromState(s, stOf(s).f, only));
+        for (const s of sides()) Object.assign(pose, M.handFromState(s, stOf(s).f, only, !!(x.fig && x.fig.planarHands)));
         x.data.pose = pose; syncObject(x);
       });
       // triangle: open at the top, flat bottom-left, fist bottom-right
@@ -2123,7 +2126,7 @@ export function tool3d(app) {
         const x = ent(), pose = { ...x.data.pose };
         for (const s of sides()) {
           for (const k of Object.keys(pose)) if (/^(thumb|index|middle|ring|pinky)[LR]\d$/.test(k) && k.includes(s)) delete pose[k];
-          if (name !== 'Relaxed') Object.assign(pose, M.poseFromDegrees(M.handPose(name, s)));
+          if (name !== 'Relaxed') Object.assign(pose, M.poseFromDegrees(M.handPose(name, s, !!(x.fig && x.fig.planarHands))));
           (x.data.hand ||= {})[s] = { pad: null, f: {} };
         }
         x.data.pose = pose; syncObject(x); draw(); refresh();
@@ -2344,7 +2347,7 @@ export function tool3d(app) {
       if (host) {
         const side = def.grip === 'shield' ? 'L' : 'R';
         Object.assign(o, { attach: { to: host.data.id, side } }, WD.gripTransform(side, def.grip, host.fig.H * 0.105));
-        host.data.pose = { ...host.data.pose, ...M.poseFromDegrees(M.handPose('Grip', side)) };
+        host.data.pose = { ...host.data.pose, ...M.poseFromDegrees(M.handPose('Grip', side, !!(host.fig && host.fig.planarHands))) };
       }
       await this.addObject(o, 'Add ' + def.label);
     },
@@ -2368,7 +2371,7 @@ export function tool3d(app) {
           const m = /^hand([LR])$/.exec(part), j = fig.joints[part];
           if (!j) { toast('This figure has no such part'); return; }
           e.data.attach = { to: fig.data.id, part, side: m ? m[1] : undefined };
-          if (m && def) { Object.assign(e.data, WD.gripTransform(m[1], def.grip, fig.fig.H * 0.105)); fig.data.pose = { ...fig.data.pose, ...M.poseFromDegrees(M.handPose('Grip', m[1])) }; }
+          if (m && def) { Object.assign(e.data, WD.gripTransform(m[1], def.grip, fig.fig.H * 0.105)); fig.data.pose = { ...fig.data.pose, ...M.poseFromDegrees(M.handPose('Grip', m[1], !!(fig.fig && fig.fig.planarHands))) }; }
           else if (m) { e.data.pos = [(m[1] === 'L' ? 1 : -1) * fig.fig.H * 0.045, 0, 0]; e.data.quat = [0, 0, 0, 1]; } // in the palm, pointing with the hand
           else {
             // on the part, a little outside it, keeping the way it is turned in the scene

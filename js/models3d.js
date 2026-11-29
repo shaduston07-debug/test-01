@@ -303,8 +303,15 @@ export const HAND_SHAPES = {
   Grip: handShape({ index: curl(60, 70, 40), middle: curl(65, 75, 45), ring: curl(70, 75, 45), pinky: curl(72, 75, 45) }, [[-40, -15, -10], [0, 0, -20], [0, 0, -20]]),
   Claw: handShape({ index: curl(25, 50, 45), middle: curl(25, 50, 45), ring: curl(25, 50, 45), pinky: curl(25, 50, 45) }, [[-10, -20, -10], [0, 0, -25], [0, 0, -25]]),
 };
-export function handPose(shape, side = 'both') {
-  const h = HAND_SHAPES[shape];
+// planar figures' hand shapes, copied from a rigged hand's animation frames ("Fists (2025) | First
+// Person Animations" by 1Matzh, CC BY 4.0): each finger segment pointed where the rig's does, relative to
+// the palm (Fist: Punch_R, Relaxed: Idle, Open: Inspect, Grab: Take_Loop); Point, Peace, Thumbs up, Grip and
+// Claw are made from those. Left-hand degrees; the right hand is mirrored.
+export const PLANAR_HAND_REST = {"thumbL1":[-1.4,-9.9,-13.6],"thumbL2":[0.8,4.4,-0.7],"thumbL3":[2.1,31.6,7.6],"indexL1":[0.2,1.4,-3.7],"indexL2":[4.3,6.9,-44.9],"indexL3":[1.4,0.6,-38.1],"middleL1":[-0.6,1.5,-9.5],"middleL2":[-1,6.1,-42.4],"middleL3":[-1.7,4.1,-39.8],"ringL1":[-2.5,2.1,-16.9],"ringL2":[-1.8,7,-18.3],"ringL3":[-7.6,5.2,-56.7],"pinkyL1":[-3.5,-1.1,-12.2],"pinkyL2":[-3.6,-0.5,-12.7],"pinkyL3":[-11,10.3,-52.8]};
+export const PLANAR_HAND_SHAPES = {"Fist":{"thumbL1":[3.9,2.6,-26.1],"thumbL2":[-1.9,-12.4,9.4],"thumbL3":[6.5,75.3,7.9],"indexL1":[5.1,6,-56.5],"indexL2":[12.1,5.2,-108.5],"indexL3":[4.8,3.4,-70.2],"middleL1":[-2.2,4.9,-57.8],"middleL2":[-11.8,-0.7,-101.8],"middleL3":[-12,-4,-85.7],"ringL1":[-5.8,8.1,-55.7],"ringL2":[-10.1,10.9,-99.7],"ringL3":[-12.5,6.6,-87.6],"pinkyL1":[-13.1,10.6,-61.8],"pinkyL2":[-21.2,8.1,-82.6],"pinkyL3":[-23.5,12.8,-100.3]},"Open":{"thumbL1":[-7.2,-31.1,-10.2],"thumbL2":[0.6,0.5,-4.4],"thumbL3":[1.6,2.3,-9.5],"indexL1":[0,1.1,-0.7],"indexL2":[1.7,2.6,-30.7],"indexL3":[0.1,-0.7,-4.6],"middleL1":[-1.4,-1.4,-15.5],"middleL2":[-0.7,5,-21.2],"middleL3":[-0.3,0.5,-4.6],"ringL1":[-3.5,1.4,-22.1],"ringL2":[0,5,-1.1],"ringL3":[-2,2.6,-14.3],"pinkyL1":[-5.7,6.3,-24.7],"pinkyL2":[0.7,-2.7,2.5],"pinkyL3":[-1.4,-2.3,-4.6]},"Grab":{"thumbL1":[-3.1,-15,-18.4],"thumbL2":[-1.9,-13.1,15.9],"thumbL3":[3.9,26.9,1],"indexL1":[1.9,10.8,-14.3],"indexL2":[0.5,1.4,-11],"indexL3":[0.2,-1.5,-12.5],"middleL1":[-0.5,3.1,-11],"middleL2":[-0.3,7.1,-22.8],"middleL3":[-0.7,2.1,-12.1],"ringL1":[-1.2,4.5,-10.2],"ringL2":[-1.8,6.8,-17.7],"ringL3":[-0.4,-1.4,-2.2],"pinkyL1":[-3.1,5.8,-13.4],"pinkyL2":[-5.3,-1.3,-18.1],"pinkyL3":[-1.2,0.7,-4.5]},"Grip":{"thumbL1":[1.5,-3.6,-23.4],"thumbL2":[-1.9,-12.6,11.7],"thumbL3":[5.6,58.4,5.5],"indexL1":[4.0,7.7,-41.7],"indexL2":[8.0,3.9,-74.4],"indexL3":[3.2,1.7,-50.0],"middleL1":[-1.6,4.3,-41.4],"middleL2":[-7.8,2.0,-74.2],"middleL3":[-8.0,-1.9,-59.9],"ringL1":[-4.2,6.8,-39.8],"ringL2":[-7.2,9.5,-71.0],"ringL3":[-8.3,3.8,-57.7],"pinkyL1":[-9.6,8.9,-44.9],"pinkyL2":[-15.6,4.8,-60.0],"pinkyL3":[-15.7,8.6,-66.8]},"Point":{"thumbL1":[3.9,2.6,-26.1],"thumbL2":[-1.9,-12.4,9.4],"thumbL3":[6.5,75.3,7.9],"indexL1":[0,0,0],"indexL2":[0,0,0],"indexL3":[0,0,0],"middleL1":[-2.2,4.9,-57.8],"middleL2":[-11.8,-0.7,-101.8],"middleL3":[-12,-4,-85.7],"ringL1":[-5.8,8.1,-55.7],"ringL2":[-10.1,10.9,-99.7],"ringL3":[-12.5,6.6,-87.6],"pinkyL1":[-13.1,10.6,-61.8],"pinkyL2":[-21.2,8.1,-82.6],"pinkyL3":[-23.5,12.8,-100.3]},"Peace":{"thumbL1":[3.9,2.6,-26.1],"thumbL2":[-1.9,-12.4,9.4],"thumbL3":[6.5,75.3,7.9],"indexL1":[0,8,0],"indexL2":[0,0,0],"indexL3":[0,0,0],"middleL1":[0,-6,0],"middleL2":[0,0,0],"middleL3":[0,0,0],"ringL1":[-5.8,8.1,-55.7],"ringL2":[-10.1,10.9,-99.7],"ringL3":[-12.5,6.6,-87.6],"pinkyL1":[-13.1,10.6,-61.8],"pinkyL2":[-21.2,8.1,-82.6],"pinkyL3":[-23.5,12.8,-100.3]},"Thumbs up":{"thumbL1":[-7.2,-31.1,-10.2],"thumbL2":[0.6,0.5,-4.4],"thumbL3":[1.6,2.3,-9.5],"indexL1":[5.1,6,-56.5],"indexL2":[12.1,5.2,-108.5],"indexL3":[4.8,3.4,-70.2],"middleL1":[-2.2,4.9,-57.8],"middleL2":[-11.8,-0.7,-101.8],"middleL3":[-12,-4,-85.7],"ringL1":[-5.8,8.1,-55.7],"ringL2":[-10.1,10.9,-99.7],"ringL3":[-12.5,6.6,-87.6],"pinkyL1":[-13.1,10.6,-61.8],"pinkyL2":[-21.2,8.1,-82.6],"pinkyL3":[-23.5,12.8,-100.3]},"Claw":{"thumbL1":[-1.4,-9.9,-13.6],"indexL1":[0.8,0.9,-8.5],"middleL1":[-0.3,0.7,-8.7],"ringL1":[-0.9,1.2,-8.4],"pinkyL1":[-2.0,1.6,-9.3],"thumbL2":[0.8,4.4,-0.7],"thumbL3":[2.1,31.6,7.6],"indexL2":[7.3,3.1,-65.1],"indexL3":[2.9,2.0,-42.1],"middleL2":[-7.1,-0.4,-61.1],"middleL3":[-7.2,-2.4,-51.4],"ringL2":[-6.1,6.5,-59.8],"ringL3":[-7.5,4.0,-52.6],"pinkyL2":[-12.7,4.9,-49.6],"pinkyL3":[-14.1,7.7,-60.2]}};
+// on a planar figure (its own hands and finger joints) the copied shapes are used
+export function handPose(shape, side = 'both', planar = false) {
+  const h = planar ? (shape === 'Relaxed' ? PLANAR_HAND_REST : PLANAR_HAND_SHAPES[shape] || HAND_SHAPES[shape]) : HAND_SHAPES[shape];
   const out = {};
   const keys = h ? h : Object.fromEntries(Object.entries(HUMAN_REST).filter(([k]) => /^(thumb|index|middle|ring|pinky)L/.test(k)));
   if (side !== 'R') Object.assign(out, keys);
@@ -312,6 +319,18 @@ export function handPose(shape, side = 'both') {
   return out;
 }
 const fists = () => handPose('Fist'), grips = () => handPose('Grip');
+// a pose made for any figure (its fingers in one of the generic shapes) put on a planar figure:
+// those fingers become the planar shape of the same name
+export function planarizeHands(def) {
+  const out = { ...def };
+  for (const S of ['L', 'R']) {
+    for (const name of ['Fist', 'Grip', 'Open', 'Point', 'Peace', 'Thumbs up', 'Claw']) {
+      const g = handPose(name, S), k = 'index' + S + '1', k2 = 'middle' + S + '2';
+      if (def[k] && g[k] && def[k].every((v, i) => Math.abs(v - g[k][i]) < 0.01) && def[k2] && def[k2].every((v, i) => Math.abs(v - g[k2][i]) < 0.01)) { Object.assign(out, handPose(name, S, true)); break; }
+    }
+  }
+  return out;
+}
 
 // Hand controller (like Clip Studio's): a point in a triangle blends three hands — open and
 // spread, flat with the fingers together, closed fist — finger by finger (locked fingers keep
@@ -344,9 +363,22 @@ export function fingerDegrees(fn, f) {
   return out;
 }
 // stored pose values for one hand's fingers
-export function handFromState(side, st, only) {
+// planar figures: the triangle blends the copied Open, Flat (straight) and Fist hands joint by joint
+function planarFingerDegrees(fn, f) {
+  const [a, b, c] = f.w, out = {}, O = PLANAR_HAND_SHAPES.Open, X = PLANAR_HAND_SHAPES.Fist, sp = { thumb: 0, index: 1, middle: 0.35, ring: -0.45, pinky: -1 }[fn];
+  for (let k = 1; k <= 3; k++) {
+    const key = fn + 'L' + k, o = O[key] || [0, 0, 0], x = X[key] || [0, 0, 0];
+    const v = [0, 1, 2].map((i) => a * o[i] + c * x[i]);
+    // curl: toward (or away from) the fist; spread: across the palm (fades as the finger closes)
+    for (let i = 0; i < 3; i++) v[i] += f.c * (f.c > 0 ? x[i] - v[i] : -0.35 * x[i]) * (fn === 'thumb' ? 0.8 : 1);
+    if (k === 1) v[1] += (fn === 'thumb' ? -22 : 14 * sp) * f.s * (1 - 0.7 * c);
+    out[key] = v.map((x2) => +x2.toFixed(2));
+  }
+  return out;
+}
+export function handFromState(side, st, only, planar = false) {
   let deg = {};
-  for (const fn of FINGERS) if (st[fn] && (!only || only.includes(fn))) Object.assign(deg, fingerDegrees(fn, st[fn]));
+  for (const fn of FINGERS) if (st[fn] && (!only || only.includes(fn))) Object.assign(deg, (planar ? planarFingerDegrees : fingerDegrees)(fn, st[fn]));
   if (side === 'R') deg = mirrorPose(deg);
   return poseFromDegrees(deg);
 }

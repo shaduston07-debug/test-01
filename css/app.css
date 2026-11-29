@@ -1011,3 +1011,8 @@ body.right-handed .tab3d { border-left: 1px solid var(--glass-edge); border-righ
 .p3d-tab { flex: 1 1 auto; min-width: 0; padding: 8px 6px; border-radius: 9px; background: var(--fill-1); color: var(--muted); font: 600 12px/1 -apple-system, system-ui, sans-serif; white-space: nowrap; }
 .p3d-tab.on { background: var(--accent, #2f7dff); color: #fff; }
 .p3d-sec > .menu-section:first-child { margin-top: 6px; }
+/* a bar with more buttons than fit wraps onto a second row (nothing ends up off-screen) */
+#ctxbar { flex-wrap: wrap; justify-content: center; row-gap: 4px; max-width: min(calc(100% - 140px), 980px); }
+#ctxbar:has(> :nth-child(9)) { border-radius: 24px; }
+#ctxbar .cb-sep { align-self: center; height: 26px; }
+@media (max-width: 700px) { #ctxbar { max-width: calc(100% - 24px); } }

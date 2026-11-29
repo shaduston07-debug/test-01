@@ -3,7 +3,7 @@
 // names as humanSpec, so poses, IK, BVH, hand shapes and held weapons all work), shapes it female /
 // male, by build, height and head ratio, and skins it automatically (sculpt.js weights).
 import * as S from './sculpt.js';
-import { makeJoints, stdMat, HUMAN_REST } from './models3d.js';
+import { makeJoints, stdMat, HUMAN_REST, PLANAR_HAND_REST, mirrorPose } from './models3d.js';
 
 let T = null;
 export function setThree(t) { T = t; S.setThree(t); }
@@ -508,15 +508,8 @@ export function rigImported(node, mapNames) {
 }
 
 // rest pose: arms relaxed down, fingers as sculpted (no extra curl)
-export const PLANAR_REST = (() => {
-  const r = {};
-  for (const s of ['L', 'R']) {
-    const x = s === 'L' ? 1 : -1;
-    for (const [f, c, sp] of [['index', 14, 3], ['middle', 18, 0], ['ring', 22, -3], ['pinky', 26, -6]]) { r[f + s + 1] = [0, x * sp, -x * c]; r[f + s + 2] = [0, 0, -x * c * 1.5]; r[f + s + 3] = [0, 0, -x * c * 0.9]; }
-    r['thumb' + s + 1] = [-x * 0, -x * 12, -x * 6]; r['thumb' + s + 2] = [0, 0, -x * 14]; r['thumb' + s + 3] = [0, 0, -x * 12];
-  }
-  return r;
-})();
+// the new hands at rest: relaxed, as copied from a rigged hand (models3d PLANAR_HAND_REST)
+export const PLANAR_REST = { ...PLANAR_HAND_REST, ...mirrorPose(PLANAR_HAND_REST) };
 export const MH_REST = { ...Object.fromEntries(Object.entries(HUMAN_REST).filter(([k]) => !/^(thumb|index|middle|ring|pinky)/.test(k))), hipL: [0, 0, -4], hipR: [0, 0, 4], footL: [0, 0, 4], footR: [0, 0, -4] };
 
 function vertexNormals(P, quads) {
@@ -937,7 +930,7 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
   const fig = rigImported(node, mapNames);
   if (!fig) throw new Error('figure rig not recognised');
   // the new hands are modelled flat and open: at rest they hang relaxed, softly curled
-  if (fitted) fig.rest = { ...(fig.rest || MH_REST), ...PLANAR_REST };
+  if (fitted) { fig.rest = { ...(fig.rest || MH_REST), ...PLANAR_REST }; fig.planarHands = true; }
   // the feet hang off the rig's root (old IK controls), not off the legs: they are carried by
   // our foot joints
   node.updateMatrixWorld(true);

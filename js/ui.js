@@ -2050,7 +2050,9 @@ export function transformTool(app) {
     bar() {
       const m = this.mode;
       const moreBtn = cbBtn('More…', (e) => this.more(e.currentTarget));
+      // Done / Cancel first: they must never end up off the edge of a narrow screen
       return [
+        cbBtn('Done', done, false, 'primary'), cbBtn('Cancel', () => t.cancel()), cbSep(),
         cbBtn('Freeform', () => this.setMode('freeform'), m === 'freeform'),
         cbBtn('Uniform', () => this.setMode('uniform'), m === 'uniform'),
         cbBtn('Distort', () => this.setMode('distort'), m === 'distort'),
@@ -2062,7 +2064,6 @@ export function transformTool(app) {
         cbBtn(app.transform && !app.transform.smooth ? 'Nearest' : 'Bilinear', () => this.act((T) => { T.smooth = !T.smooth; app.updateCtxBar(); }), !!(app.transform && app.transform.smooth)),
         cbBtn('Reset', () => this.act((T) => { T.reset(); if (this.mode === 'warp') { T.toWarp(); T.update(); } })),
         moreBtn,
-        cbSep(), cbBtn('Cancel', () => t.cancel()), cbBtn('Done', done, false, 'primary'),
       ];
     },
   };
