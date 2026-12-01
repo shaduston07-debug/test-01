@@ -138,8 +138,11 @@ body.right-handed #sidebar { left: auto; right: calc(8px + var(--safe-r)); }
 
 /* tool options: bottom glass capsule (Procreate puts selection / transform bars at the bottom) */
 #ctxbar {
-  position: absolute; bottom: calc(14px + var(--safe-b)); left: 50%; transform: translateX(-50%);
-  max-width: calc(100% - 140px); border-radius: 999px; padding: 5px; display: flex; gap: 2px; align-items: center;
+  /* centred without a transform: a translated box only gets half the screen to grow into */
+  position: absolute; bottom: calc(14px + var(--safe-b)); left: 0; right: 0; margin-inline: auto; width: fit-content;
+  max-width: min(calc(100% - 140px), 980px); border-radius: 999px; padding: 5px; display: flex; gap: 2px; align-items: center;
+  /* more buttons than fit: a second row (nothing ends up off-screen) */
+  flex-wrap: wrap; justify-content: center; row-gap: 4px;
   overflow-x: auto; scrollbar-width: none; transition: opacity 0.2s;
 }
 body.mode-animate #ctxbar { bottom: calc(210px + var(--safe-b)); }
@@ -175,7 +178,11 @@ body.mode-animate.tl-collapsed #ctxbar { bottom: calc(70px + var(--safe-b)); }
 .icon-btn:active { background: var(--fill-2); }
 
 .float-win { position: absolute; z-index: 15; border-radius: var(--radius); max-width: calc(100vw - 8px); max-height: 74vh; display: flex; flex-direction: column; overflow: hidden; }
-.float-win .pop-body { max-height: calc(74vh - 56px); }
+.float-win .pop-body {
+  max-height: calc(74vh - 56px); overflow-x: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: auto; touch-action: pan-y;
+  /* a strip down the right edge with no controls, to scroll by */
+  padding-right: 30px; background-image: linear-gradient(to left, rgba(255,255,255,0.045) 22px, transparent 22px); background-repeat: no-repeat;
+}
 .float-win.flash { animation: flash 0.5s; }
 @keyframes flash { 30% { box-shadow: 0 0 0 3px var(--accent), 0 18px 50px rgba(0, 0, 0, 0.55); } }
 .float-head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 8px 14px; cursor: grab; touch-action: none; }
@@ -604,12 +611,8 @@ body.mode-animate #btn-3d-models { display: none; }
 .p3d-chips button.on { background: var(--accent); color: var(--on-accent); }
 .p3d-partrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .p3d-partval { margin: 0; }
-/* floating panels: fixed size, no rubber-band wobble while scrolling */
-.float-win .pop-body { overscroll-behavior: contain; -webkit-overflow-scrolling: auto; }
-.float-win:has(.p3d) { height: min(74vh, 700px); }
 .float-win:has(.p3d) .pop-body.p3d { max-height: none; min-height: 0; flex: 1 1 auto; }
 .p3d { overflow-anchor: none; contain: layout paint; }
-.float-win .pop-body { touch-action: pan-y; overflow-x: hidden; overscroll-behavior: contain; }
 .float-win .pop-body .p3d-pad, .float-win .pop-body canvas { touch-action: none; }
 .float-win:has(.p3d) { height: min(74vh, 700px, calc(100vh - 24px)); }
 .lib3d-item.my-model { display: flex; flex-direction: column; align-items: center; gap: 4px; }
@@ -845,7 +848,6 @@ body.mode-animate #btn-3d-models { display: none; }
 #ctxbar .rstep, #timeline .rstep { width: auto; grid-column: auto; flex: none; gap: 2px; }
 #ctxbar .rstep input[type=range], #timeline .rstep input[type=range] { flex: none; width: 110px; min-width: 0; }
 #ctxbar .rstep-b, #timeline .rstep-b { min-width: 26px; height: 26px; font-size: 11px; padding: 0 3px; }
-#ctxbar { max-width: calc(100vw - 24px); overflow-x: auto; scrollbar-width: none; }
 /* gallery mode cards work as tabs */
 .mode-card { position: relative; transition: transform 0.12s, box-shadow 0.2s, border-color 0.2s; }
 .mode-card:not(.on) { opacity: 0.62; }
@@ -996,8 +998,7 @@ body.right-handed .tab3d { border-left: 1px solid var(--glass-edge); border-righ
 .hand-locks .chip.on { background: rgba(47,125,255,0.28); border-color: #2f7dff; }
 .hand-finger { padding: 2px 0 6px; border-bottom: 1px solid rgba(255,255,255,0.06); }
 .hand-zoom { display: flex; justify-content: flex-end; margin: 6px 0 2px; }
-/* floating windows: roomier rows, and a strip down the right edge with no controls to scroll by */
-.float-win .pop-body { padding-right: 30px; background-image: linear-gradient(to left, rgba(255,255,255,0.045) 22px, transparent 22px); background-repeat: no-repeat; }
+/* floating windows: roomier rows */
 .float-win .pop-body .field { margin: 12px 0 14px; }
 .float-win .pop-body .toggle-row { padding: 9px 0; }
 .float-win .pop-body .lib3d-grid { gap: 9px; margin: 8px 0; }
@@ -1005,14 +1006,10 @@ body.right-handed .tab3d { border-left: 1px solid var(--glass-edge); border-righ
 .float-win .pop-body .rstep { gap: 7px; }
 .float-win .pop-body input[type=range] { touch-action: pan-y; }
 /* the 3D windows' tabs: one page at a time */
-.p3d-tabs { position: sticky; top: -1px; z-index: 2; display: flex; gap: 4px; padding: 6px 0 8px; margin: 0 0 4px; background: var(--glass-strong); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); overflow-x: auto; scrollbar-width: none; }
-.p3d-tabs::-webkit-scrollbar { display: none; }
-.p3d-tabs { flex-wrap: wrap; }
+.p3d-tabs { position: sticky; top: -1px; z-index: 2; display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 0 8px; margin: 0 0 4px; background: var(--glass-strong); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
 .p3d-tab { flex: 1 1 auto; min-width: 0; padding: 8px 6px; border-radius: 9px; background: var(--fill-1); color: var(--muted); font: 600 12px/1 -apple-system, system-ui, sans-serif; white-space: nowrap; }
 .p3d-tab.on { background: var(--accent, #2f7dff); color: #fff; }
 .p3d-sec > .menu-section:first-child { margin-top: 6px; }
-/* a bar with more buttons than fit wraps onto a second row (nothing ends up off-screen) */
-#ctxbar { flex-wrap: wrap; justify-content: center; row-gap: 4px; max-width: min(calc(100% - 140px), 980px); }
 #ctxbar:has(> :nth-child(9)) { border-radius: 24px; }
 #ctxbar .cb-sep { align-self: center; height: 26px; }
 @media (max-width: 700px) { #ctxbar { max-width: calc(100% - 24px); } }

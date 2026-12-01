@@ -91,13 +91,6 @@ const BONES = [
   ['footR', 'kneeR', [0, -0.42, 0], 0.18, 0.045, 'foot'],
 ];
 const REST = { shoulderL: [0, 0, 0.12], shoulderR: [0, 0, -0.12] };
-const POSES = {
-  Relaxed: {},
-  Walking: { shoulderL: [0.45, 0, 0.1], elbowL: [-0.4, 0, 0], shoulderR: [-0.45, 0, -0.1], elbowR: [-0.2, 0, 0], hipL: [-0.4, 0, 0], kneeL: [0.25, 0, 0], hipR: [0.35, 0, 0], kneeR: [0.6, 0, 0], footR: [-0.2, 0, 0], spine: [0.05, 0, 0] },
-  Sitting: { hipL: [-1.5, 0, 0.05], hipR: [-1.5, 0, -0.05], kneeL: [1.55, 0, 0], kneeR: [1.55, 0, 0], shoulderL: [-0.25, 0, 0.12], shoulderR: [-0.25, 0, -0.12], elbowL: [-0.6, 0, 0], elbowR: [-0.6, 0, 0] },
-  'Arms up': { shoulderL: [0, 0, 2.7], shoulderR: [0, 0, -2.7], elbowL: [0, 0, 0.3], elbowR: [0, 0, -0.3] },
-  'T-pose': { shoulderL: [0, 0, 1.5708], shoulderR: [0, 0, -1.5708] },
-};
 
 function buildFigure(color) {
   const root = new T.Group();
@@ -1285,18 +1278,6 @@ export function tool3d(app) {
     },
     cancel() { this.dragging = false; this.gz = null; this.redraw(1); },
     // ── manipulator ──
-    // page coordinates of a manipulator handle (used by tests / tutorials)
-    _handleScreen(handle) {
-      const rt = runtimes.get(this.layer()); if (!rt || !rt.gizmo || !rt.gizmo.visible) return null;
-      rt.gizmo.updateMatrixWorld(true);
-      let m = null; rt.gizmo.traverse((o) => { if (!m && o.isMesh && o.userData.handle === handle && o.material.colorWrite === false) m = o; });
-      if (!m) return null;
-      m.geometry.computeBoundingBox();
-      const local = handle[0] === 'r' ? new T.Vector3(Math.SQRT1_2, Math.SQRT1_2, 0) : m.geometry.boundingBox.getCenter(new T.Vector3());
-      const w = projOut(rt, m.localToWorld(local));
-      const d = app.docToScreen((w.x + 1) / 2 * app.doc.width, (1 - w.y) / 2 * app.doc.height), r = app.canvas.getBoundingClientRect();
-      return [r.left + d.x, r.top + d.y];
-    },
     rayAt(p, cam) { const r = new T.Raycaster(); r.setFromCamera(this.ndc(p), cam); return r; },
     gizmoHit(p) {
       const rt = runtimes.get(this.layer()); if (!rt || !rt.gizmo || !rt.gizmo.visible) return null;
@@ -1420,7 +1401,6 @@ export function tool3d(app) {
       }
       syncObject(g.e);
     },
-    _rt() { return runtimes.get(this.layer()); }, // (tests)
     // ── Position tab: pick any part from a list (no tapping on the model), lock it so taps on the
     // model can't switch away, and turn / move it with sliders and buttons ──
     positionTab(e, btn, grid) {
@@ -1998,11 +1978,6 @@ export function tool3d(app) {
       for (const x of rt.objs.values()) if (x.joints) { this.sel = x.data.id; return x; }
       return null;
     },
-    figureMenu() {
-      dialog({ title: 'Add drawing figure', body: h('p', { class: 'hint' }, 'Clip Studio-style mannequins with finger joints. Pose: tap a part, drag (hands / feet move the whole arm / leg). Body… changes height, head ratio, build and armour.'), actions: [
-        { label: 'Female', onClick: () => this.addFigure('female') }, { label: 'Male', onClick: () => this.addFigure('male') }, { label: 'Cancel', primary: true },
-      ] });
-    },
     async libraryMenu(open) {
       const L = this.layer(); if (!L) return;
       if (open) store.prefs.set('libFolder', open);
@@ -2236,23 +2211,6 @@ export function tool3d(app) {
       attachAll(rt);
       this.highlight(null);
     },
-    bodyDialog() {
-      const e = this.poseTarget(); if (!e || e.rig !== 'human') return;
-      const o = e.data, b = this.snapshot(), body = { ...o.body };
-      let t = null;
-      const apply = () => { clearTimeout(t); t = setTimeout(async () => { o.body = { ...body }; await this.rebuild(this.selEntry() || e); this.redraw(1); }, 120); };
-      const color = h('input', { type: 'color', value: o.color || '#c9c6c1' });
-      color.oninput = () => { o.color = color.value; apply(); };
-      dialog({ title: 'Body', body: h('div', {},
-        h('div', { class: 'stack' }, h('label', {}, 'Body'), seg([['female', 'Female'], ['male', 'Male']], body.sex, (v) => { body.sex = v; if (v === 'male' && body.height < 1.68) body.height = 1.75; if (v === 'female' && body.height > 1.7) body.height = 1.62; apply(); })),
-        field('Height', { min: 1.2, max: 2.1, step: 0.01, value: body.height, fmt: (v) => v.toFixed(2) + ' m', onInput: (v) => { body.height = v; apply(); } }),
-        field('Head-to-body ratio', { min: 5, max: 9, step: 0.1, value: body.heads, fmt: (v) => v.toFixed(1) + ' heads', onInput: (v) => { body.heads = v; apply(); } }),
-        field('Build', { min: 0, max: 1, step: 0.05, value: body.build, fmt: (v) => (v < 0.3 ? 'slim' : v < 0.7 ? 'average' : 'strong'), onInput: (v) => { body.build = v; apply(); } }),
-        h('div', { class: 'stack' }, h('label', {}, 'Armour'), seg([['none', 'None'], ['medieval', 'Medieval'], ['scifi', 'Sci-fi']], o.outfit || 'none', (v) => { o.outfit = v; apply(); })),
-        switchRow('Guide lines (face & body centre, eye line)', body.guides !== false, (v) => { body.guides = v; o.body = { ...o.body, guides: v }; const m = e.fig && e.fig.mesh; if (m && m.userData.setGuides) { m.userData.setGuides(v); this.redraw(1); } }),
-        h('div', { class: 'toggle-row' }, h('span', {}, 'Colour'), color)),
-        actions: [{ label: 'Done', primary: true }], onClose: () => { clearTimeout(t); o.body = { ...body }; this.rebuild(this.selEntry() || e).then(() => { this.commit('Body', b); this.redraw(1); }); } });
-    },
     bvhMenu() {
       const e = this.poseTarget(); if (!e || e.rig !== 'human') return;
       dialog({ title: 'BVH poses', body: h('p', { class: 'hint' }, 'BVH is the open pose format Clip Studio Paint imports (File › Import › 3D data), and Mixamo, Blender and most pose libraries export. Multi-frame files become numbered poses to choose from.'), actions: [
@@ -2462,12 +2420,6 @@ export function tool3d(app) {
       this.sel = o.id; this.commit(label, b); this.redraw(1); app.updateCtxBar();
     },
     addFigure(sex = 'female') { const n = this.layer().scene3d.objects.filter((o) => o.kind === 'figure').length; this.addObject(figureObject(n * 0.7, sex), 'Add figure'); },
-    shapeMenu() {
-      dialog({ title: 'Add shape', body: '', actions: [
-        ...SHAPES.map(([k, l]) => ({ label: l, onClick: () => this.addShape(k, l) })),
-        { label: 'Cancel', primary: true },
-      ] });
-    },
     async importModel() {
       const picked = await pickFile('.glb,.gltf,.bin,.png,.jpg,.jpeg,.webp,.zip,.blend,.vrm,.fbx,.obj,.clip,.cs3c,.cs3o,.cs3s,.cmo,.csmf,.c2fc', true);
       if (!picked.length) return;
@@ -2680,22 +2632,6 @@ export function tool3d(app) {
       const after = this.snapshot();
       app.history.push({ label: 'Delete object', undo: async () => { L.scene3d = JSON.parse(b); runtimes.delete(L); await render3D(L, app.doc, 1); app.changed('active'); }, redo: async () => { L.scene3d = JSON.parse(after); runtimes.delete(L); await render3D(L, app.doc, 1); app.changed('active'); } });
       this.redraw(1); app.updateCtxBar(); this.panelRefresh();
-    },
-    lightDialog() {
-      const L = this.layer(), s = L.scene3d, b = this.snapshot(), r = () => { this.live = true; this.redraw(this.previewScale()); };
-      const e = this.sel && runtimes.get(L).objs.get(this.sel);
-      const color = h('input', { type: 'color', value: (e && e.data.color) || '#d8d2c8' });
-      color.oninput = () => { if (!e) return; e.data.color = color.value; e.node.traverse((m) => { if (m.isMesh && !m.userData.outline && m.material.color) m.material.color.set(color.value); }); r(); };
-      dialog({ title: '3D lighting & style', body: h('div', {},
-        field('Light direction', { min: -180, max: 180, step: 1, value: s.light.az, fmt: (v) => v + '°', onInput: (v) => { s.light.az = v; r(); } }),
-        field('Light height', { min: 0, max: 90, step: 1, value: s.light.el, fmt: (v) => v + '°', onInput: (v) => { s.light.el = v; r(); } }),
-        field('Light strength', { min: 0, max: 6, step: 0.05, value: s.light.intensity, fmt: (v) => v.toFixed(1), onInput: (v) => { s.light.intensity = v; r(); } }),
-        field('Ambient', { min: 0, max: 3, step: 0.05, value: s.light.ambient, fmt: (v) => v.toFixed(1), onInput: (v) => { s.light.ambient = v; r(); } }),
-        field('Lens (field of view)', { min: 10, max: 90, step: 1, value: s.camera.fov, fmt: (v) => v + '°', onInput: (v) => { s.camera.fov = v; r(); } }),
-        switchRow('Outlines', s.outline, (v) => { s.outline = v; r(); }),
-        field('Outline width', { min: 0.002, max: 0.03, step: 0.001, value: s.outlineWidth, fmt: (v) => v.toFixed(3), onInput: (v) => { s.outlineWidth = v; r(); } }),
-        e ? h('div', { class: 'toggle-row' }, h('span', {}, 'Selected object colour'), color) : h('p', { class: 'hint' }, 'Select an object (Move / Rotate / Scale, then tap it) to change its colour.')),
-        actions: [{ label: 'Done', primary: true }], onClose: () => { this.live = false; if (e) { const o = s.objects.find((x) => x.id === e.data.id); if (o) o.color = e.data.color; } this.commit('3D style', b); this.redraw(1); } });
     },
     async rasterize() { return rasterizeLayer(app, this.layer(), false); },
     // Lens: presets like a camera's (telephoto … ultra-wide, fish-eye, flat), the field of view,

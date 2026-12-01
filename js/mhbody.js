@@ -1,7 +1,8 @@
-// Realistic human figures built on the MakeHuman "hm08" base mesh (CC0, makehumancommunity.org):
-// an artist-made neutral body and face. This file rigs it with the app's own skeleton (same joint
-// names as humanSpec, so poses, IK, BVH, hand shapes and held weapons all work), shapes it female /
-// male, by build, height and head ratio, and skins it automatically (sculpt.js weights).
+// Human bodies for the 3D figures, all rigged with the app's own skeleton (same joint names, so poses,
+// IK, BVH, hand shapes and held weapons work on every one):
+// - the planar drawing figures (planar-humans.glb): body shaping, new hands, wrists, neck and hit boxes
+// - older figures on the MakeHuman "hm08" base mesh (CC0), kept so older canvases still open
+// - automatic rigging of imported people (rigImported / geometricRigMap)
 import * as S from './sculpt.js';
 import { makeJoints, stdMat, HUMAN_REST, PLANAR_HAND_REST, mirrorPose } from './models3d.js';
 

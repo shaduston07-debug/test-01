@@ -466,7 +466,7 @@ function workers() {
 let jobId = 0;
 function runPart(job) {
   const ws = workers().filter((w) => !w.dead);
-  if (!ws.length || globalThis.__sculptInline) return Promise.resolve(buildPart(job));
+  if (!ws.length) return Promise.resolve(buildPart(job));
   const w = ws.reduce((a, b) => (b.busy < a.busy ? b : a));
   const id = ++jobId;
   return new Promise((resolve, reject) => { w.jobs.set(id, { resolve, reject }); w.busy++; w.postMessage({ id, job }); })
@@ -482,9 +482,8 @@ export async function sculptGeometry({ key, parts, mats, boneNames }) {
   const boneIndex = Object.fromEntries(boneNames.map((n, i) => [n, i]));
   if (key && meshCache.has(key)) return meshCache.get(key);
   const t0 = Date.now();
-  const use = parts.filter((_, i) => !globalThis.__sculptParts || globalThis.__sculptParts.includes(i));
+  const use = parts;
   const res = await Promise.all(use.map((part) => runPart({ tree: part.tree, h: part.h, mats, boneIndex, skin: part.skin, smooth: part.smooth })));
-  if (globalThis.__sculptLog) console.log('LOG sculpt ' + res.map((r) => `${r.pos.length / 3}v/${r.index.length / 3}t ${r.ms}ms`).join(' · ') + ` total ${Date.now() - t0}ms`);
   const cat = (arrs, C) => { const n = arrs.reduce((s, a) => s + a.length, 0), o = new C(n); let k = 0; for (const a of arrs) { o.set(a, k); k += a.length; } return o; };
   const nv = res.reduce((s, r) => s + r.pos.length / 3, 0);
   const I = new (nv > 65535 ? Uint32Array : Uint16Array)(res.reduce((s, r) => s + r.index.length, 0));

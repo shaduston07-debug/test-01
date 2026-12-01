@@ -116,7 +116,6 @@ export const deleteAsset = (id) => tx('assets', 'readwrite', (s) => req(s.delete
 export const getCut = (id) => tx('cuts', 'readonly', (s) => req(s.get(id)));
 export const putCut = (c) => tx('cuts', 'readwrite', (s) => req(s.put(c)));
 export const deleteCut = (id) => tx('cuts', 'readwrite', (s) => req(s.delete(id)));
-export const cutIds = () => tx('cuts', 'readonly', (s) => req(s.getAllKeys()));
 export const dumpStore = (name) => tx(name, 'readonly', (s) => req(s.getAll()));
 export const putAll = (name, records) => tx(name, 'readwrite', (s) => { for (const r of records) s.put(r); });
 export const STORES = ['docs', 'meta', 'brushes', 'fonts', 'timelapse'];

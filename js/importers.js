@@ -79,7 +79,6 @@ const pick = (row, ...names) => {
   }
   return undefined;
 };
-const isBlobOn = (v) => v instanceof Uint8Array ? v.length > 0 : !!v;
 
 // Clip Studio "effector" blob (how pen pressure / tilt / speed / random change a setting):
 // big-endian ints — [header size][flags][inputs on: 0x10 pressure, 0x20 tilt, 0x40 speed,

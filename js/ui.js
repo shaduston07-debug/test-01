@@ -301,9 +301,6 @@ export function vslider(app, el, kind) {
   return { sync };
 }
 
-// ───────── color ─────────
-const DEFAULT_PALETTE = ['#000000', '#1d1d24', '#4a4a55', '#8a8a96', '#c8c8d0', '#ffffff', '#f2d6c4', '#e0ac8a', '#b5714b', '#6b3b24',
-  '#ff3b30', '#ff9500', '#ffcc00', '#34c759', '#00c7be', '#32ade6', '#007aff', '#5856d6', '#af52de', '#ff2d55'];
 
 export function bindColorButton(app, btn) {
   let st = null;

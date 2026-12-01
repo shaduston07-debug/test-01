@@ -159,12 +159,6 @@ export function regionToCanvas(region, w, h, color, selection) {
   return out;
 }
 
-export function computeFill(refCanvas, x, y, color, opts = {}) {
-  const w = refCanvas.width, h = refCanvas.height;
-  const src = refCanvas.getContext('2d').getImageData(0, 0, w, h).data;
-  const region = fillRegion(src, w, h, x, y, opts);
-  return region ? regionToCanvas(region, w, h, color, opts.selection) : null;
-}
 
 // ───────── selection ─────────
 // The selection is an alpha mask. Vector shapes also keep their outlines for crisp

@@ -315,5 +315,4 @@ export function syncClassic(a) {
   if (want) { ticker = setInterval(() => { if (on() && !document.hidden) refresh(); }, 250); refresh(); }
   else closeMenu();
 }
-export const classicMenusFor = () => (app && app.doc ? Object.keys(menus()) : []);
 export { openLayers };

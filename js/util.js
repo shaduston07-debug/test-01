@@ -34,7 +34,6 @@ export function makeCanvas(w, hgt) {
   c.height = Math.max(1, Math.round(hgt));
   return c;
 }
-export const ctx2d = (c, opts) => c.getContext('2d', opts);
 
 export function cloneCanvas(src) {
   const c = makeCanvas(src.width, src.height);

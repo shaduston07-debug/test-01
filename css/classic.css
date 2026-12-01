@@ -120,7 +120,7 @@ body.classic-ui #sidebar { display: none !important; }
 .cs-vb-val { position: absolute; inset: 0; display: grid; place-items: center; font-size: 11.5px; font-variant-numeric: tabular-nums; color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }
 .cs-vb-step { height: 20px; border-radius: 2px; background: #3c3c40; color: #ddd; font-size: 13px; line-height: 1; }
 /* the tool options strip sits above the canvas */
-body.classic-ui #ctxbar { top: var(--cs-top); bottom: auto; left: calc(var(--c-tools) + var(--cs-left) + var(--safe-l)); right: var(--c-dock); transform: none; max-width: none; height: var(--cs-opts); border-radius: 0; border-width: 0 0 1px 0; box-shadow: none; padding: 4px 8px; background: #343437; }
+body.classic-ui #ctxbar { top: var(--cs-top); bottom: auto; left: calc(var(--c-tools) + var(--cs-left) + var(--safe-l)); right: var(--c-dock); transform: none; max-width: none; width: auto; margin: 0; flex-wrap: nowrap; justify-content: flex-start; height: var(--cs-opts); border-radius: 0; border-width: 0 0 1px 0; box-shadow: none; padding: 4px 8px; background: #343437; }
 body.classic-ui.mode-animate #ctxbar { bottom: auto; }
 /* right dock: Colour, Layer Property, Layers */
 body.classic-ui .float-win[data-key=color], body.classic-ui .float-win[data-key=layers] {

@@ -214,8 +214,7 @@ export async function sculptHuman(body, color = '#c9c6c1') {
   const st0 = [0, neckCutY - 0.045 * u, 0], st1 = [0, neckCutY - 0.03 * u, 0];
   const neckStub = S.clip(S.grow(S.grow(upper, st0, [0, 1, 0], 0.015 * u, -0.02 * u, 0, 'neck'), st1, [0, 1, 0], 0.025 * u, 0, 0.0004 * u, 'neck'), [0, st0[1] - 0.006 * u, 0], [0, 1, 0], 'neck');
   const face = S.carve(0.05 * hd, S.smooth(0.07 * hd, headP), headCut);
-  const dbgHead = globalThis.__headVariant;
-  const headFinal = dbgHead === 'stub' ? neckStub : dbgHead === 'face' ? face : S.carve(0.004 * hd, S.smooth(0.012 * hd, S.smooth(0.032 * hd, face, neckStub), S.carve(0.006 * hd, S.smooth(0.02 * hd, earP), earCut)), mouthCut);
+  const headFinal = S.carve(0.004 * hd, S.smooth(0.012 * hd, S.smooth(0.032 * hd, face, neckStub), S.carve(0.006 * hd, S.smooth(0.02 * hd, earP), earCut)), mouthCut);
 
   // bind pose → bone motion matrices
   const D = Math.PI / 180;

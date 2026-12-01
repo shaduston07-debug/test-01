@@ -33,15 +33,6 @@ function inter(a, b, c, d) { // intersection of lines ab and cd
   const t = ((c.x - a.x) * d2y - (c.y - a.y) * d2x) / den;
   return P(a.x + d1x * t, a.y + d1y * t);
 }
-const svgImage = (svg) => new Promise((res) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); });
-// draw an SVG recoloured to one guide colour
-async function drawSVG(x, svg, dx, dy, dw, dh, color = BLUE, alpha = 0.6) {
-  const im = await svgImage(svg); if (!im) return;
-  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(dw)); c.height = Math.max(1, Math.round(dh));
-  const t = c.getContext('2d'); t.drawImage(im, 0, 0, c.width, c.height);
-  t.globalCompositeOperation = 'source-in'; t.fillStyle = color; t.fillRect(0, 0, c.width, c.height);
-  x.save(); x.setLineDash([]); x.globalAlpha = alpha; x.drawImage(c, dx, dy, dw, dh); x.restore();
-}
 const vps = (d) => (d.persp ? d.persp.vps.map((v) => P(v.x, v.y)) : [P(-d.width * 0.3, d.height * 0.45), P(d.width * 1.3, d.height * 0.45)]);
 
 // a box in perspective from its nearest vertical edge (B bottom, T top); a = depth toward VP1, b = toward VP2
