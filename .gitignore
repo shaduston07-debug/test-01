@@ -5,3 +5,6 @@ ios/Payload/
 ios/*.xcodeproj/
 ios/*.ipa
 dist-ipa/
+
+# stray test output (a path that was never set)
+undefined/
