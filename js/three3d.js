@@ -1136,6 +1136,10 @@ export function tool3d(app) {
       const gh = this.gizmoHit(p);
       this.tapBody = gh ? this.pick(p) : null;
       if (gh && this.startGizmo(gh, p)) { this.camDrag = false; this.dragging = true; return; }
+      // a part locked in the Position tab: touching the model elsewhere neither picks another part
+      // nor poses it; a drag just turns the camera
+      if (this.lock && this.lock.id === this.sel) { this.tapBody = null; this.tapHit = null; this.locked = true; this.camDrag = true; this.dragging = true; return; }
+      this.locked = false;
       this.camDrag = camWith !== 'none' && ((camWith === 'touch' && pt === 'touch') || (camWith === 'pen' && (pt === 'pen' || pt === 'mouse')));
       if (this.camDrag) { this.tapHit = this.pick(p); this.dragging = true; return; }
       if (this.mode === 'object') {
@@ -1253,6 +1257,7 @@ export function tool3d(app) {
       this.dragging = false;
       if (this.camDrag) {
         this.camDrag = false;
+        if (!this.moved && this.locked) { this.locked = false; this.commit('Orbit camera', this.before); this.redraw(1); return; }
         if (!this.moved) {
           // a tap: select (in Pose mode, the body part too)
           const hit = this.tapHit;
@@ -1416,6 +1421,55 @@ export function tool3d(app) {
       syncObject(g.e);
     },
     _rt() { return runtimes.get(this.layer()); }, // (tests)
+    // ── Position tab: pick any part from a list (no tapping on the model), lock it so taps on the
+    // model can't switch away, and turn / move it with sliders and buttons ──
+    positionTab(e, btn, grid) {
+      const o = e.data, J = e.joints, id = o.id;
+      const NAMES = { pelvis: 'Hips', spine: 'Lower back', chest: 'Chest', neck: 'Neck', head: 'Head', clav: 'collarbone', shoulder: 'upper arm', elbow: 'forearm', hand: 'hand', hip: 'thigh', knee: 'lower leg', foot: 'foot', toe: 'toes' };
+      const label = (k) => { const m = /^(clav|shoulder|elbow|hand|hip|knee|foot|toe)([LR])$/.exec(k); return m ? (m[2] === 'L' ? 'Left ' : 'Right ') + NAMES[m[1]] : NAMES[k] || k; };
+      const groups = [['Body', ['pelvis', 'spine', 'chest', 'neck', 'head']], ['Left arm', ['clavL', 'shoulderL', 'elbowL', 'handL']], ['Right arm', ['clavR', 'shoulderR', 'elbowR', 'handR']], ['Left leg', ['hipL', 'kneeL', 'footL', 'toeL']], ['Right leg', ['hipR', 'kneeR', 'footR', 'toeR']]]
+        .map(([g, ks]) => [g, ks.filter((k) => J[k])]).filter(([, ks]) => ks.length);
+      const known = new Set(groups.flatMap(([, ks]) => ks));
+      const others = Object.keys(J).filter((k) => k !== '_root' && !known.has(k) && !/^(thumb|index|middle|ring|pinky)/.test(k));
+      if (others.length) groups.push(['Other', others]);
+      const pick = (k) => {
+        this.sel = id; this.joint = k; if (this.lock) this.lock = { id, joint: k };
+        this.highlight(this.joint); this.syncGizmo(); app.updateCtxBar(); this.redraw(1); this.panelRefresh();
+      };
+      const locked = (k) => this.lock && this.lock.id === id && this.lock.joint === k;
+      const row = (k) => h('div', { class: 'p3d-row p3d-prow' + (this.sel === id && this.joint === k ? ' on' : '') },
+        h('button', { class: 'p3d-name', onclick: () => pick(k) }, k ? label(k) : 'Whole model'),
+        h('button', { class: 'p3d-lock' + (locked(k) ? ' on' : ''), title: locked(k) ? 'Unlock: taps on the model pick parts again' : 'Lock: taps on the model won’t switch away from this', 'aria-label': 'Lock', onclick: () => { if (locked(k)) this.lock = null; else { this.lock = { id, joint: k }; } pick(k); } }, locked(k) ? '🔒' : '🔓'));
+      const out = [];
+      // the selected part's controls
+      const k = this.sel === id ? this.joint : null, j = k && J[k];
+      out.push(h('div', { class: 'p3d-title' }, (k ? label(k) : 'Whole model') + (this.lock && this.lock.id === id ? '  · locked' : '')));
+      if (j) {
+        const cur = new T.Euler().setFromQuaternion(j.quaternion, 'XYZ'), deg = [cur.x, cur.y, cur.z].map((v) => Math.round(v * 180 / Math.PI));
+        const setRot = () => this.edit('Pose', () => { const x = this.selEntry(); if (!x) return; const q = new T.Quaternion().setFromEuler(new T.Euler(deg[0] * Math.PI / 180, deg[1] * Math.PI / 180, deg[2] * Math.PI / 180, 'XYZ')); x.data.pose = { ...(x.data.pose || {}), [k]: q.toArray() }; syncObject(x); });
+        ['X (red ring)', 'Y (green ring)', 'Z (blue ring)'].forEach((lab, i) => out.push(field('Turn ' + lab, { min: -180, max: 180, step: 1, value: deg[i], fmt: (v) => v + '°', onInput: (v) => { deg[i] = v; setRot(); } })));
+      }
+      // move buttons: left / right and closer / further as you see it on screen, up / down
+      const nudge = (dir) => {
+        const x = this.selEntry(), L = this.layer(), rt = runtimes.get(L); if (!x || !rt) return;
+        const cam = rt.camera, right = new T.Vector3().setFromMatrixColumn(cam.matrixWorld, 0), fwd = new T.Vector3().setFromMatrixColumn(cam.matrixWorld, 2).negate();
+        right.y = 0; right.normalize(); fwd.y = 0; fwd.normalize();
+        const step = 0.02 * (x.fig && x.fig.H ? x.fig.H / 1.7 : 1) * (x.data.scale || 1);
+        const d = { left: right.clone().multiplyScalar(-step), right: right.clone().multiplyScalar(step), up: new T.Vector3(0, step, 0), down: new T.Vector3(0, -step, 0), closer: fwd.clone().multiplyScalar(-step), further: fwd.clone().multiplyScalar(step) }[dir];
+        if (k && !/^(pelvis|hips|root)$/i.test(k)) this.edit('Pose', () => this.moveJoint({ e: x, joint: k }, d));
+        else this.edit('Move object', () => { x.node.updateMatrixWorld(true); x.data.pos = x.node.parent.worldToLocal(x.node.getWorldPosition(new T.Vector3()).add(d)).toArray(); syncObject(x); });
+        clearTimeout(this.posT); this.posT = setTimeout(() => this.panelRefresh(), 500); // the sliders show the new angles
+      };
+      const mv = (lab, dir) => { const b = btn(lab, () => nudge(dir)); let t2 = null, r2 = null; const stop = () => { clearTimeout(t2); clearInterval(r2); }; b.addEventListener('pointerdown', () => { t2 = setTimeout(() => { r2 = setInterval(() => nudge(dir), 90); }, 400); }); for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(ev, stop); return b; };
+      out.push(h('div', { class: 'p3d-lab' }, k ? 'Move (the joints above it follow)' : 'Move the whole model'),
+        h('div', { class: 'p3d-move' }, mv('← Left', 'left'), mv('↑ Up', 'up'), mv('Right →', 'right'), mv('Closer', 'closer'), mv('↓ Down', 'down'), mv('Further', 'further')));
+      if (k) out.push(grid(btn('Reset this part', () => this.edit('Pose', () => { const x = this.selEntry(); if (!x) return; const pose = { ...(x.data.pose || {}) }; delete pose[k]; x.data.pose = pose; syncObject(x); setTimeout(() => this.panelRefresh(), 400); }))));
+      // the parts
+      out.push(h('div', { class: 'menu-section' }, 'Parts'), row(null));
+      for (const [g, ks] of groups) out.push(h('div', { class: 'p3d-lab' }, g), ...ks.map(row));
+      out.push(h('p', { class: 'hint' }, 'Tap a part to work on it here (its rings and arrows show on the model too). Lock it and taps on the model won’t switch to anything else; dragging on the model then just turns the camera.'));
+      return out;
+    },
     // every figure on every 3D layer takes its pose again (after a setting that changes how poses show)
     resyncFigures() {
       for (const L of (app.doc ? app.doc.items : [])) { const rt = L.type === '3d' && runtimes.get(L); if (!rt) continue; for (const e of rt.objs.values()) if (e.joints) syncObject(e); render3D(L, app.doc, 1).then(() => app.requestRender()).catch(() => {}); }
@@ -1543,14 +1597,14 @@ export function tool3d(app) {
     },
     // the panel's sections as tabs (one page at a time instead of one long scroll)
     panelTabs(items) {
-      const TAB = { Objects: 'Models', Object: 'Models', Body: 'Body', Shape: 'Shape', Pose: 'Pose', 'Light source': 'Light', Lines: 'Light', Camera: 'Camera', Lens: 'Lens' };
-      const ORDER = ['Models', 'Body', 'Shape', 'Pose', 'Light', 'Camera', 'Lens'];
+      const TAB = { Objects: 'Models', Object: 'Models', Body: 'Body', Shape: 'Shape', Position: 'Position', Pose: 'Pose', 'Light source': 'Light', Lines: 'Light', Camera: 'Camera', Lens: 'Lens' };
+      const ORDER = ['Models', 'Position', 'Body', 'Shape', 'Pose', 'Light', 'Camera', 'Lens'];
       const pages = new Map();
       for (const el of items) { const t = TAB[el.dataset && el.dataset.sec] || 'Models'; if (!pages.has(t)) pages.set(t, []); pages.get(t).push(el); }
       const tabs = ORDER.filter((t) => pages.has(t));
       if (!tabs.includes(this.panelTab)) this.panelTab = tabs[0];
       const bar = h('div', { class: 'p3d-tabs', role: 'tablist' }, ...tabs.map((t) => h('button', { class: 'p3d-tab' + (t === this.panelTab ? ' on' : ''), role: 'tab', onclick: () => { this.panelTab = t; store.prefs.set('panel3dTab', t); this.panelRefresh(); } }, t)));
-      const e = this.selEntry(), name = e && ['Body', 'Shape', 'Pose'].includes(this.panelTab) ? h('div', { class: 'p3d-title' }, e.data.name || e.data.kind) : null;
+      const e = this.selEntry(), name = e && ['Body', 'Shape', 'Pose', 'Position'].includes(this.panelTab) ? h('div', { class: 'p3d-title' }, e.data.name || e.data.kind) : null;
       return [bar, ...(name ? [name] : []), ...pages.get(this.panelTab)];
     },
     panelBuild() {
@@ -1587,6 +1641,7 @@ export function tool3d(app) {
     },
     panelObject(e, sec, btn, grid) {
       const o = e.data, human = e.rig === 'human', out = [];
+      if (e.joints) out.push(sec('Position', ...this.positionTab(e, btn, grid)));
       out.push(h('div', { class: 'p3d-title' }, o.name || o.kind));
       if (o.kind === 'figure' && o.rig === 3) {
         const b = o.body, re = (fn) => this.edit('Body', fn, true);

@@ -1016,3 +1016,10 @@ body.right-handed .tab3d { border-left: 1px solid var(--glass-edge); border-righ
 #ctxbar:has(> :nth-child(9)) { border-radius: 24px; }
 #ctxbar .cb-sep { align-self: center; height: 26px; }
 @media (max-width: 700px) { #ctxbar { max-width: calc(100% - 24px); } }
+/* Position tab */
+.p3d-prow { display: flex; align-items: center; gap: 6px; }
+.p3d-prow .p3d-name { flex: 1; }
+.p3d-lock { flex: none; width: 40px; height: 34px; border-radius: 9px; background: var(--fill-1); font-size: 15px; }
+.p3d-lock.on { background: var(--accent, #2f7dff); }
+.p3d-move { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin: 6px 0 10px; }
+.p3d-move .lib3d-item { padding: 10px 4px; }
