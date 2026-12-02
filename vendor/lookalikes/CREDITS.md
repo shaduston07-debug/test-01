@@ -28,3 +28,6 @@ Free Sketchfab models bundled with Inkwell Studio, used under their Creative Com
 | Lowpoly Female Body (Stylized) | Rafasilart | CC Attribution-NonCommercial | https://sketchfab.com/3d-models/none-57e2dbcff0db468db02ac712eae59070 |
 | Pink-Haired Punk Rock Demoness | muaaz.asim | CC Attribution | https://sketchfab.com/3d-models/9e305ae1d17146a5a38c9fddb42dd9fa |
 | pose (post-apocalyptic) | ganash3691 | CC Attribution | https://sketchfab.com/3d-models/7296ba09174a467aaafde6aa04b375ee |
+| Nullsaint, the Crimson Ascendant | Atahan3D | CC Attribution | https://sketchfab.com/3d-models/be52c319225c47429242f8e19098fb5c |
+| Morvessa, the Thorn Matriarch | Atahan3D | CC Attribution | https://sketchfab.com/3d-models/ab3e5db2e0d8416eaef558483ba58c9d |
+| Slum Area Village (low poly) | 00amza | CC Attribution | https://sketchfab.com/3d-models/b6877a2e54b844c5b96bc5eab80f2512 |

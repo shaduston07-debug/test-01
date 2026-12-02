@@ -1040,7 +1040,7 @@ function canonical(raw) {
     if (n.startsWith('left')) { side = 'L'; n = n.slice(4); } else if (n.startsWith('right')) { side = 'R'; n = n.slice(5); }
     else { const m = n.match(/^([lr])(collar|shldr|shoulder|uparm|upperarm|arm|forearm|lowarm|hand|wrist|thigh|upleg|shin|leg|lowleg|foot|toe|humerus|radius|femur|tibia|clavicle|thumb|index|mid|middle|ring|pinky|pinkie|little)/); if (m) { side = m[1].toUpperCase(); n = n.slice(1); } }
   }
-  n = n.replace(/^hand(?=(thumb|index|middle|ring|pinky|little))/, '');
+  n = n.replace(/^hand(?=(thumb|index|middle|ring|pinky|little))/, '').replace(/^(thumb|index|middle|mid|ring|pinky|pinkie|little)finger(?=\d)/, '$1');
   return { side, n };
 }
 const BODY_ALIAS = [
@@ -1055,9 +1055,14 @@ function mapBVH(bvh) { return mapRigNames(bvh.joints); }
 // map any named joints / bones (BVH joints, an imported model's skeleton) onto the figure's joints
 export function mapRigNames(list) {
   const map = {};
+  const canon = (j) => canonical(j.name.replace(/([a-z0-9_])([LR])$/, '$1.$2'));
+  // MMD / XPS rigs: "Left leg" is the thigh and "Left knee" the shin; thumbs count from 0
+  const all = list.map((j) => canon(j).n), mmdLegs = all.includes('knee') && !all.some((n) => /^(upleg|upperleg|thigh|femur)$/.test(n)), thumb0 = all.includes('thumb0');
   for (const j of list) {
     // "upper_armL" style (Blender's .L / .R once the dot is stripped on import)
-    const { side, n } = canonical(j.name.replace(/([a-z0-9_])([LR])$/, '$1.$2'));
+    let { side, n } = canon(j);
+    if (mmdLegs && n === 'leg') n = 'upleg';
+    if (thumb0) { const t = n.match(/^thumb(\d)$/); if (t) n = 'thumb' + (+t[1] + 1); }
     if (!side) { for (const [ours, re] of BODY_ALIAS) if (re.test(n) && !map[ours]) { map[ours] = j; break; } continue; }
     let done = false;
     for (const [ours, re] of SIDE_ALIAS) if (re.test(n)) { if (!map[ours + side]) map[ours + side] = j; done = true; break; }

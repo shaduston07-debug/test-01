@@ -861,7 +861,7 @@ function importBundledModels() {
   return (bundledModels ||= (async () => {
     // models shipped with the app (vendor/lookalikes: manifest + .glb + thumbnails), added once
     // (checked again when the app ships more of them: only the new ones are added)
-    if (store.prefs.get('lookalikesN', store.prefs.get('lookalikesDone', false) ? 22 : 0) < 24) {
+    if (store.prefs.get('lookalikesN', store.prefs.get('lookalikesDone', false) ? 22 : 0) < 27) {
       try {
         const base = new URL('../vendor/lookalikes/', import.meta.url), r = await fetch(new URL('manifest.json', base));
         if (r.ok) {
@@ -1747,7 +1747,7 @@ export function tool3d(app) {
       if (e.joints) {
         out.push(sec('Pose', grid(btn('Poses…', () => this.poseMenu()), human && btn('Hands…', () => this.handMenu()), human && btn('Mirror', () => this.mirrorPose()), human && btn('BVH…', () => this.bvhMenu()), btn('Reset pose', () => this.resetPose()),
             // an auto-rigged model whose facing was guessed wrong: turn it a quarter and rig it again
-            o.kind === 'model' && o.autorig && btn('Turn ¼ to face the front', async () => { const b = this.snapshot(); o.faceTurn = ((o.faceTurn || 0) + 90) % 360; await this.rebuild(e); this.commit('Turn to face front', b); this.redraw(1); this.panelRefresh(); })),
+            o.kind === 'model' && o.autorig && btn('Turn ¼ to face the front', async () => { const b = this.snapshot(); o.faceTurn = (o.faceTurn || 0) % 360 + 90; /* 360: as modelled, no automatic turn */ await this.rebuild(e); this.commit('Turn to face front', b); this.redraw(1); this.panelRefresh(); })),
           human && switchRow('IK (drag a hand / foot to move the limb)', this.ik, (v) => { this.ik = v; app.updateCtxBar(); }),
           human && switchRow('Hit boxes: body parts touch, never pass through each other', app.settings.hitboxes3d !== false, (v) => { app.settings.hitboxes3d = v; store.prefs.set('settings', app.settings); MH.setHitboxes(v); this.resyncFigures(); }),
           field('Sensitivity', { min: 0.2, max: 1.5, step: 0.05, value: app.settings.sens3d ?? 0.6, fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => { app.settings.sens3d = v; app.applySettings(); } }),

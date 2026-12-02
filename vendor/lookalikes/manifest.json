@@ -241,5 +241,38 @@
   "like": "Posed post-apocalyptic character",
   "thumb": "thumbs/7296ba09174a467aaafde6aa04b375ee.jpg",
   "autorig": true
+ },
+ {
+  "file": "Nullsaint-The-Crimson-Ascendant.glb",
+  "name": "Nullsaint, the Crimson Ascendant",
+  "author": "Atahan3D",
+  "license": "CC Attribution",
+  "page": "https://sketchfab.com/3d-models/be52c319225c47429242f8e19098fb5c",
+  "uid": "be52c319225c47429242f8e19098fb5c",
+  "like": "Robed biomechanical warrior",
+  "thumb": "thumbs/be52c319225c47429242f8e19098fb5c.jpg",
+  "autorig": true,
+  "faceTurn": 360
+ },
+ {
+  "file": "Morvessa-The-Thorn-Matriarch.glb",
+  "name": "Morvessa, the Thorn Matriarch",
+  "author": "Atahan3D",
+  "license": "CC Attribution",
+  "page": "https://sketchfab.com/3d-models/ab3e5db2e0d8416eaef558483ba58c9d",
+  "uid": "ab3e5db2e0d8416eaef558483ba58c9d",
+  "like": "Dark-fantasy witch in a thorned hat",
+  "thumb": "thumbs/ab3e5db2e0d8416eaef558483ba58c9d.jpg",
+  "autorig": true
+ },
+ {
+  "file": "Slum-Area-Village-Lowpoly.glb",
+  "name": "Slum Area Village (low poly)",
+  "author": "00amza",
+  "license": "CC Attribution",
+  "page": "https://sketchfab.com/3d-models/b6877a2e54b844c5b96bc5eab80f2512",
+  "uid": "b6877a2e54b844c5b96bc5eab80f2512",
+  "like": "Low-poly slum village",
+  "thumb": "thumbs/b6877a2e54b844c5b96bc5eab80f2512.jpg"
  }
 ]
