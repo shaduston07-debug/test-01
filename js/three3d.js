@@ -1286,8 +1286,14 @@ export function tool3d(app) {
       const camWith = app.settings.cam3d || 'touch', pt = ev && ev.pointerType;
       // the rings / arrows come first, whichever hand (pencil or finger) touches them
       // (a tap that lands on a body part still picks that part: the rings only take a drag)
-      const gh = this.gizmoHit(p);
+      let gh = this.gizmoHit(p);
       this.tapBody = gh ? this.pick(p) : null;
+      // touching a posable model's body poses that part: the whole-model rings (and near misses)
+      // drawn over the body don't take it. Exact hits on an arrow or the scale handle still do
+      if (gh && this.tapBody && this.tapBody.joint && !(this.joint && this.tapBody.objId === this.sel)) {
+        const rt0 = runtimes.get(L), eb = rt0 && rt0.objs.get(this.tapBody.objId);
+        if (eb && eb.joints && (gh[0] === 'r' || !this.gizmoHit(p, true))) { gh = null; this.tapBody = null; }
+      }
       if (gh && this.startGizmo(gh, p)) { this.camDrag = false; this.dragging = true; return; }
       // a part locked in the Position tab: touching the model elsewhere neither picks another part
       // nor poses it; a drag just turns the camera
@@ -1444,7 +1450,7 @@ export function tool3d(app) {
     cancel() { this.dragging = false; this.gz = null; this.redraw(1); },
     // ── manipulator ──
     rayAt(p, cam) { const r = new T.Raycaster(); r.setFromCamera(this.ndc(p), cam); return r; },
-    gizmoHit(p) {
+    gizmoHit(p, exact = false) {
       const rt = runtimes.get(this.layer()); if (!rt || !rt.gizmo || !rt.gizmo.visible) return null;
       rt.gizmo.updateMatrixWorld(true);
       const picks = [], view = rt.camera.getWorldDirection(new T.Vector3());
@@ -1469,7 +1475,7 @@ export function tool3d(app) {
         }
         return hit ? hit.object.userData.handle : null;
       };
-      let h0 = at(p); if (h0) return h0;
+      let h0 = at(p); if (h0 || exact) return h0;
       // a near miss (a finger is wide): the closest handle within about a fingertip
       const z = (app.view && app.view.zoom) || 1;
       for (const rpx of [12, 22]) for (let k = 0; k < 8; k++) {
