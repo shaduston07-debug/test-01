@@ -1405,28 +1405,32 @@ export function tool3d(app) {
     // model can't switch away, and turn / move it with sliders and buttons ──
     positionTab(e, btn, grid) {
       const o = e.data, J = e.joints, id = o.id;
-      const NAMES = { pelvis: 'Hips', spine: 'Lower back', chest: 'Chest', neck: 'Neck', head: 'Head', clav: 'collarbone', shoulder: 'upper arm', elbow: 'forearm', hand: 'hand', hip: 'thigh', knee: 'lower leg', foot: 'foot', toe: 'toes' };
+      const NAMES = { pelvis: 'Hips', _back: 'Whole back (bends evenly)', spine: 'Lower back', chest: 'Upper back / chest', neck: 'Neck', head: 'Head', clav: 'collarbone', shoulder: 'upper arm', elbow: 'forearm', hand: 'hand', hip: 'thigh', knee: 'lower leg', foot: 'foot', toe: 'toes' };
       const label = (k) => { const m = /^(clav|shoulder|elbow|hand|hip|knee|foot|toe)([LR])$/.exec(k); return m ? (m[2] === 'L' ? 'Left ' : 'Right ') + NAMES[m[1]] : NAMES[k] || k; };
-      const groups = [['Body', ['pelvis', 'spine', 'chest', 'neck', 'head']], ['Left arm', ['clavL', 'shoulderL', 'elbowL', 'handL']], ['Right arm', ['clavR', 'shoulderR', 'elbowR', 'handR']], ['Left leg', ['hipL', 'kneeL', 'footL', 'toeL']], ['Right leg', ['hipR', 'kneeR', 'footR', 'toeR']]]
-        .map(([g, ks]) => [g, ks.filter((k) => J[k])]).filter(([, ks]) => ks.length);
+      const groups = [['Body', ['pelvis', '_back', 'spine', 'chest', 'neck', 'head']], ['Left arm', ['clavL', 'shoulderL', 'elbowL', 'handL']], ['Right arm', ['clavR', 'shoulderR', 'elbowR', 'handR']], ['Left leg', ['hipL', 'kneeL', 'footL', 'toeL']], ['Right leg', ['hipR', 'kneeR', 'footR', 'toeR']]]
+        .map(([g, ks]) => [g, ks.filter((k) => (k === '_back' ? J.spine && J.chest : J[k]))]).filter(([, ks]) => ks.length);
       const known = new Set(groups.flatMap(([, ks]) => ks));
       const others = Object.keys(J).filter((k) => k !== '_root' && !known.has(k) && !/^(thumb|index|middle|ring|pinky)/.test(k));
       if (others.length) groups.push(['Other', others]);
       const pick = (k) => {
-        this.sel = id; this.joint = k; if (this.lock) this.lock = { id, joint: k };
+        // the whole back: the chest's rings, with every turn shared by the lower and upper back
+        this.posBack = k === '_back'; this.sel = id; this.joint = this.posBack ? 'chest' : k; if (this.lock) this.lock = { id, joint: this.joint };
         this.highlight(this.joint); this.syncGizmo(); app.updateCtxBar(); this.redraw(1); this.panelRefresh();
       };
-      const locked = (k) => this.lock && this.lock.id === id && this.lock.joint === k;
-      const row = (k) => h('div', { class: 'p3d-row p3d-prow' + (this.sel === id && this.joint === k ? ' on' : '') },
+      const cur0 = () => (this.sel !== id ? undefined : this.posBack && this.joint === 'chest' ? '_back' : this.joint);
+      const locked = (k) => this.lock && this.lock.id === id && cur0() === k;
+      const row = (k) => h('div', { class: 'p3d-row p3d-prow' + (cur0() === k ? ' on' : '') },
         h('button', { class: 'p3d-name', onclick: () => pick(k) }, k ? label(k) : 'Whole model'),
-        h('button', { class: 'p3d-lock' + (locked(k) ? ' on' : ''), title: locked(k) ? 'Unlock: taps on the model pick parts again' : 'Lock: taps on the model won’t switch away from this', 'aria-label': 'Lock', onclick: () => { if (locked(k)) this.lock = null; else { this.lock = { id, joint: k }; } pick(k); } }, locked(k) ? '🔒' : '🔓'));
+        h('button', { class: 'p3d-lock' + (locked(k) ? ' on' : ''), title: locked(k) ? 'Unlock: taps on the model pick parts again' : 'Lock: taps on the model won’t switch away from this', 'aria-label': 'Lock', onclick: () => { if (locked(k)) this.lock = null; else { this.lock = { id, joint: k === '_back' ? 'chest' : k }; } pick(k); } }, locked(k) ? '🔒' : '🔓'));
       const out = [];
       // the selected part's controls
-      const k = this.sel === id ? this.joint : null, j = k && J[k];
+      const k = cur0() || null, back = k === '_back', j = back ? J.chest : k && J[k];
       out.push(h('div', { class: 'p3d-title' }, (k ? label(k) : 'Whole model') + (this.lock && this.lock.id === id ? '  · locked' : '')));
       if (j) {
-        const cur = new T.Euler().setFromQuaternion(j.quaternion, 'XYZ'), deg = [cur.x, cur.y, cur.z].map((v) => Math.round(v * 180 / Math.PI));
-        const setRot = () => this.edit('Pose', () => { const x = this.selEntry(); if (!x) return; const q = new T.Quaternion().setFromEuler(new T.Euler(deg[0] * Math.PI / 180, deg[1] * Math.PI / 180, deg[2] * Math.PI / 180, 'XYZ')); x.data.pose = { ...(x.data.pose || {}), [k]: q.toArray() }; syncObject(x); });
+        const eu = (jj) => { const c = new T.Euler().setFromQuaternion(jj.quaternion, 'XYZ'); return [c.x, c.y, c.z].map((v) => v * 180 / Math.PI); };
+        const deg = (back ? eu(J.spine).map((v, i) => v + eu(J.chest)[i]) : eu(j)).map(Math.round);
+        const quat = (f) => new T.Quaternion().setFromEuler(new T.Euler(deg[0] * f * Math.PI / 180, deg[1] * f * Math.PI / 180, deg[2] * f * Math.PI / 180, 'XYZ')).toArray();
+        const setRot = () => this.edit('Pose', () => { const x = this.selEntry(); if (!x) return; x.data.pose = { ...(x.data.pose || {}), ...(back ? { spine: quat(0.5), chest: quat(0.5) } : { [k]: quat(1) }) }; syncObject(x); });
         ['X (red ring)', 'Y (green ring)', 'Z (blue ring)'].forEach((lab, i) => out.push(field('Turn ' + lab, { min: -180, max: 180, step: 1, value: deg[i], fmt: (v) => v + '°', onInput: (v) => { deg[i] = v; setRot(); } })));
       }
       // move buttons: left / right and closer / further as you see it on screen, up / down
@@ -1436,14 +1440,14 @@ export function tool3d(app) {
         right.y = 0; right.normalize(); fwd.y = 0; fwd.normalize();
         const step = 0.02 * (x.fig && x.fig.H ? x.fig.H / 1.7 : 1) * (x.data.scale || 1);
         const d = { left: right.clone().multiplyScalar(-step), right: right.clone().multiplyScalar(step), up: new T.Vector3(0, step, 0), down: new T.Vector3(0, -step, 0), closer: fwd.clone().multiplyScalar(-step), further: fwd.clone().multiplyScalar(step) }[dir];
-        if (k && !/^(pelvis|hips|root)$/i.test(k)) this.edit('Pose', () => this.moveJoint({ e: x, joint: k }, d));
+        if (k && !/^(pelvis|hips|root)$/i.test(k)) this.edit('Pose', () => this.moveJoint({ e: x, joint: back ? 'chest' : k }, d));
         else this.edit('Move object', () => { x.node.updateMatrixWorld(true); x.data.pos = x.node.parent.worldToLocal(x.node.getWorldPosition(new T.Vector3()).add(d)).toArray(); syncObject(x); });
         clearTimeout(this.posT); this.posT = setTimeout(() => this.panelRefresh(), 500); // the sliders show the new angles
       };
       const mv = (lab, dir) => { const b = btn(lab, () => nudge(dir)); let t2 = null, r2 = null; const stop = () => { clearTimeout(t2); clearInterval(r2); }; b.addEventListener('pointerdown', () => { t2 = setTimeout(() => { r2 = setInterval(() => nudge(dir), 90); }, 400); }); for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(ev, stop); return b; };
       out.push(h('div', { class: 'p3d-lab' }, k ? 'Move (the joints above it follow)' : 'Move the whole model'),
         h('div', { class: 'p3d-move' }, mv('← Left', 'left'), mv('↑ Up', 'up'), mv('Right →', 'right'), mv('Closer', 'closer'), mv('↓ Down', 'down'), mv('Further', 'further')));
-      if (k) out.push(grid(btn('Reset this part', () => this.edit('Pose', () => { const x = this.selEntry(); if (!x) return; const pose = { ...(x.data.pose || {}) }; delete pose[k]; x.data.pose = pose; syncObject(x); setTimeout(() => this.panelRefresh(), 400); }))));
+      if (k) out.push(grid(btn('Reset this part', () => this.edit('Pose', () => { const x = this.selEntry(); if (!x) return; const pose = { ...(x.data.pose || {}) }; for (const n of back ? ['spine', 'chest'] : [k]) delete pose[n]; x.data.pose = pose; syncObject(x); setTimeout(() => this.panelRefresh(), 400); }))));
       // the parts
       out.push(h('div', { class: 'menu-section' }, 'Parts'), row(null));
       for (const [g, ks] of groups) out.push(h('div', { class: 'p3d-lab' }, g), ...ks.map(row));
@@ -1554,7 +1558,7 @@ export function tool3d(app) {
     },
     // tap: select a model; tap the selected one again on a body part for that joint's rings
     tapSelect(hit) {
-      const rt = runtimes.get(this.layer());
+      const rt = runtimes.get(this.layer()); this.posBack = false;
       if (!hit) { this.sel = null; this.joint = null; }
       else if (hit.objId === this.sel && this.selBefore === hit.objId) { const e = rt.objs.get(hit.objId); this.joint = e && e.joints && hit.joint && hit.joint !== this.jointBefore ? hit.joint : null; }
       else { this.sel = hit.objId; this.joint = null; }
