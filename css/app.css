@@ -1020,3 +1020,7 @@ body.right-handed .tab3d { border-left: 1px solid var(--glass-edge); border-righ
 .p3d-lock.on { background: var(--accent, #2f7dff); }
 .p3d-move { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin: 6px 0 10px; }
 .p3d-move .lib3d-item { padding: 10px 4px; }
+/* the 3D camera's axis pad (red left/right, green up/down, blue forward/back, ball orbit) */
+#campad3d { position: absolute; right: 14px; bottom: calc(74px + var(--safe-b)); width: 112px; padding: 6px 6px 4px; border-radius: 16px; z-index: 6; touch-action: none; user-select: none; -webkit-user-select: none; }
+#campad3d svg { display: block; width: 100px; height: 100px; touch-action: none; }
+#campad3d .campad-label { text-align: center; font-size: 11px; font-weight: 600; opacity: 0.7; }

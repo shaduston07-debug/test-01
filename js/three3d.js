@@ -42,8 +42,11 @@ const figureObject = (x = 0, sex = 'female') => ({ id: uid(), kind: 'figure', ri
   body: { sex, height: sex === 'male' ? 1.75 : 1.62, ...MH.PLANAR_DEFAULT } });
 // a body you saved, as its own model in the library: a planar figure with that shape and name
 const savedBodies = () => store.prefs.get('savedBodies', []);
-const bodyFigure = (sb, x = 0) => { const o = figureObject(x, sb.body.sex === 'male' ? 'male' : 'female'); Object.assign(o.body, JSON.parse(JSON.stringify(sb.body))); o.name = sb.name; if (sb.color) o.color = sb.color; return o; };
-const bodyKey = (sb) => { let h = 0; for (const c of JSON.stringify(sb.body) + (sb.color || '')) h = (h * 31 + c.charCodeAt(0)) | 0; return 'body:' + sb.name + ':' + (h >>> 0).toString(36); };
+const bodyFigure = (sb, x = 0) => { const o = figureObject(x, sb.body.sex === 'male' ? 'male' : 'female'); Object.assign(o.body, JSON.parse(JSON.stringify(sb.body))); o.name = sb.name; if (sb.color) o.color = sb.color; if (sb.marks && sb.marks.length) o.marks = JSON.parse(JSON.stringify(sb.marks)); return o; };
+// saving a model / body that has drawings on it: keep them with it? (true / false; null = cancelled)
+const askDrawings = (n) => new Promise((res) => dialog({ title: 'Save the drawings on the model too?', body: h('p', {}, `It has ${n} drawing${n === 1 ? '' : 's'} on it. Saved with it, ${n === 1 ? 'it comes' : 'they come'} back every time you add it.`),
+  actions: [{ label: 'Cancel', value: 'cancel' }, { label: 'Without drawings', value: 'no' }, { label: 'Save with drawings', primary: true, value: 'yes' }], onClose: (v) => res(v === 'yes' ? true : v === 'no' ? false : null) }));
+const bodyKey = (sb) => { let h = 0; for (const c of JSON.stringify(sb.body) + (sb.color || '') + (sb.marks ? sb.marks.length : '')) h = (h * 31 + c.charCodeAt(0)) | 0; return 'body:' + sb.name + ':' + (h >>> 0).toString(36); };
 // built-in library models (generated, no download)
 export const LIBRARY = [
   ['Figures', [['figure-female', 'Planar figure (female)'], ['figure-male', 'Planar figure (male)'], ['knight', 'Knight (medieval armour)'], ['scifi', 'Sci-fi armour'], ['planarhead', 'Planar head (study)']]],
@@ -1482,6 +1485,17 @@ export function tool3d(app) {
         const facing = axis.dot(rt.camera.getWorldDirection(new T.Vector3()));
         if (Math.abs(facing) > 0.55) { this.gz.round = { c: toDoc(this.gz.c), sign: facing < 0 ? -1 : 1 }; this.gz.pp = new T.Vector2(p.x, p.y); }
       }
+      // arrows: the pencil's movement along the arrow as drawn on screen moves the model exactly
+      // along that axis (never off it, and no jumps when an arrow points almost at you)
+      if (/^m[xyz]$/.test(handle)) {
+        const toDoc = (v) => { const q = projOut(rt, v); return new T.Vector2((q.x + 1) / 2 * app.doc.width, (1 - q.y) / 2 * app.doc.height); };
+        const len = rt.gizmo.scale.x, sd = toDoc(this.gz.c.clone().add(axis.clone().multiplyScalar(len))).sub(toDoc(this.gz.c));
+        // an arrow pointing (almost) at you: drag up / down moves along it
+        const per = len / Math.max(sd.length(), 1e-6);
+        this.gz.sdir = sd.length() > 12 ? sd.clone().normalize() : new T.Vector2(0, -1);
+        this.gz.per = sd.length() > 12 ? per : rt.camera.position.distanceTo(this.gz.c) * 0.002;
+        this.gz.pp = new T.Vector2(p.x, p.y);
+      }
       if (handle === 'sc') { this.gz.d0 = this.gz.last; this.gz.s0 = e.data.scale || 1; this.gz.p0 = e.node.getWorldPosition(new T.Vector3()); }
       return true;
     },
@@ -1536,8 +1550,12 @@ export function tool3d(app) {
           o.pos = node.parent.worldToLocal(wp).toArray();
         }
       } else {
-        if (now == null || g.last == null) { g.last = now; return; }
-        const d = typeof now === 'number' ? g.axis.clone().multiplyScalar(now - g.last) : now.clone().sub(g.last);
+        let d;
+        if (g.sdir) { const m = new T.Vector2(p.x, p.y).sub(g.pp); g.pp = new T.Vector2(p.x, p.y); d = g.axis.clone().multiplyScalar(m.dot(g.sdir) * g.per); }
+        else {
+          if (now == null || g.last == null) { g.last = now; return; }
+          d = typeof now === 'number' ? g.axis.clone().multiplyScalar(now - g.last) : now.clone().sub(g.last);
+        }
         g.last = now;
         if (g.joint && g.e.joints && !/^(pelvis|hips|root)$/i.test(g.joint)) { this.moveJoint(g, d); return; }
         o.pos = node.parent.worldToLocal(node.getWorldPosition(new T.Vector3()).add(d)).toArray();
@@ -1921,8 +1939,10 @@ export function tool3d(app) {
     async saveBody(o) {
       const name = await promptDialog('Name for this body', (o.body.sex === 'male' ? 'Male' : 'Female') + ' body ' + (store.prefs.get('savedBodies', []).length + 1));
       if (!name) return;
+      let marks = null;
+      if ((o.marks || []).length) { const keepMarks = await askDrawings(o.marks.length); if (keepMarks === null) return; if (keepMarks) marks = JSON.parse(JSON.stringify(o.marks)); }
       const list = store.prefs.get('savedBodies', []).filter((x) => x.name !== name);
-      list.push({ name, body: JSON.parse(JSON.stringify(o.body)), color: o.color || null, at: Date.now() });
+      list.push({ name, body: JSON.parse(JSON.stringify(o.body)), color: o.color || null, ...(marks ? { marks } : {}), at: Date.now() });
       store.prefs.set('savedBodies', list); toast('Saved “' + name + '” — it\'s in ＋ Models › My bodies');
     },
     bodyMore(o) {
@@ -2129,6 +2149,8 @@ export function tool3d(app) {
         w.oninput = () => { this.markPx = +w.value; store.prefs.set('markPx', this.markPx); };
         return [cb('✏️ Drawing on model', () => { this.drawOn = false; app.updateCtxBar(); }, true), cb('Draw', () => { this.drawErase = false; app.updateCtxBar(); }, !this.drawErase), cb('Erase', () => { this.drawErase = true; app.updateCtxBar(); }, !!this.drawErase), h('span', { class: 'cb-label' }, 'Width'), w, cb('Done', () => { this.drawOn = false; app.updateCtxBar(); }, false, 'primary')];
       }
+      // a body part is picked: one tap back to the whole model (its arrows then move all of it)
+      if (this.sel && this.joint) items.push(cb('Whole model', () => { this.joint = null; this.highlight(null); this.redraw(1); app.updateCtxBar(); this.panelRefresh && this.panelRefresh(); }));
       if (posable) items.push(cb('Poses', () => this.poseMenu()));
       items.push(cb('Draw', () => { this.drawOn = true; this.drawErase = false; toast('Draw on the model with the pencil: the lines stay on it when it turns or moves. Fingers turn the camera.', 3500); app.updateCtxBar(); }),
         cb('Camera', () => this.cameraMenu()), cb('Panel', () => (isFloating('3d') ? closeFloat('3d') : this.openPanel()), isFloating('3d')),
@@ -2191,6 +2213,70 @@ export function tool3d(app) {
         document.getElementById('overlay-ui').append(b);
       }
       if (b) b.hidden = !on;
+      this.camPad(on);
+    },
+    // the camera's own axis (like the models' arrows): red slides the camera left / right, green
+    // up / down, blue forward / back, the ball in the middle orbits. Each only ever moves that way
+    camPad(on) {
+      let el = document.getElementById('campad3d');
+      if (!on || !store.prefs.get('camPad', true)) { if (el) el.hidden = true; return; }
+      if (!el) {
+        const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
+        svg.setAttribute('viewBox', '0 0 120 120');
+        const mk = (tag, at) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(at)) n.setAttribute(k, v); svg.append(n); return n; };
+        const head = (x, y, ang, c) => mk('path', { d: 'M0 -7 L6 4 L-6 4 Z', fill: c, transform: `translate(${x} ${y}) rotate(${ang})`, 'pointer-events': 'none' });
+        const axis = (ax, x0, y0, x1, y1, c) => {
+          mk('line', { x1: x0, y1: y0, x2: x1, y2: y1, stroke: c, 'stroke-width': 4, 'stroke-linecap': 'round', 'pointer-events': 'none' });
+          const ang = Math.atan2(y1 - y0, x1 - x0) * 180 / Math.PI + 90;
+          head(x1, y1, ang, c); head(x0, y0, ang + 180, c);
+          mk('line', { x1: x0, y1: y0, x2: x1, y2: y1, stroke: 'transparent', 'stroke-width': 24, 'data-ax': ax, style: 'cursor:grab' });
+        };
+        axis('z', 30, 90, 90, 30, '#3d7bf2');
+        axis('x', 12, 60, 108, 60, '#e5484d');
+        axis('y', 60, 108, 60, 12, '#30a46c');
+        mk('circle', { cx: 60, cy: 60, r: 12, fill: '#f2f2f5', stroke: '#555', 'stroke-width': 2, 'data-ax': 'o', style: 'cursor:grab' });
+        mk('path', { d: 'M54 57a7 7 0 1 1 1 7', fill: 'none', stroke: '#555', 'stroke-width': 1.8, 'pointer-events': 'none' });
+        el = h('div', { id: 'campad3d', class: 'glass', title: 'Camera: red left / right · green up / down · blue forward / back · ball orbit' }, svg, h('div', { class: 'campad-label' }, 'Camera'));
+        let drag = null;
+        el.addEventListener('pointerdown', (ev) => {
+          const ax = ev.target.getAttribute && ev.target.getAttribute('data-ax'); if (!ax) return;
+          const L = this.layer(); if (!L || !L.scene3d) return;
+          ev.preventDefault(); ev.stopPropagation(); el.setPointerCapture(ev.pointerId);
+          drag = { ax, x: ev.clientX, y: ev.clientY, before: this.snapshot(), moved: false };
+        });
+        el.addEventListener('pointermove', (ev) => {
+          if (!drag) return; ev.preventDefault();
+          const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y; drag.x = ev.clientX; drag.y = ev.clientY;
+          if (!dx && !dy) return; drag.moved = true;
+          this.camNudge(drag.ax, dx, dy);
+        });
+        const end = (ev) => { if (!drag) return; const d0 = drag; drag = null; try { el.releasePointerCapture(ev.pointerId); } catch { /* gone */ } if (d0.moved) { this.commit('Move camera', d0.before); this.redraw(1); } };
+        el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+        document.getElementById('overlay-ui').append(el);
+      }
+      el.hidden = false;
+    },
+    // move the camera along one of its pad's axes by a drag of (dx, dy) screen pixels
+    camNudge(ax, dx, dy) {
+      const L = this.layer(); if (!L || !L.scene3d) return;
+      const c = L.scene3d.camera, pos = new T.Vector3(...c.pos), tgt = new T.Vector3(...c.target);
+      const dist = Math.max(0.05, pos.distanceTo(tgt)), k = dist * 0.004;
+      const fwd = tgt.clone().sub(pos); fwd.y = 0;
+      if (fwd.lengthSq() < 1e-8) { const rt = runtimes.get(L); if (rt) { rt.camera.getWorldDirection(fwd); fwd.y = 0; } }
+      if (fwd.lengthSq() < 1e-8) fwd.set(0, 0, -1);
+      fwd.normalize();
+      const right = new T.Vector3().crossVectors(fwd, new T.Vector3(0, 1, 0)).normalize();
+      let d = null;
+      if (ax === 'x') d = right.multiplyScalar(dx * k);
+      else if (ax === 'y') d = new T.Vector3(0, -dy * k, 0);
+      else if (ax === 'z') d = fwd.multiplyScalar((dx - dy) * Math.SQRT1_2 * k);
+      if (d) { c.pos = pos.add(d).toArray(); c.target = tgt.add(d).toArray(); }
+      else {
+        const off = pos.clone().sub(tgt), sph = new T.Spherical().setFromVector3(off);
+        sph.theta -= dx * 0.008; sph.phi = clamp(sph.phi - dy * 0.008, 0.05, Math.PI - 0.05);
+        off.setFromSpherical(sph); c.pos = tgt.clone().add(off).toArray();
+      }
+      this.redraw(this.previewScale());
     },
     // everything you can add: figures, the model library, shapes, your own files, free assets
     modelsMenu() { return this.libraryMenu(); },
@@ -2200,7 +2286,8 @@ export function tool3d(app) {
       const body = h('div', { class: 'lib3d' },
         h('div', { class: 'row-btns', style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '8px' } },
           this.sel ? act('Delete model', () => this.deleteSel()) : null, act('Rasterize layer', () => this.rasterize())),
-        switchRow('Manipulator (rings & arrows)', this.gizmoOn, (v) => { this.gizmoOn = v; this.redraw(1); }));
+        switchRow('Manipulator (rings & arrows)', this.gizmoOn, (v) => { this.gizmoOn = v; this.redraw(1); }),
+        switchRow('Camera pad (move the view)', store.prefs.get('camPad', true), (v) => { store.prefs.set('camPad', v); this.camPad(true); }));
       this.popAbove(anchor, { title: '3D', body, width: 420, key: '3d-modes' });
     },
     addShape(k, l) { this.addObject({ id: uid(), kind: 'prim', prim: k, name: l, pos: [0.8, 0, 0], quat: [0, 0, 0, 1], scale: 1, color: '#cfcac2' }, 'Add ' + l); },
@@ -2756,6 +2843,7 @@ export function tool3d(app) {
       const name = await promptDialog('Name for this model', e.data.name || 'My model'); if (!name) return;
       const L = this.layer(), o = JSON.parse(JSON.stringify(e.data));
       delete o.id; delete o.attach; o.pos = [0, 0, 0]; o.name = name;
+      if ((o.marks || []).length) { const keepMarks = await askDrawings(o.marks.length); if (keepMarks === null) return; if (!keepMarks) delete o.marks; }
       const files = {};
       const keep = (k) => { const m = L.models.get(k); if (m && m.blob) files[k] = m; };
       if (o.modelId) keep(o.modelId);
