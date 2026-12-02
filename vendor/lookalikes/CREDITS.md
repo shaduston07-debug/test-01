@@ -26,3 +26,5 @@ Free Sketchfab models bundled with Inkwell Studio, used under their Creative Com
 | Hands and Arms - (not rigged) Demo only | POLYTRICITY | CC Attribution | https://sketchfab.com/3d-models/none-b068ea256f9d4a8f874b8e6ae2049b63 |
 | Italian Renaissance Zimarra | Digital Dressmaker | CC Attribution | https://sketchfab.com/3d-models/none-868c64cd122f4f5e850995e4c9f183c2 |
 | Lowpoly Female Body (Stylized) | Rafasilart | CC Attribution-NonCommercial | https://sketchfab.com/3d-models/none-57e2dbcff0db468db02ac712eae59070 |
+| Pink-Haired Punk Rock Demoness | muaaz.asim | CC Attribution | https://sketchfab.com/3d-models/9e305ae1d17146a5a38c9fddb42dd9fa |
+| pose (post-apocalyptic) | ganash3691 | CC Attribution | https://sketchfab.com/3d-models/7296ba09174a467aaafde6aa04b375ee |

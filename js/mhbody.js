@@ -430,7 +430,10 @@ export function rigImported(node, mapNames) {
     for (let v = 0; v < si.count; v++) for (let k = 0; k < 4; k++) if (sw.getComponent(v, k) > 0.05) carrying.add(m.skeleton.bones[si.getComponent(v, k)]);
   }
   const blist = [...bones].sort((a, b) => (carrying.has(b) ? 1 : 0) - (carrying.has(a) ? 1 : 0));
-  const map = mapNames(blist.map((b) => ({ name: (b.userData.name || b.name).replace(/^(ORG|DEF|MCH|CTRL|CTL|ctrl)[-_.]/, ''), bone: b, rawName: b.userData.name || b.name })).filter((x) => !/^(MCH|VIS|WGT|IK|FK|tweak|root)$/i.test(x.rawName.split(/[-_.]/)[0]) || carrying.has(x.bone)));
+  // Sketchfab's converter numbers every node (head_0169, upperarm_l_015): that number goes first
+  const numbered = blist.filter((b) => /_\d+$/.test(b.userData.name || b.name)).length > blist.length * 0.9;
+  const clean = (n) => (numbered ? n.replace(/_\d+$/, '') : n).replace(/^(ORG|DEF|MCH|CTRL|CTL|ctrl)[-_.]/, '');
+  const map = mapNames(blist.map((b) => ({ name: clean(b.userData.name || b.name), bone: b, rawName: clean(b.userData.name || b.name) })).filter((x) => !/^(MCH|VIS|WGT|IK|FK|tweak|root)$/i.test(x.rawName.split(/[-_.]/)[0]) || carrying.has(x.bone)));
   const need = ['pelvis', 'head', 'shoulderL', 'elbowL', 'handL', 'shoulderR', 'elbowR', 'handR', 'hipL', 'kneeL', 'footL', 'hipR', 'kneeR', 'footR'];
   if (!need.every((n) => map[n])) return null;
   const inv = new T.Matrix4().copy(node.matrixWorld).invert();
@@ -598,6 +601,29 @@ export function autoRigHumanoid(node, opt = {}) {
   for (const { a } of parts) for (let i = 0; i < a.length; i += 3) { minY = Math.min(minY, a[i + 1]); maxY = Math.max(maxY, a[i + 1]); sx += a[i]; sz += a[i + 2]; n++; }
   const H0 = maxY - minY; if (!(H0 > 0)) return false;
   const cx = sx / n;
+  // a person modelled facing sideways or away is turned to face +Z first (the rig assumes it):
+  // across the hips a body is wider than it is deep, and the toes point the way it faces
+  if (!opt.landmarksOnly && !opt.faced) {
+    const band = (lo, hi) => { const xs = [], zs = []; for (const { a } of parts) for (let i = 0; i < a.length; i += 3) { const f = (a[i + 1] - minY) / H0; if (f >= lo && f <= hi) { xs.push(a[i]); zs.push(a[i + 2]); } } return { xs, zs }; };
+    const pct = (arr, c, q) => { const d = arr.map((v) => Math.abs(v - c)).sort((x, y) => x - y); return d[Math.floor(d.length * q)] || 0; };
+    const mean = (arr) => arr.reduce((t, v) => t + v, 0) / (arr.length || 1);
+    const hb = band(0.38, 0.58);
+    let ang = 0;
+    if (hb.xs.length > 50) { const ex = pct(hb.xs, mean(hb.xs), 0.9), ez = pct(hb.zs, mean(hb.zs), 0.9); if (ez > ex * 1.25) ang = Math.PI / 2; }
+    const turnZ = (x, z) => -x * Math.sin(ang) + z * Math.cos(ang);
+    // the foot reaches much further in front of the ankle (toes) than behind it (heel)
+    const soles = band(0, 0.04), ankles = band(0.08, 0.12);
+    if (soles.xs.length > 10 && ankles.xs.length > 10) {
+      const az = mean(ankles.xs.map((x, i) => turnZ(x, ankles.zs[i]))), dz = soles.xs.map((x, i) => turnZ(x, soles.zs[i]) - az).sort((p2, q2) => p2 - q2);
+      const ahead = dz[Math.floor(dz.length * 0.97)], behind = -dz[Math.floor(dz.length * 0.03)];
+      if (behind > ahead * 1.1) ang += Math.PI;
+    }
+    if (ang) {
+      const inner = node.children[0] || node, Yax = new T.Vector3(0, 1, 0);
+      inner.quaternion.premultiply(new T.Quaternion().setFromAxisAngle(Yax, ang)); inner.position.applyAxisAngle(Yax, ang); node.updateMatrixWorld(true);
+      return autoRigHumanoid(node, { ...opt, faced: true });
+    }
+  }
   // shoulders: scanning down from the top, where the body suddenly gets wide (head / neck →
   // shoulders or outstretched arms). Proportions are measured from there, so a model without
   // a head (or with a hat) still gets its joints in the right places

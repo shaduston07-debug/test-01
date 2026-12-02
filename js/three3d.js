@@ -334,12 +334,19 @@ async function buildObject(layer, rt, o) {
     if (o.color) node.traverse((m) => { if (m.isMesh && m.material && m.material.color) m.material.color.set(o.color); });
   } else if (o.kind === 'model') {
     node = await loadModel(layer.models.get(o.modelId));
+    if (node) { try { node = standUpright(node); } catch (e) { console.warn('upright', e); } }
     // a rigged human (Blender, Mixamo, Rigify, VRM…) poses exactly like the drawing figures;
     // an unrigged one gets a skeleton fitted to it when the user asked for it (Make posable)
     let hf = node && MH.rigImported(node, M.mapRigNames);
     // bones with meaningless names: matched by where they sit on the body instead
     if (node && !hf) { try { const gm = MH.geometricRigMap(node); if (gm) hf = MH.rigImported(node, gm); } catch (e) { console.warn('bone matching', e); } }
-    if (node && !hf && o.autorig) { try { if (MH.autoRigHumanoid(node)) hf = MH.rigImported(node, M.mapRigNames); } catch (e) { console.warn('auto-rig', e); } }
+    if (node && !hf && o.autorig) {
+      try {
+        // turned by hand (Pose › Turn to face the front) when the automatic facing guessed wrong
+        if (o.faceTurn) { const inner = node.children[0] || node, Yax = new T.Vector3(0, 1, 0), a = o.faceTurn * Math.PI / 180; inner.quaternion.premultiply(new T.Quaternion().setFromAxisAngle(Yax, a)); inner.position.applyAxisAngle(Yax, a); node.updateMatrixWorld(true); }
+        if (MH.autoRigHumanoid(node, { faced: !!o.faceTurn })) hf = MH.rigImported(node, M.mapRigNames);
+      } catch (e) { console.warn('auto-rig', e); }
+    }
     if (hf) { fig = hf; joints = hf.joints; rig = 'human'; o.pose ||= {}; }
   }
   if (!node) return;
@@ -673,6 +680,32 @@ function studioEnv() {
 }
 
 // Synchronous render once the scene exists (used for live dragging).
+// A rigged person exported lying down (Z-up rigs such as Unreal Engine's) or facing away: turned
+// to stand on the floor facing the camera, like the drawing figures, before it is matched to joints
+function standUpright(node) {
+  const bones = []; node.traverse((o) => { if (o.isBone) bones.push(o); });
+  if (bones.length < 5) return node;
+  const find = (re) => bones.find((b) => re.test(b.name.replace(/_\d+$/, '')));
+  const head = find(/^(mixamorig:?)?head$|(^|[_.:\s])head$/i), hips = find(/pelvis|hips?$/i);
+  if (!head || !hips) return node;
+  node.updateMatrixWorld(true);
+  const wp = (b) => b.getWorldPosition(new T.Vector3()), up = wp(head).sub(wp(hips));
+  if (up.lengthSq() < 1e-10) return node;
+  const qUp = new T.Quaternion().setFromUnitVectors(up.clone().normalize(), new T.Vector3(0, 1, 0));
+  // then facing: the figure's left side toward +X
+  const side = (re) => find(re);
+  const L = side(/(upper_?arm|shoulder|clavicle|arm)[._\s-]?(l|left)$|^(left)[._\s-]?(upper_?arm|shoulder|arm)$|mixamorig:?leftarm$/i), R = side(/(upper_?arm|shoulder|clavicle|arm)[._\s-]?(r|right)$|^(right)[._\s-]?(upper_?arm|shoulder|arm)$|mixamorig:?rightarm$/i);
+  let q = qUp;
+  if (L && R) { const lr = wp(L).sub(wp(R)).applyQuaternion(qUp); lr.y = 0; if (lr.lengthSq() > 1e-10) q = new T.Quaternion().setFromUnitVectors(lr.normalize(), new T.Vector3(1, 0, 0)).multiply(qUp); }
+  if (2 * Math.acos(Math.min(1, Math.abs(q.w))) < 0.15) return node; // already standing, facing forward
+  // turned inside a wrapper: the outer group is what the object's own place and rotation move
+  node.quaternion.premultiply(q); node.updateMatrixWorld(true);
+  const box = new T.Box3().setFromObject(node), c = box.getCenter(new T.Vector3());
+  node.position.x -= c.x; node.position.z -= c.z; node.position.y -= box.min.y; // on the floor, centred
+  const wrap = new T.Group(); wrap.add(node); wrap.userData = { ...node.userData }; wrap.updateMatrixWorld(true);
+  return wrap;
+}
+
 // ── drawings on the models (like Clip Studio's drawing on a 3D model) ──
 // A mark is a line drawn onto a model's surface: every point is stored as a spot on one triangle of
 // one of its meshes (mesh number, triangle, two barycentric weights), so the line stays on the skin
@@ -827,7 +860,8 @@ let bundledModels = null;
 function importBundledModels() {
   return (bundledModels ||= (async () => {
     // models shipped with the app (vendor/lookalikes: manifest + .glb + thumbnails), added once
-    if (!store.prefs.get('lookalikesDone', false)) {
+    // (checked again when the app ships more of them: only the new ones are added)
+    if (store.prefs.get('lookalikesN', store.prefs.get('lookalikesDone', false) ? 22 : 0) < 24) {
       try {
         const base = new URL('../vendor/lookalikes/', import.meta.url), r = await fetch(new URL('manifest.json', base));
         if (r.ok) {
@@ -839,10 +873,10 @@ function importBundledModels() {
             const bytes = await g.arrayBuffer();
             let thumb = null; try { const t = await fetch(new URL(m.thumb, base)); if (t.ok) thumb = await t.arrayBuffer(); } catch { /* none */ }
             await store.putAsset({ id: 'sf:model:' + m.uid, kind: 'model', src: 'Sketchfab', name: m.name, author: m.author, license: m.license, page: m.page,
-              ext: 'glb', bytes, thumb, added: Date.now() + n, size: bytes.byteLength, like: m.like || null, builtin: true });
+              ext: 'glb', bytes, thumb, added: Date.now() + n, size: bytes.byteLength, like: m.like || null, builtin: true, autorig: m.autorig || undefined, faceTurn: m.faceTurn || undefined });
             n++;
           }
-          store.prefs.set('lookalikesDone', true);
+          store.prefs.set('lookalikesDone', true); store.prefs.set('lookalikesN', man.length);
           if (n) toast(`Added ${n} models to 3D Assets › Downloaded`, 3500);
         }
       } catch (e) { console.warn('built-in models', e); }
@@ -1711,7 +1745,9 @@ export function tool3d(app) {
           switchRow('Guide lines (face & body centre, eye line)', b.guides !== false, (v) => { const m = e.fig && e.fig.mesh; this.edit('Guide lines', () => { b.guides = v; if (m && m.userData.setGuides) m.userData.setGuides(v); }); })));
       }
       if (e.joints) {
-        out.push(sec('Pose', grid(btn('Poses…', () => this.poseMenu()), human && btn('Hands…', () => this.handMenu()), human && btn('Mirror', () => this.mirrorPose()), human && btn('BVH…', () => this.bvhMenu()), btn('Reset pose', () => this.resetPose())),
+        out.push(sec('Pose', grid(btn('Poses…', () => this.poseMenu()), human && btn('Hands…', () => this.handMenu()), human && btn('Mirror', () => this.mirrorPose()), human && btn('BVH…', () => this.bvhMenu()), btn('Reset pose', () => this.resetPose()),
+            // an auto-rigged model whose facing was guessed wrong: turn it a quarter and rig it again
+            o.kind === 'model' && o.autorig && btn('Turn ¼ to face the front', async () => { const b = this.snapshot(); o.faceTurn = ((o.faceTurn || 0) + 90) % 360; await this.rebuild(e); this.commit('Turn to face front', b); this.redraw(1); this.panelRefresh(); })),
           human && switchRow('IK (drag a hand / foot to move the limb)', this.ik, (v) => { this.ik = v; app.updateCtxBar(); }),
           human && switchRow('Hit boxes: body parts touch, never pass through each other', app.settings.hitboxes3d !== false, (v) => { app.settings.hitboxes3d = v; store.prefs.set('settings', app.settings); MH.setHitboxes(v); this.resyncFigures(); }),
           field('Sensitivity', { min: 0.2, max: 1.5, step: 0.05, value: app.settings.sens3d ?? 0.6, fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => { app.settings.sens3d = v; app.applySettings(); } }),
@@ -2095,7 +2131,7 @@ export function tool3d(app) {
       const sbs = savedBodies();
       folders.unshift({ key: 'mybodies', label: 'My bodies', group: 'Mine', items: sbs.map((sb) => ({ key: bodyKey(sb), label: sb.name, body: sb, thumb: () => modelThumb(L, bodyKey(sb)) })) });
       const mine = all.filter((a) => a.kind === 'model' && a.bytes).sort((a, b) => b.added - a.added);
-      const posable = mine.filter((a) => AS.modelRigged(a)), stat = mine.filter((a) => !AS.modelRigged(a));
+      const posable = mine.filter((a) => AS.modelRigged(a) || a.autorig), stat = mine.filter((a) => !AS.modelRigged(a) && !a.autorig);
       const dl = (list) => list.map((a) => ({ key: a.id, label: a.name, rec: a, thumb: AS.assetThumb(a) || undefined }));
       if (posable.length) folders.push({ key: 'dl-pose', label: 'Posable', sub: 'rigged', group: 'Downloaded', items: dl(posable) });
       if (stat.length) folders.push({ key: 'dl-static', label: 'Not posable', sub: 'Make posable in the panel', group: 'Downloaded', items: dl(stat) });
@@ -2677,7 +2713,8 @@ export function tool3d(app) {
       toast('Adding ' + rec.name + '…', 5000);
       const oid = uid();
       try {
-        await this.addObject({ id: oid, kind: 'model', modelId: id, name: rec.name, pos: [0, 0, 0], quat: [0, 0, 0, 1], scale: 1 }, 'Add asset');
+        // bundled characters known to need it come rigged (and turned to face the front) straight away
+        await this.addObject({ id: oid, kind: 'model', modelId: id, name: rec.name, pos: [0, 0, 0], quat: [0, 0, 0, 1], scale: 1, ...(rec.autorig ? { autorig: true } : {}), ...(rec.faceTurn ? { faceTurn: rec.faceTurn } : {}) }, 'Add asset');
         this.fitImported(oid);
         toast(rec.name + ' added' + (rec.author ? ` · by ${rec.author}` : '') + ' — use Move / Rotate / Scale', 3500);
       }

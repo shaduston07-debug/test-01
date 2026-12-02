@@ -256,6 +256,17 @@ export async function sfDownload(item, onStatus = () => {}) {
   await store.putAsset(rec);
   return rec;
 }
+// a Sketchfab model page (sketchfab.com/3d-models/<name>-<id>) → that model, downloaded with your token
+export const sfUidFrom = (text) => { const m = /sketchfab\.com\/(?:3d-models\/(?:[^/?#]*-)?|models\/)([0-9a-f]{32})/i.exec(String(text || '')); return m ? m[1].toLowerCase() : null; };
+export async function sfDownloadLink(text, onStatus = () => {}) {
+  const uid = sfUidFrom(text); if (!uid) return null;
+  onStatus('Looking up the model…');
+  const r = await netJSON(`${SF}/models/${uid}`);
+  if (r.status >= 400 || !r.data) throw new Error('Sketchfab answered ' + r.status);
+  const m = r.data;
+  if (m.isDownloadable === false) throw new Error('its author doesn’t allow downloads (it may be for sale in the Sketchfab Store)');
+  return sfDownload({ id: uid, name: m.name || 'Model', thumb: sfThumb(m), author: (m.user && (m.user.displayName || m.user.username)) || '', license: (m.license && m.license.label) || '', page: m.viewerUrl || `https://sketchfab.com/3d-models/${uid}` }, onStatus);
+}
 // any direct link to a model file (.glb / .gltf zip / .fbx / .obj / .vrm / .zip), e.g. a creator's
 // download page link → kept on the device like the other downloads
 export async function downloadFromLink(url, onStatus = () => {}) {
@@ -410,10 +421,10 @@ export function openAssetBrowser({ onModel, onMaterial, query }) {
     draw();
   };
   const linkBtn = h('button', { class: 'pill', onclick: () => {
-    const inp = h('input', { class: 'text-in', type: 'url', placeholder: 'https://… (.glb, .vrm, .fbx, .obj or .zip)' });
-    dialog({ title: 'Download from a link', body: h('div', {}, h('p', {}, 'Paste a direct download link to a 3D model: a creator’s download link, a Google Drive or Dropbox share link, a GitHub file… It is kept on this iPad for offline use.'), inp),
+    const inp = h('input', { class: 'text-in', type: 'url', placeholder: 'https://sketchfab.com/3d-models/… or a .glb / .vrm / .fbx / .obj / .zip link' });
+    dialog({ title: 'Download from a link', body: h('div', {}, h('p', {}, 'Paste a Sketchfab model page link (downloaded with your Sketchfab token), or a direct download link to a 3D model: a creator’s download link, a Google Drive or Dropbox share link, a GitHub file… It is kept on this iPad for offline use.'), inp),
       actions: [{ label: 'Cancel' }, { label: 'Download', primary: true, onClick: async () => {
-        try { const rec = await downloadFromLink(inp.value, (t) => { status.textContent = t; }); status.textContent = ''; useLocal(rec); }
+        try { const say = (t) => { status.textContent = t; }; const rec = sfUidFrom(inp.value) ? await sfDownloadLink(inp.value, say) : await downloadFromLink(inp.value, say); status.textContent = ''; useLocal(rec); }
         catch (e) { status.textContent = 'Couldn’t download: ' + e.message; }
       } }] });
   } }, '⤓ From a link…');
