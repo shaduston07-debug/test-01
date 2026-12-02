@@ -396,7 +396,7 @@ export function openColor(app, anchor, target = null) {
   let selfSet = false;
   const body = h('div', { class: 'color-panel' });
   const head = h('div', { class: 'color-chips' });
-  const slidersBtn = target ? null : h('button', { class: 'icon-btn', title: 'Two floating sliders: lighter / darker, and another hue at the same lightness', html: SLIDERS_ICON, onclick: () => openColorSliders(app) });
+  const slidersBtn = target ? null : h('button', { class: 'cs-open', title: 'Two floating sliders: lighter / darker, and another hue at the same lightness', onclick: () => openColorSliders(app) }, h('span', { html: SLIDERS_ICON }), 'Float sliders');
   const chipCur = h('div', { class: 'chip-cur' }), chipPrev = h('button', { class: 'chip-prev', title: 'Previous color', onclick: () => setFromHex(prev) });
   head.append(chipPrev, chipCur);
   const tabsEl = h('div', { class: 'pop-tabs' });
@@ -406,7 +406,7 @@ export function openColor(app, anchor, target = null) {
   const histHead = h('div', { class: 'col-sec' }, h('span', null, 'History'),
     h('button', { class: 'col-clear', onclick: () => { app.colorHistory = []; store.prefs.set('colorHistory', []); histKey = ''; quick.render(); renderSw && renderSw(); } }, 'Clear'));
   tabsEl.className = 'col-tabs';
-  body.append(view, bars, histHead, histQuick, tabsEl);
+  body.append(view, ...(slidersBtn ? [h('div', { class: 'cs-open-row' }, slidersBtn)] : []), bars, histHead, histQuick, tabsEl);
 
   const hex = () => rgbToHex(...hsvToRgb(hh, s, v));
   const commit = () => { if (target) target.set(hex(), true); else app.setColor(hex(), true); };
@@ -712,7 +712,7 @@ export function openColor(app, anchor, target = null) {
   };
   if (!target) app.colorListeners.add(listener);
   renderTab();
-  openPopover(anchor, { title: target ? target.title : 'Colours', body, head: [head, slidersBtn].filter(Boolean), width: 400, key: target ? target.key || 'color-target' : 'color', float: true, onClose: () => { app.colorListeners.delete(listener); target && target.onClose && target.onClose(); } });
+  openPopover(anchor, { title: target ? target.title : 'Colours', body, head: [head], width: 400, key: target ? target.key || 'color-target' : 'color', float: true, onClose: () => { app.colorListeners.delete(listener); target && target.onClose && target.onClose(); } });
 }
 
 // ───────── brush previews ─────────
