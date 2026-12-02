@@ -673,8 +673,54 @@ function studioEnv() {
 }
 
 // Synchronous render once the scene exists (used for live dragging).
+// ── drawings on the models (like Clip Studio's drawing on a 3D model) ──
+// A mark is a line drawn onto a model's surface: every point is stored as a spot on one triangle of
+// one of its meshes (mesh number, triangle, two barycentric weights), so the line stays on the skin
+// when the model turns, is posed or reshaped. o.marks = [{ c: colour, w: width / model scale, p: [[mesh, tri, u, v], …] }]
+function markMeshes(e) { const out = []; e.node.traverse((m) => { if (m.isMesh && !m.userData.outline && !m.userData.overlay && !m.userData.handle) out.push(m); }); return out; }
+function surfPoint(mesh, f, u, v) {
+  const g = mesh.geometry, idx = g.index, P = g.attributes.position; if (!P) return null;
+  const ia = idx ? idx.getX(f * 3) : f * 3, ib = idx ? idx.getX(f * 3 + 1) : f * 3 + 1, ic = idx ? idx.getX(f * 3 + 2) : f * 3 + 2;
+  if (Math.max(ia, ib, ic) >= P.count) return null;
+  const A = mesh.getVertexPosition(ia, new T.Vector3()).applyMatrix4(mesh.matrixWorld), B = mesh.getVertexPosition(ib, new T.Vector3()).applyMatrix4(mesh.matrixWorld), C = mesh.getVertexPosition(ic, new T.Vector3()).applyMatrix4(mesh.matrixWorld);
+  const n = B.clone().sub(A).cross(C.clone().sub(A)); if (n.lengthSq() < 1e-20) return null;
+  return { p: A.multiplyScalar(1 - u - v).add(B.multiplyScalar(u)).add(C.multiplyScalar(v)), n: n.normalize() };
+}
+// the marks of every model, as flat ink ribbons lying on the surface (hidden where the model turns away)
+function updateMarks(rt) {
+  rt.markMeshes ||= new Map();
+  for (const [id, m] of rt.markMeshes) if (!rt.objs.has(id) || !(rt.objs.get(id).data.marks || []).length) { rt.scene.remove(m); m.geometry.dispose(); rt.markMeshes.delete(id); }
+  for (const [id, e] of rt.objs) {
+    const marks = e.data.marks; if (!marks || !marks.length || !e.node.visible) continue;
+    e.node.updateMatrixWorld(true);
+    const meshes = markMeshes(e), ws = e.node.getWorldScale(new T.Vector3()).x, pos = [], col = [], ind = [], c = new T.Color();
+    for (const mk of marks) {
+      const w = (mk.w || 0.003) * ws, pts = [];
+      for (const [mi, f, u, v] of mk.p) { const ms = meshes[mi]; const sp = ms && surfPoint(ms, f, u, v); if (sp) pts.push(sp); }
+      if (pts.length < 2) continue;
+      c.set(mk.c || '#111111');
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[Math.max(0, i - 1)].p, b = pts[Math.min(pts.length - 1, i + 1)].p, t = b.clone().sub(a);
+        let side = t.cross(pts[i].n); if (side.lengthSq() < 1e-14) side = new T.Vector3(0, 1, 0); side.normalize().multiplyScalar(w / 2);
+        const q = pts[i].p.clone().add(pts[i].n.clone().multiplyScalar(w * 0.35 + 0.0004));
+        const base = pos.length / 3;
+        pos.push(...q.clone().add(side).toArray(), ...q.clone().sub(side).toArray()); col.push(c.r, c.g, c.b, c.r, c.g, c.b);
+        if (i > 0) ind.push(base - 2, base - 1, base, base - 1, base + 1, base);
+      }
+    }
+    let m = rt.markMeshes.get(id);
+    if (!m) {
+      m = new T.Mesh(new T.BufferGeometry(), new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
+      m.userData.overlay = true; m.raycast = () => {}; m.frustumCulled = false; m.renderOrder = 2;
+      rt.scene.add(m); rt.markMeshes.set(id, m);
+    }
+    m.geometry.dispose(); m.geometry = new T.BufferGeometry();
+    m.geometry.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); m.geometry.setAttribute('color', new T.Float32BufferAttribute(col, 3)); m.geometry.setIndex(ind);
+  }
+}
 function renderNow(layer, doc, rt, scale = 1, live = false) {
   applySceneSettings(layer, rt, doc);
+  updateMarks(rt);
   placeGizmo(rt);
   getRenderer();
   const max = renderer.capabilities.maxRenderbufferSize || 8192;
@@ -1121,6 +1167,10 @@ export function tool3d(app) {
       const L = this.layer(); if (!L) { toast('Select a 3D layer'); return false; }
       if (!runtimes.get(L)) { this.enter(); return false; }
       this.p0 = p; this.last = p; this.moved = false; this.before = this.snapshot(); this.jointBefore = this.joint; this.selBefore = this.sel; this.dragIK = false; this.dragPose = false; this.dragTurn = false;
+      // Draw on the model: the pencil (or mouse; a finger too when fingers draw) puts lines on the
+      // model's surface; other fingers still turn the camera
+      const ptp = ev && ev.pointerType;
+      if (this.drawOn && (ptp !== 'touch' || app.fingerDraws())) { this.drawing = { mark: null, objId: null }; this.dragging = true; this.drawAt(p); return; }
       // the camera hand (Settings › 3D camera): fingers (or the pencil) always turn the camera,
       // in any mode; a tap still selects
       const camWith = app.settings.cam3d || 'touch', pt = ev && ev.pointerType;
@@ -1164,6 +1214,7 @@ export function tool3d(app) {
     },
     move(p) {
       if (!this.dragging) return;
+      if (this.drawing) { this.drawAt(p); return; }
       const L = this.layer(), rt = runtimes.get(L); if (!rt) return;
       const dx = p.x - this.last.x, dy = p.y - this.last.y; this.last = p;
       if (Math.hypot(p.x - this.p0.x, p.y - this.p0.y) > 3) this.moved = true;
@@ -1248,6 +1299,7 @@ export function tool3d(app) {
     up() {
       if (!this.dragging) return;
       this.dragging = false;
+      if (this.drawing) { this.drawing = null; this.commit(this.drawErase ? 'Erase on model' : 'Draw on model', this.before); this.redraw(1); return; }
       if (this.camDrag) {
         this.camDrag = false;
         if (!this.moved && this.locked) { this.locked = false; this.commit('Orbit camera', this.before); this.redraw(1); return; }
@@ -1675,6 +1727,7 @@ export function tool3d(app) {
       color.oninput = () => this.edit('Colour', () => { o.color = color.value; e.node.traverse((m) => { if (m.isMesh && !m.userData.outline && m.material && m.material.color && !m.userData.handle) m.material.color.set(color.value); }); });
       out.push(sec('Object',
         field('Size', { min: 0.05, max: 10, step: 0.01, value: o.scale, fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => this.edit('Scale object', () => { o.scale = v; syncObject(e); }) }),
+        (o.marks || []).length ? grid(btn('Clear drawings on it (' + o.marks.length + ')', () => { const b = this.snapshot(); o.marks = []; this.commit('Clear drawings', b); this.redraw(1); this.panelRefresh(); })) : null,
         grid(btn('Stand on floor', () => { const b = this.snapshot(); o.pos = [o.pos[0], 0, o.pos[2]]; syncObject(e); this.commit('Move object', b); this.redraw(1); }),
           btn('Reset rotation', () => { const b = this.snapshot(); o.quat = [0, 0, 0, 1]; syncObject(e); this.commit('Rotate object', b); this.redraw(1); }),
           btn('Frame in view', () => this.frameObject(o.id, o.gen)), btn('Save as my model…', () => this.savePreset(e)), !e.joints && o.kind !== 'figure' && btn(o.attach ? 'Attached…' : 'Attach to body…', () => this.holdMenu()), btn('Material…', () => this.materialDialog())),
@@ -1885,6 +1938,41 @@ export function tool3d(app) {
       s.camera = { ...s.camera, pos: at.clone().add(d).toArray(), target: [at.x, at.y + dy, at.z], fov: s.camera.lensSet ? s.camera.fov : fov };
       this.commit('Camera angle', b); this.redraw(1);
     },
+    // a point under the pencil on a model: which model, mesh, triangle and where on it
+    pickSurface(p) {
+      const L = this.layer(), rt = runtimes.get(L); if (!rt) return null;
+      rt.scene.traverse((o) => { if (o.isSkinnedMesh && !o.userData.outline) { o.boundingSphere = null; o.boundingBox = null; } });
+      const hit = this.rayAt(p, rt.camera).intersectObjects(rt.scene.children, true).find((i) => i.object.visible && !i.object.userData.outline && !i.object.userData.handle && !i.object.userData.overlay && i.object.userData.objId != null);
+      if (!hit || hit.faceIndex == null) return null;
+      const e = rt.objs.get(hit.object.userData.objId); if (!e) return null;
+      const mi = markMeshes(e).indexOf(hit.object); if (mi < 0) return null;
+      const bc = hit.barycoord || new T.Vector3(1, 0, 0);
+      return { e, mi, f: hit.faceIndex, u: +bc.y.toFixed(4), v: +bc.z.toFixed(4), point: hit.point, dist: hit.distance };
+    },
+    drawAt(p) {
+      const d = this.drawing, h2 = this.pickSurface(p), rt = runtimes.get(this.layer());
+      if (this.drawErase) {
+        // the eraser takes away whole lines it touches (like a vector eraser)
+        if (!h2) return;
+        const o = h2.e.data; if (!o.marks || !o.marks.length) return;
+        const meshes = markMeshes(h2.e), r = this.markWidthAt(h2.dist) * 4, before = o.marks.length;
+        o.marks = o.marks.filter((mk) => !mk.p.some(([mi, f, u, v]) => { const sp = meshes[mi] && surfPoint(meshes[mi], f, u, v); return sp && sp.p.distanceTo(h2.point) < r; }));
+        if (o.marks.length !== before) this.redraw(this.previewScale());
+        return;
+      }
+      // off the model (or onto another one): the line ends, a new one starts where it comes back
+      if (!h2 || (d.objId && d.objId !== h2.e.data.id)) { d.mark = null; return; }
+      if (d.mark && d.last && Math.hypot(p.x - d.last.x, p.y - d.last.y) < 2 / ((app.view && app.view.zoom) || 1)) return;
+      const o = h2.e.data;
+      if (!d.mark) { d.objId = o.id; d.mark = { c: app.color || '#111111', w: this.markWidthAt(h2.dist) / h2.e.node.getWorldScale(new T.Vector3()).x, p: [] }; o.marks = [...(o.marks || []), d.mark]; }
+      d.mark.p.push([h2.mi, h2.f, h2.u, h2.v]); d.last = { x: p.x, y: p.y };
+      if (d.mark.p.length > 1) this.redraw(this.previewScale());
+    },
+    // the line width in the world at that distance, for this.markPx pixels on the canvas
+    markWidthAt(dist) {
+      const rt = runtimes.get(this.layer()), cam = rt.camera, px = this.markPx || store.prefs.get('markPx', 3);
+      return (2 * Math.tan(((cam.fov || 35) * Math.PI / 180) / 2) * dist / app.doc.height) * px;
+    },
     bar() {
       const L = this.layer();
       if (!L) { this.showModelsButton(false); return [h('span', { class: 'three-hint' }, 'Select a 3D layer to edit it')]; }
@@ -1899,8 +1987,16 @@ export function tool3d(app) {
       if (this.mode === 'pose') this.mode = 'object';
       const rt = runtimes.get(L), posable = rt && [...rt.objs.values()].some((x) => x.joints);
       const items = [];
+      if (this.drawOn) {
+        // drawing on the models: pencil draws on the surface, fingers turn the camera
+        const px = this.markPx || store.prefs.get('markPx', 3);
+        const w = h('input', { type: 'range', min: 1, max: 20, step: 1, value: String(px), class: 'cb-range', 'data-nostep': '' });
+        w.oninput = () => { this.markPx = +w.value; store.prefs.set('markPx', this.markPx); };
+        return [cb('✏️ Drawing on model', () => { this.drawOn = false; app.updateCtxBar(); }, true), cb('Draw', () => { this.drawErase = false; app.updateCtxBar(); }, !this.drawErase), cb('Erase', () => { this.drawErase = true; app.updateCtxBar(); }, !!this.drawErase), h('span', { class: 'cb-label' }, 'Width'), w, cb('Done', () => { this.drawOn = false; app.updateCtxBar(); }, false, 'primary')];
+      }
       if (posable) items.push(cb('Poses', () => this.poseMenu()));
-      items.push(cb('Camera', () => this.cameraMenu()), cb('Panel', () => (isFloating('3d') ? closeFloat('3d') : this.openPanel()), isFloating('3d')),
+      items.push(cb('Draw', () => { this.drawOn = true; this.drawErase = false; toast('Draw on the model with the pencil: the lines stay on it when it turns or moves. Fingers turn the camera.', 3500); app.updateCtxBar(); }),
+        cb('Camera', () => this.cameraMenu()), cb('Panel', () => (isFloating('3d') ? closeFloat('3d') : this.openPanel()), isFloating('3d')),
         cb('⋯', (ev) => this.modesMenu(ev.currentTarget, setMode)));
       return items;
     },
