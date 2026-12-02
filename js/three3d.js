@@ -1405,7 +1405,7 @@ export function tool3d(app) {
     // model can't switch away, and turn / move it with sliders and buttons ──
     positionTab(e, btn, grid) {
       const o = e.data, J = e.joints, id = o.id;
-      const NAMES = { pelvis: 'Hips', _back: 'Whole back (bends evenly)', spine: 'Lower back', chest: 'Upper back / chest', neck: 'Neck', head: 'Head', clav: 'collarbone', shoulder: 'upper arm', elbow: 'forearm', hand: 'hand', hip: 'thigh', knee: 'lower leg', foot: 'foot', toe: 'toes' };
+      const NAMES = { pelvis: 'Hips', _back: 'Whole back (bends evenly)', spine: 'Lower back', chest: 'Upper back / chest', neck: 'Neck', head: 'Head', clav: 'collarbone', shoulder: 'upper arm (shoulder)', elbow: 'forearm (elbow)', hand: 'hand (wrist)', hip: 'thigh (hip)', knee: 'lower leg (knee)', foot: 'foot (ankle)', toe: 'toes' };
       const label = (k) => { const m = /^(clav|shoulder|elbow|hand|hip|knee|foot|toe)([LR])$/.exec(k); return m ? (m[2] === 'L' ? 'Left ' : 'Right ') + NAMES[m[1]] : NAMES[k] || k; };
       const groups = [['Body', ['pelvis', '_back', 'spine', 'chest', 'neck', 'head']], ['Left arm', ['clavL', 'shoulderL', 'elbowL', 'handL']], ['Right arm', ['clavR', 'shoulderR', 'elbowR', 'handR']], ['Left leg', ['hipL', 'kneeL', 'footL', 'toeL']], ['Right leg', ['hipR', 'kneeR', 'footR', 'toeR']]]
         .map(([g, ks]) => [g, ks.filter((k) => (k === '_back' ? J.spine && J.chest : J[k]))]).filter(([, ks]) => ks.length);
@@ -1450,7 +1450,12 @@ export function tool3d(app) {
       if (k) out.push(grid(btn('Reset this part', () => this.edit('Pose', () => { const x = this.selEntry(); if (!x) return; const pose = { ...(x.data.pose || {}) }; for (const n of back ? ['spine', 'chest'] : [k]) delete pose[n]; x.data.pose = pose; syncObject(x); setTimeout(() => this.panelRefresh(), 400); }))));
       // the parts
       out.push(h('div', { class: 'menu-section' }, 'Parts'), row(null));
-      for (const [g, ks] of groups) out.push(h('div', { class: 'p3d-lab' }, g), ...ks.map(row));
+      for (const [g, ks] of groups) {
+        out.push(h('div', { class: 'p3d-lab' }, g), ...ks.map(row));
+        // the fingers of that hand: the Hand window (open / close, each finger, presets)
+        const hs = { 'Left arm': 'L', 'Right arm': 'R' }[g];
+        if (hs && e.rig === 'human' && J['index' + hs + 1]) out.push(h('div', { class: 'p3d-row p3d-prow' }, h('button', { class: 'p3d-name', onclick: () => { this.sel = id; this.joint = 'hand' + hs; this.posBack = false; this.handSide = hs; this.highlight(this.joint); this.syncGizmo(); this.redraw(1); this.handMenu(); } }, (hs === 'L' ? 'Left' : 'Right') + ' fingers…')));
+      }
       out.push(h('p', { class: 'hint' }, 'Tap a part to work on it here (its rings and arrows show on the model too). Lock it and taps on the model won’t switch to anything else; dragging on the model then just turns the camera.'));
       return out;
     },
