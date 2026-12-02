@@ -259,7 +259,11 @@ function placeGizmo(rt) {
   g.scale.setScalar(rt.camera.position.distanceTo(c) * Math.tan(rt.camera.fov * Math.PI / 360) * (tg.joint ? 0.2 : 0.3));
   // a joint gets its rings and the three move arrows (the arrows pull that part along, the
   // joints above it follow); the floor square, ball and scale handles are for whole models
-  for (const p of g.children) p.visible = !tg.joint || p.userData.handle[0] === 'r' || /^m[xyz]$/.test(p.userData.handle);
+  const pt = tg.parts || { rings: true, arrows: true, scale: true };
+  for (const p of g.children) {
+    const hd = p.userData.handle, on = hd[0] === 'r' ? pt.rings : hd === 'sc' ? pt.scale : pt.arrows;
+    p.visible = on && (!tg.joint || hd[0] === 'r' || /^m[xyz]$/.test(hd));
+  }
   // a joint's rings follow the bone, like Clip Studio: one twists along it, two bend it; its
   // arrows stay level with the world (left / right, up / down, forward / back)
   const j = tg.joint && e.joints && e.joints[tg.joint];
@@ -1107,9 +1111,12 @@ export function tool3d(app) {
     // the manipulator follows the selection (never drawn once the tool is put away)
     syncGizmo() {
       const L = this.layer(), rt = L && runtimes.get(L); if (!rt) return;
-      const show = !this.off && this.gizmoOn && this.sel && rt.objs.has(this.sel) && ['object', 'move', 'rotate', 'scale', 'pose'].includes(this.mode);
+      // rings (turn), arrows (move) and the scale handles each have their own switch, so one set
+      // can be put away when it gets in the way of another
+      const parts = { rings: store.prefs.get('gzRings', true), arrows: store.prefs.get('gzArrows', true), scale: store.prefs.get('gzScale', true) };
+      const show = !this.off && this.gizmoOn && (parts.rings || parts.arrows || parts.scale) && this.sel && rt.objs.has(this.sel) && ['object', 'move', 'rotate', 'scale', 'pose'].includes(this.mode);
       const ids = this.groupIds();
-      rt.gizmoTarget = show ? { id: this.sel, joint: this.mode === 'object' || this.mode === 'pose' ? this.joint : null, ids: ids.length > 1 ? ids : null } : null;
+      rt.gizmoTarget = show ? { id: this.sel, joint: this.mode === 'object' || this.mode === 'pose' ? this.joint : null, ids: ids.length > 1 ? ids : null, parts } : null;
     },
     async redraw(scale = 1) {
       const L = this.layer(); if (!L) return;
@@ -2183,6 +2190,10 @@ export function tool3d(app) {
       }
       // a body part is picked: one tap back to the whole model (its arrows then move all of it)
       const nSel = this.groupIds().length;
+      if (this.sel) {
+        const tg = (key, label) => cb(label, () => { store.prefs.set(key, !store.prefs.get(key, true)); this.syncGizmo(); this.redraw(1); app.updateCtxBar(); }, store.prefs.get(key, true));
+        items.push(tg('gzRings', 'Rings'), tg('gzArrows', 'Arrows'));
+      }
       items.push(cb(this.multiOn ? `Select several (${nSel})` : 'Select several', () => { this.multiOn = !this.multiOn; if (!this.multiOn && this.multi) { this.multi = null; this.syncGizmo(); this.redraw(1); } else { this.joint = null; this.highlight(null); this.redraw(1); toast('Tap models to add them (tap again to take one out). The arrows, rings and scale then move them together', 3500); } app.updateCtxBar(); }, this.multiOn));
       if (this.sel && this.joint) items.push(cb('Whole model', () => { this.joint = null; this.highlight(null); this.redraw(1); app.updateCtxBar(); this.panelRefresh && this.panelRefresh(); }));
       if (posable) items.push(cb('Poses', () => this.poseMenu()));
@@ -2320,7 +2331,10 @@ export function tool3d(app) {
       const body = h('div', { class: 'lib3d' },
         h('div', { class: 'row-btns', style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '8px' } },
           this.sel ? act('Delete model', () => this.deleteSel()) : null, act('Rasterize layer', () => this.rasterize())),
-        switchRow('Manipulator (rings & arrows)', this.gizmoOn, (v) => { this.gizmoOn = v; this.redraw(1); }),
+        switchRow('Manipulator', this.gizmoOn, (v) => { this.gizmoOn = v; this.syncGizmo(); this.redraw(1); }),
+        switchRow('   Rings (turn)', store.prefs.get('gzRings', true), (v) => { store.prefs.set('gzRings', v); this.syncGizmo(); this.redraw(1); app.updateCtxBar(); }),
+        switchRow('   Arrows (move)', store.prefs.get('gzArrows', true), (v) => { store.prefs.set('gzArrows', v); this.syncGizmo(); this.redraw(1); app.updateCtxBar(); }),
+        switchRow('   Scale handles', store.prefs.get('gzScale', true), (v) => { store.prefs.set('gzScale', v); this.syncGizmo(); this.redraw(1); app.updateCtxBar(); }),
         switchRow('Camera pad (move the view)', store.prefs.get('camPad', true), (v) => { store.prefs.set('camPad', v); this.camPad(true); }));
       this.popAbove(anchor, { title: '3D', body, width: 420, key: '3d-modes' });
     },
