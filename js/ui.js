@@ -381,9 +381,9 @@ export function openColorSliders(app) {
   drag(hBar, (e) => { const r = hBar.getBoundingClientRect(); hh = clamp((e.clientX - r.left) / r.width, 0, 1) * 359.9; });
   const listener = (c) => { if (selfSet) return; const [h2, s2, l2] = rgbToHsl(...hexToRgb(c)); if (h2 != null) hh = h2; sat = s2; lit = l2; paint(); };
   app.colorListeners.add(listener);
-  const body = h('div', { class: 'cs-wrap' },
-    h('div', { class: 'cs-row' }, vBar, h('div', { class: 'cs-side' }, sw, h('div', { class: 'cs-hint' }, '↕ lighter / darker'), h('div', { class: 'cs-hint' }, '↔ hue, same lightness'))),
-    hBar);
+  vBar.title = 'Up / down: lighter or darker'; hBar.title = 'Left / right: another hue, same lightness';
+  // side by side: the shade bar standing, the hue bar beside it under the colour
+  const body = h('div', { class: 'cs-wrap' }, h('div', { class: 'cs-row' }, vBar, h('div', { class: 'cs-side' }, sw, hBar)));
   openFloating('color-sliders', 'Shade & hue', { width: 230, body, onClose: () => app.colorListeners.delete(listener), at: { left: 110, top: 110 } });
   paint();
 }
