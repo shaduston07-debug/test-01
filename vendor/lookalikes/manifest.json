@@ -229,7 +229,29 @@
   "like": "Stylized demoness with headphones",
   "thumb": "thumbs/9e305ae1d17146a5a38c9fddb42dd9fa.jpg",
   "autorig": true,
-  "faceTurn": 270
+  "faceTurn": 270,
+  "armHints": {
+   "elbowL": [
+    0.0976,
+    1.2081,
+    -0.0526
+   ],
+   "handL": [
+    0.1628,
+    1.1708,
+    0.0976
+   ],
+   "elbowR": [
+    -0.2393,
+    1.2114,
+    0.0074
+   ],
+   "handR": [
+    -0.3167,
+    1.2758,
+    0.0774
+   ]
+  }
  },
  {
   "file": "Pose-Post-Apocalyptic.glb",
@@ -252,7 +274,29 @@
   "like": "Robed biomechanical warrior",
   "thumb": "thumbs/be52c319225c47429242f8e19098fb5c.jpg",
   "autorig": true,
-  "faceTurn": 360
+  "faceTurn": 360,
+  "armHints": {
+   "elbowL": [
+    0.3592,
+    1.0226,
+    0.1074
+   ],
+   "handL": [
+    0.3873,
+    0.8514,
+    0.2143
+   ],
+   "elbowR": [
+    -0.3591,
+    1.0225,
+    0.1092
+   ],
+   "handR": [
+    -0.3873,
+    0.8514,
+    0.2135
+   ]
+  }
  },
  {
   "file": "Morvessa-The-Thorn-Matriarch.glb",
@@ -263,7 +307,29 @@
   "uid": "ab3e5db2e0d8416eaef558483ba58c9d",
   "like": "Dark-fantasy witch in a thorned hat",
   "thumb": "thumbs/ab3e5db2e0d8416eaef558483ba58c9d.jpg",
-  "autorig": true
+  "autorig": true,
+  "armHints": {
+   "elbowL": [
+    0.1893,
+    1.1656,
+    0.1258
+   ],
+   "handL": [
+    0.1603,
+    1.4159,
+    -0.1487
+   ],
+   "elbowR": [
+    -0.1606,
+    1.1502,
+    0.1423
+   ],
+   "handR": [
+    -0.2389,
+    1.2937,
+    0.2217
+   ]
+  }
  },
  {
   "file": "Slum-Area-Village-Lowpoly.glb",
@@ -285,5 +351,25 @@
   "like": "Classic 1960s muscle car",
   "thumb": "thumbs/b70ebfcb415146c7b8442ea2877af7ad.jpg",
   "fit": "vehicle"
+ },
+ {
+  "file": "Malfoy-Draconia.glb",
+  "name": "Draconia Malfoy",
+  "author": "HiGuys920",
+  "license": "CC Attribution",
+  "page": "https://sketchfab.com/3d-models/49a0f6d87e7b4079a6a6a5b15768e627",
+  "uid": "49a0f6d87e7b4079a6a6a5b15768e627",
+  "like": "School-uniform girl in robes",
+  "thumb": "thumbs/49a0f6d87e7b4079a6a6a5b15768e627.jpg"
+ },
+ {
+  "file": "Rogue-Slumber-Sugah.glb",
+  "name": "Rogue - Slumber Sugah",
+  "author": "YE YE",
+  "license": "CC Attribution",
+  "page": "https://sketchfab.com/3d-models/b563558bb44945bcb7eb5330221667b1",
+  "uid": "b563558bb44945bcb7eb5330221667b1",
+  "like": "Woman in a green dress and sheer coat",
+  "thumb": "thumbs/b563558bb44945bcb7eb5330221667b1.jpg"
  }
 ]

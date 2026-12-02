@@ -500,7 +500,7 @@ export function openLayers(app, anchor) {
   };
   const head = [addBtn];
   if (d.mode !== 'animate') head.unshift(h('button', { class: 'icon-btn', title: 'Group the selected layer', html: ICONS.folder, onclick: () => { if (d.activeItem) { newGroupFrom(app, d.active); render(); } } }));
-  if (d.mode !== 'animate') head.unshift(h('button', { class: 'icon-btn', title: '3D layer', html: ICONS.cube, onclick: () => app.add3DLayer && app.add3DLayer() }));
+  head.unshift(h('button', { class: 'icon-btn', title: d.mode === 'animate' ? '3D models (start hidden)' : '3D layer', html: ICONS.cube, onclick: () => app.add3DLayer && app.add3DLayer() }));
   const p = openPopover(anchor, { title: d.mode === 'animate' ? 'Tracks' : 'Layers', body: list, head, width: 340, key: 'layers', float: true, onClose: () => { closeSheet(); closeBlend(); layersOpen = null; document.removeEventListener('pointerdown', onDocDown, true); } });
   if (!p) return;
   layersOpen = { render, dragging: false, closeSheet };

@@ -346,7 +346,7 @@ async function buildObject(layer, rt, o) {
       try {
         // turned by hand (Pose › Turn to face the front) when the automatic facing guessed wrong
         if (o.faceTurn) { const inner = node.children[0] || node, Yax = new T.Vector3(0, 1, 0), a = o.faceTurn * Math.PI / 180; inner.quaternion.premultiply(new T.Quaternion().setFromAxisAngle(Yax, a)); inner.position.applyAxisAngle(Yax, a); node.updateMatrixWorld(true); }
-        if (MH.autoRigHumanoid(node, { faced: !!o.faceTurn })) hf = MH.rigImported(node, M.mapRigNames);
+        if (MH.autoRigHumanoid(node, { faced: !!o.faceTurn, armHints: o.armHints })) hf = MH.rigImported(node, M.mapRigNames);
       } catch (e) { console.warn('auto-rig', e); }
     }
     if (hf) { fig = hf; joints = hf.joints; rig = 'human'; o.pose ||= {}; }
@@ -415,7 +415,7 @@ const liveOK = (e, b) => e && e.fig && e.fig.reshape && b && b.sex === e.fig.sex
 // after the switch changes: every planar figure on every 3D layer takes the new rule
 export function refreshBodies() {
   const app = APP; if (!app) return;
-  for (const L of (app.doc ? app.doc.items : [])) {
+  for (const L of layers3D(app.doc)) {
     const rt = L.type === '3d' && runtimes.get(L); if (!rt) continue;
     for (const e of rt.objs.values()) if (e.fig && e.fig.reshape && e.data.body && liveOK(e, e.data.body)) { try { e.fig.reshape(bodyOf(e.data)); syncObject(e); } catch (err) { console.warn('reshape', err); } }
     render3D(L, app.doc, 1).then(() => app.requestRender()).catch(() => {});
@@ -720,6 +720,9 @@ function studioEnv() {
 // Synchronous render once the scene exists (used for live dragging).
 // A rigged person exported lying down (Z-up rigs such as Unreal Engine's) or facing away: turned
 // to stand on the floor facing the camera, like the drawing figures, before it is matched to joints
+// the canvas's 3D layers: in an animation they sit beside the tracks (doc.layers), drawn under them
+const ARM_STEPS = [['elbowL', 'Tap its LEFT elbow (on your right when it faces you)'], ['handL', 'Tap its LEFT wrist'], ['elbowR', 'Tap its RIGHT elbow (on your left)'], ['handR', 'Tap its RIGHT wrist']];
+export const layers3D = (d) => (d ? (d.mode === 'animate' ? d.layers : d.items).filter((it) => it.type === '3d') : []);
 function standUpright(node) {
   const bones = []; node.traverse((o) => { if (o.isBone) bones.push(o); });
   if (bones.length < 5) return node;
@@ -802,6 +805,7 @@ function renderNow(layer, doc, rt, scale = 1, live = false) {
   if (el.width !== w || el.height !== hh) renderer.setSize(w, hh, false); // resize only when the size really changes
   if (rt.lens) lensRender(rt, w, hh, max); else renderer.render(rt.scene, rt.camera);
   // while dragging, the compositor draws the WebGL canvas directly (no full-size copy)
+  layer._rv = (layer._rv || 0) + 1; // an animation's cached frame below the tracks rebuilds on this
   if (live) { layer._live = el; return; }
   layer._live = null;
   const x = layer.canvas.getContext('2d');
@@ -895,23 +899,28 @@ function importBundledCsp() {
 // a model pack built into a personal copy of the app (vendor/models-bundled.zip: manifest.json +
 // .glb files + thumbnails) goes into the downloaded-models library once
 let bundledModels = null;
+const BUNDLED_N = 30; // models in vendor/lookalikes/manifest.json (raise it when adding more)
 function importBundledModels() {
   return (bundledModels ||= (async () => {
     // models shipped with the app (vendor/lookalikes: manifest + .glb + thumbnails), added once
     // (checked again when the app ships more of them: only the new ones are added)
-    if (store.prefs.get('lookalikesN', store.prefs.get('lookalikesDone', false) ? 22 : 0) < 28) {
+    if (store.prefs.get('lookalikesN', store.prefs.get('lookalikesDone', false) ? 22 : 0) < BUNDLED_N) {
       try {
         const base = new URL('../vendor/lookalikes/', import.meta.url), r = await fetch(new URL('manifest.json', base));
         if (r.ok) {
           const man = await r.json(), have = new Set((await store.listAssets()).map((a) => a.id));
           let n = 0;
           for (const m of man) {
-            if (have.has('sf:model:' + m.uid)) continue;
+            if (have.has('sf:model:' + m.uid)) {
+              // already there: newer settings (tapped arms) still reach it
+              if (m.armHints) { const a = await store.getAsset('sf:model:' + m.uid); if (a && !a.armHints) { a.armHints = m.armHints; await store.putAsset(a); } }
+              continue;
+            }
             const g = await fetch(new URL(m.file, base)); if (!g.ok) continue;
             const bytes = await g.arrayBuffer();
             let thumb = null; try { const t = await fetch(new URL(m.thumb, base)); if (t.ok) thumb = await t.arrayBuffer(); } catch { /* none */ }
             await store.putAsset({ id: 'sf:model:' + m.uid, kind: 'model', src: 'Sketchfab', name: m.name, author: m.author, license: m.license, page: m.page,
-              ext: 'glb', bytes, thumb, added: Date.now() + n, size: bytes.byteLength, like: m.like || null, builtin: true, autorig: m.autorig || undefined, faceTurn: m.faceTurn || undefined, fit: m.fit || undefined });
+              ext: 'glb', bytes, thumb, added: Date.now() + n, size: bytes.byteLength, like: m.like || null, builtin: true, autorig: m.autorig || undefined, faceTurn: m.faceTurn || undefined, fit: m.fit || undefined, armHints: m.armHints || undefined });
             n++;
           }
           store.prefs.set('lookalikesDone', true); store.prefs.set('lookalikesN', man.length);
@@ -1053,7 +1062,12 @@ export function tool3d(app) {
     // empty space to orbit the camera
     mode: 'object', sel: null, joint: null, busy: false, ik: true, gizmoOn: true, off: true, panelOpen: {},
     fineRot: store.prefs.get('fineRot', false),
-    layer() { const it = app.doc && app.doc.activeItem; return it && it.type === '3d' ? it : null; },
+    layer() {
+      const d = app.doc; if (!d) return null;
+      // an animation's 3D layer isn't one of its tracks: the one last used is the one edited
+      if (d.mode === 'animate') { const ls = layers3D(d); return ls.find((l) => l.id === d.last3D) || ls[ls.length - 1] || null; }
+      const it = d.activeItem; return it && it.type === '3d' ? it : null;
+    },
     async enter() {
       this.off = false;
       importBundledModels();
@@ -1061,19 +1075,23 @@ export function tool3d(app) {
       // no 3D layer selected: go back to the canvas's 3D layer (the last one used, else the top
       // one); only a canvas without any gets a new one
       if (!L) {
-        const d = app.doc, list = d.items.map((it, i) => [it, i]).filter(([it]) => it.type === '3d');
+        const d = app.doc, list = layers3D(d).map((it, i) => [it, i]);
         const pickIt = list.find(([it]) => it.id === d.last3D) || list.filter(([it]) => it.visible).pop() || list.pop();
         if (pickIt) { this.activate(pickIt[0]); L = pickIt[0]; }
         else { if (!this._adding) { this._adding = true; try { await add3DLayer(app); } finally { this._adding = false; } } return; }
       }
       app.doc.last3D = L.id;
+      // hidden in an animation: still shown while it is being posed
+      L._editing = true;
       try { await this.redraw(1); } catch (e) { console.error(e); toast('3D failed to start: ' + e.message); }
       this.openPanel();
     },
     exit() {
       this.joint = null; this.off = true;
       closeFloat('3d'); this.showModelsButton(false);
-      const L = this.layer(); if (L && runtimes.get(L)) { this.highlight(null); this.redraw(1); }
+      const L = this.layer(); if (L) L._editing = false;
+      if (L && runtimes.get(L)) { this.highlight(null); this.redraw(1); }
+      if (app.doc && app.doc.mode === 'animate') app.requestRender();
     },
     // the manipulator follows the selection (never drawn once the tool is put away)
     syncGizmo() {
@@ -1242,6 +1260,7 @@ export function tool3d(app) {
       // Draw on the model: the pencil (or mouse; a finger too when fingers draw) puts lines on the
       // model's surface; other fingers still turn the camera
       const ptp = ev && ev.pointerType;
+      if (this.armFix) { const hit = this.pickSurface(p); if (hit && hit.e === this.armFix.e) this.armFixTap(hit); else toast('Tap on the model itself'); return; }
       if (this.drawOn && (ptp !== 'touch' || app.fingerDraws())) { this.drawing = { mark: null, objId: null }; this.dragging = true; this.drawAt(p); return; }
       // the camera hand (Settings › 3D camera): fingers (or the pencil) always turn the camera,
       // in any mode; a tap still selects
@@ -1585,7 +1604,7 @@ export function tool3d(app) {
     },
     // every figure on every 3D layer takes its pose again (after a setting that changes how poses show)
     resyncFigures() {
-      for (const L of (app.doc ? app.doc.items : [])) { const rt = L.type === '3d' && runtimes.get(L); if (!rt) continue; for (const e of rt.objs.values()) if (e.joints) syncObject(e); render3D(L, app.doc, 1).then(() => app.requestRender()).catch(() => {}); }
+      for (const L of layers3D(app.doc)) { const rt = runtimes.get(L); if (!rt) continue; for (const e of rt.objs.values()) if (e.joints) syncObject(e); render3D(L, app.doc, 1).then(() => app.requestRender()).catch(() => {}); }
     },
     // a joint's move arrow: that part is pulled to a new place and the joints above it bend to
     // reach it (hands and feet use the arm / leg IK; others turn up to two joints above them)
@@ -1649,7 +1668,7 @@ export function tool3d(app) {
       return at.clone().add(dir.multiplyScalar(len));
     },
     // 3D layers set to follow the perspective guide are drawn again when the guide moved
-    followGuide() { for (const it of app.doc.items) if (it.type === '3d' && it.scene3d && it.scene3d.followPersp) render3D(it, app.doc, 1).then(() => app.requestRender()).catch(() => {}); },
+    followGuide() { for (const it of layers3D(app.doc)) if (it.scene3d && it.scene3d.followPersp) render3D(it, app.doc, 1).then(() => app.requestRender()).catch(() => {}); },
     matchPersp(quiet) {
       const L = this.layer(), d = app.doc;
       if (!d.persp) { toast('Add a perspective guide first (the perspective tool in the top bar)', 4000); return false; }
@@ -1660,15 +1679,17 @@ export function tool3d(app) {
     },
     // make another 3D layer the one being edited
     activate(L) {
-      const d = app.doc, i = d.items.indexOf(L); if (i < 0) return;
-      d.active = i; d.last3D = L.id; this.sel = null; this.joint = null;
+      const d = app.doc;
+      if (d.mode === 'animate') { for (const l of layers3D(d)) l._editing = false; L._editing = !this.off; }
+      else { const i = d.items.indexOf(L); if (i < 0) return; d.active = i; }
+      d.last3D = L.id; this.sel = null; this.joint = null;
       app.changed('layers'); app.updateCtxBar(); this.panelRefresh();
     },
     // a tap on a model of another 3D layer: that layer becomes the one being edited, with the
     // model selected (the layer's own picture says which layer has something there)
     async tapOtherLayer(p) {
       const d = app.doc, cur = this.layer();
-      const others = d.items.filter((it) => it.type === '3d' && it !== cur && it.visible).reverse();
+      const others = layers3D(d).filter((it) => it !== cur && (it.visible || d.mode === 'animate')).reverse();
       for (const L of others) {
         const x = Math.floor(p.x), y = Math.floor(p.y);
         if (x < 0 || y < 0 || x >= L.canvas.width || y >= L.canvas.height) continue;
@@ -1730,6 +1751,8 @@ export function tool3d(app) {
       const grid = (...b) => h('div', { class: 'lib3d-grid' }, ...b.filter(Boolean));
       const out = [];
       // objects in the layer (adding them: the ＋ Models button above the bar)
+      if (app.doc.mode === 'animate') out.push(sec('Objects', switchRow('Show in the animation (frames and export)', !!L.visible, (v) => { L.visible = v; app.changed(); app.requestRender(); this.panelRefresh(); }),
+        h('p', { class: 'hint' }, L.visible ? 'These models are part of every frame.' : 'Hidden: you see them only while posing with the 3D tool. Turn this on to show them on every frame.')));
       out.push(sec('Objects', ...(s.objects.length ? s.objects.map((o) => h('div', { class: 'p3d-row' + (o.id === this.sel ? ' on' : '') },
         h('button', { class: 'p3d-name', onclick: () => { this.sel = o.id; this.joint = null; this.highlight(null); this.redraw(1); app.updateCtxBar(); this.panelRefresh(); } }, o.name || o.kind),
         h('button', { class: 'p3d-x', title: 'Delete', onclick: () => { this.sel = o.id; this.deleteSel(); this.panelRefresh(); } }, '×'))) : [h('p', { class: 'hint' }, 'Nothing here yet: tap ＋ Models above the bar.')])));
@@ -1785,7 +1808,8 @@ export function tool3d(app) {
       if (e.joints) {
         out.push(sec('Pose', grid(btn('Poses…', () => this.poseMenu()), human && btn('Hands…', () => this.handMenu()), human && btn('Mirror', () => this.mirrorPose()), human && btn('BVH…', () => this.bvhMenu()), btn('Reset pose', () => this.resetPose()),
             // an auto-rigged model whose facing was guessed wrong: turn it a quarter and rig it again
-            o.kind === 'model' && o.autorig && btn('Turn ¼ to face the front', async () => { const b = this.snapshot(); o.faceTurn = (o.faceTurn || 0) % 360 + 90; /* 360: as modelled, no automatic turn */ await this.rebuild(e); this.commit('Turn to face front', b); this.redraw(1); this.panelRefresh(); })),
+            o.kind === 'model' && o.autorig && btn('Fix the arms…', () => this.armFixStart(e)),
+            o.kind === 'model' && o.autorig && btn('Turn ¼ to face the front', async () => { const b = this.snapshot(); o.faceTurn = (o.faceTurn || 0) % 360 + 90; delete o.armHints; /* tapped arms belong to the old facing */ /* 360: as modelled, no automatic turn */ await this.rebuild(e); this.commit('Turn to face front', b); this.redraw(1); this.panelRefresh(); })),
           human && switchRow('IK (drag a hand / foot to move the limb)', this.ik, (v) => { this.ik = v; app.updateCtxBar(); }),
           human && switchRow('Hit boxes: body parts touch, never pass through each other', app.settings.hitboxes3d !== false, (v) => { app.settings.hitboxes3d = v; store.prefs.set('settings', app.settings); MH.setHitboxes(v); this.resyncFigures(); }),
           field('Sensitivity', { min: 0.2, max: 1.5, step: 0.05, value: app.settings.sens3d ?? 0.6, fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => { app.settings.sens3d = v; app.applySettings(); } }),
@@ -2013,6 +2037,39 @@ export function tool3d(app) {
       this.commit('Camera angle', b); this.redraw(1);
     },
     // a point under the pencil on a model: which model, mesh, triangle and where on it
+    // Fix the arms: the user taps each elbow and wrist on the model (auto-rigged models), and the
+    // skeleton is fitted again with its arms there (for hair or a cape that looked like arms)
+    armFixStart(e) {
+      if (!e || !e.node.getObjectByName('autorig')) { toast('Only for models made posable by the app'); return; }
+      this.armFix = { e, step: 0, pts: {}, pose: e.data.pose, before: this.snapshot() };
+      e.data.pose = {}; this.redraw(1); // tapped on the model as it was made
+      closeFloat('3d'); app.updateCtxBar();
+      toast(ARM_STEPS[0][1], 4000);
+    },
+    armFixTap(hit) {
+      const f = this.armFix; if (!f) return;
+      const key = ARM_STEPS[f.step][0];
+      if (hit) {
+        const holder = f.e.node.getObjectByName('autorig'), rt = runtimes.get(this.layer());
+        // the joint is inside the limb: a little way in from the surface that was tapped
+        const box = new T.Box3().setFromObject(f.e.node), hgt = box.max.y - box.min.y || 1;
+        const dir = hit.point.clone().sub(rt.camera.position).normalize();
+        const pt = hit.point.clone().addScaledVector(dir, hgt * 0.025);
+        f.pts[key] = holder.worldToLocal(pt).toArray().map((v) => +v.toFixed(4));
+      }
+      f.step++;
+      if (f.step < ARM_STEPS.length) { app.updateCtxBar(); toast(ARM_STEPS[f.step][1], 4000); return; }
+      this.armFixEnd(true);
+    },
+    async armFixEnd(apply) {
+      const f = this.armFix; if (!f) return;
+      this.armFix = null; f.e.data.pose = f.pose;
+      if (apply && Object.keys(f.pts).length) {
+        f.e.data.armHints = { ...(f.e.data.armHints || {}), ...f.pts };
+        await this.rebuild(f.e); this.commit('Fix the arms', f.before); toast('Arms fitted again', 2500);
+      } else this.redraw(1);
+      app.updateCtxBar(); this.openPanel();
+    },
     pickSurface(p) {
       const L = this.layer(), rt = runtimes.get(L); if (!rt) return null;
       rt.scene.traverse((o) => { if (o.isSkinnedMesh && !o.userData.outline) { o.boundingSphere = null; o.boundingBox = null; } });
@@ -2061,6 +2118,10 @@ export function tool3d(app) {
       if (this.mode === 'pose') this.mode = 'object';
       const rt = runtimes.get(L), posable = rt && [...rt.objs.values()].some((x) => x.joints);
       const items = [];
+      if (this.armFix) {
+        const step = ARM_STEPS[this.armFix.step];
+        return [h('span', { class: 'cb-label' }, step ? step[1] : ''), cb('Skip', () => this.armFixTap(null)), cb('Cancel', () => this.armFixEnd(false))];
+      }
       if (this.drawOn) {
         // drawing on the models: pencil draws on the surface, fingers turn the camera
         const px = this.markPx || store.prefs.get('markPx', 3);
@@ -2752,7 +2813,7 @@ export function tool3d(app) {
       const oid = uid();
       try {
         // bundled characters known to need it come rigged (and turned to face the front) straight away
-        await this.addObject({ id: oid, kind: 'model', modelId: id, name: rec.name, pos: [0, 0, 0], quat: [0, 0, 0, 1], scale: 1, ...(rec.autorig ? { autorig: true } : {}), ...(rec.faceTurn ? { faceTurn: rec.faceTurn } : {}) }, 'Add asset');
+        await this.addObject({ id: oid, kind: 'model', modelId: id, name: rec.name, pos: [0, 0, 0], quat: [0, 0, 0, 1], scale: 1, ...(rec.autorig ? { autorig: true } : {}), ...(rec.faceTurn ? { faceTurn: rec.faceTurn } : {}), ...(rec.armHints ? { armHints: rec.armHints } : {}) }, 'Add asset');
         this.fitImported(oid);
         toast(rec.name + ' added' + (rec.author ? ` · by ${rec.author}` : '') + ' — use Move / Rotate / Scale', 3500);
       }
@@ -2850,7 +2911,9 @@ export function tool3d(app) {
 // a 3D layer's picture (colours, shading, outlines; no manipulator) as a normal paint layer: in its
 // place, or as a copy above it with the 3D layer kept
 export async function rasterizeLayer(app, L, keep) {
-  const d = app.doc, i = d.items.indexOf(L); if (i < 0 || !L || L.type !== '3d') { toast('Pick a 3D layer'); return; }
+  const d = app.doc, i = d.items.indexOf(L);
+  if (d.mode === 'animate') { toast('In an animation the 3D models are a guide to draw over: draw the frames on a track above them'); return; }
+  if (i < 0 || !L || L.type !== '3d') { toast('Pick a 3D layer'); return; }
   toast(keep ? 'Making a shaded copy…' : 'Rasterizing…', 4000);
   try {
     // a clean, full-size picture (no rings / highlight); if that can't be made, what's on screen
@@ -2887,7 +2950,17 @@ export async function rasterizeLayer(app, L, keep) {
 
 export async function add3DLayer(app) {
   const d = app.doc;
-  if (d.mode === 'animate') { toast('3D layers are available in Illustrate and Webtoon canvases'); return; }
+  if (d.mode === 'animate') {
+    // an animation's 3D models start hidden (reference for drawing the frames); the 3D window's
+    // "Show in the animation" switch puts them on every frame
+    const l = create3DLayer(d); l.visible = false; l.name = '3D ' + (layers3D(d).length + 1);
+    d.layers.push(l); d.last3D = l.id;
+    toast('Loading 3D…', 3000);
+    try { await render3D(l, d, 1); } catch (e) { console.error(e); toast('3D failed to start: ' + e.message); return; }
+    app.changed(); app.setTool('3d');
+    toast('3D models start hidden in animations: you see them while posing. Show them on every frame with the switch at the top of the Models tab.', 6000);
+    return;
+  }
   if (!app.canAddRaster()) return;
   const l = create3DLayer(d), cur = d.activeItem, i = d.active;
   // an empty paint layer becomes the 3D layer (undo brings the original back); otherwise a new one

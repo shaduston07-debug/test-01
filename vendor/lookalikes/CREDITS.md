@@ -32,3 +32,5 @@ Free Sketchfab models bundled with Inkwell Studio, used under their Creative Com
 | Morvessa, the Thorn Matriarch | Atahan3D | CC Attribution | https://sketchfab.com/3d-models/ab3e5db2e0d8416eaef558483ba58c9d |
 | Slum Area Village (low poly) | 00amza | CC Attribution | https://sketchfab.com/3d-models/b6877a2e54b844c5b96bc5eab80f2512 |
 | 1965 Pontiac GTO | ddiaz-design | CC Attribution-NonCommercial-ShareAlike | https://sketchfab.com/3d-models/b70ebfcb415146c7b8442ea2877af7ad |
+| Harry Potter - Malfoy Draconia (3D Model) | HiGuys920 | CC Attribution | https://sketchfab.com/3d-models/49a0f6d87e7b4079a6a6a5b15768e627 |
+| Rogue - Slumber Sugah | YE YE | CC Attribution | https://sketchfab.com/3d-models/b563558bb44945bcb7eb5330221667b1 |

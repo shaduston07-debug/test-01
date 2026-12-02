@@ -352,7 +352,7 @@ class App {
     this.resize();
     this.fitView();
     if (this.tool === 'panel' && doc.mode !== 'webtoon') this.tool = 'brush';
-    if (['balloon', '3d'].includes(this.tool) && doc.mode === 'animate') this.tool = 'brush';
+    if (this.tool === 'balloon' && doc.mode === 'animate') this.tool = 'brush';
     if (this.tool === 'move' && doc.mode !== 'animate') this.tool = 'brush';
     // tools that act as soon as they are entered (the 3D tool adds a 3D layer, Transform lifts
     // the layer's pixels) must not carry over from the previous canvas into a newly opened one
@@ -987,7 +987,7 @@ class App {
     if (k === 'enter' && this.doc.mode === 'animate') { this.timeline.toggle(); }
   }
   toolAvailable(t) {
-    if (t === '3d') return this.doc.mode !== 'animate';
+    if (t === '3d') return true;
     if (t === 'panel') return this.doc.mode === 'webtoon';
     if (t === 'balloon') return this.doc.mode !== 'animate';
     if (t === 'move') return this.doc.mode === 'animate';
@@ -1151,7 +1151,7 @@ class App {
     const d = this.doc, [gs, ge] = d.activeGroup(), n = d.items.length;
     // keep the current resolution during a pinch; re-evaluate when it ends
     const sc = this.gesture && this.cacheSc ? this.cacheSc : this.cacheScale();
-    const key = [this.contentVer, gs, ge, n, d.playhead, d.width, d.height, d.bgVisible, d.bg, d.anim.onion.on, sc].join('|');
+    const key = [this.contentVer, gs, ge, n, d.playhead, d.width, d.height, d.bgVisible, d.bg, d.anim.onion.on, sc, d.mode === 'animate' ? d.layers.map((l) => (l.type === '3d' ? `${l.visible}${l._editing}${l._rv}` : '')).join(',') : ''].join('|');
     if (key === this.cacheKey) return;
     this.cacheKey = key; this.cacheSc = sc;
     const below = this.cacheCanvas('belowCache', sc);

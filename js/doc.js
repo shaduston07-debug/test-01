@@ -435,6 +435,12 @@ export class Doc {
     const from = o.from ?? 0, to = o.to ?? items.length;
     if (o.bg !== false && this.bgVisible) { ctx.fillStyle = this.bg; ctx.fillRect(0, 0, this.width, this.height); }
     if (o.underlay) o.underlay(ctx);
+    // an animation's 3D layers: under all the tracks; hidden ones only while being posed
+    if (this.mode === 'animate' && from === 0) for (const L of this.layers) {
+      if (L.type !== '3d' || !(L.visible || (L._editing && !o.export))) continue;
+      const src = this.source(L, frame, null, null); if (!src) continue;
+      ctx.save(); ctx.globalAlpha = L.opacity ?? 1; this.drawSource(ctx, src); ctx.restore();
+    }
     const groups = this.groupMap();
     for (let i = from; i < to; i++) {
       const it = items[i];

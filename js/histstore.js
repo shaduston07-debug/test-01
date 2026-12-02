@@ -54,12 +54,12 @@ async function revive(app, d, row, undone) {
     return pixelCmdFrom(canvas, rec.x, rec.y, rec.w, rec.h, label, before, redo, () => app.requestRender());
   }
   if (rec.k === '3d') {
-    const L = d.items.find((x) => x.id === rec.lid && x.type === '3d'), tool = app.tools && app.tools['3d'];
+    const L = [...d.items, ...d.layers].find((x) => x.id === rec.lid && x.type === '3d'), tool = app.tools && app.tools['3d'];
     if (!L || !tool || !tool.cmd3d) return null;
     return tool.cmd3d(L, label, rec.before, rec.after, rec.stack, undone);
   }
   if (rec.k === 'cam') {
-    const L = d.items.find((x) => x.id === rec.lid && x.type === '3d'), tool = app.tools && app.tools['3d'];
+    const L = [...d.items, ...d.layers].find((x) => x.id === rec.lid && x.type === '3d'), tool = app.tools && app.tools['3d'];
     return L && tool && tool.camCmd ? tool.camCmd(L, label, rec.before, rec.after) : null;
   }
   if (rec.k === 'st') return structFrom(app, d, rec, label);

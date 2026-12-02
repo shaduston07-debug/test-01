@@ -650,8 +650,38 @@ export function autoRigHumanoid(node, opt = {}) {
   // body centre (x, z) in a height band, from vertices near the middle
   const centre = (y0, y1, wx) => { let x = 0, z = 0, k = 0; for (const { a } of parts) for (let i = 0; i < a.length; i += 3) { const y = a[i + 1]; if (y >= y0 && y <= y1 && Math.abs(a[i] - cx) < wx) { x += a[i]; z += a[i + 2]; k++; } } return k ? [x / k, z / k] : [cx, zc]; };
   const torso = (f) => { const [x, z] = centre(Y(f - 0.03), Y(f + 0.03), H * 0.09); return [x, Y(f), z]; };
+  // hair (and anything else hanging from the head): the surface has to be followed up over the
+  // head to reach it from the chest, so it is much farther away along the skin than in a straight
+  // line. Arms (even resting on the hips) are not. Hair is kept out of finding the arms, and goes
+  // with the head
+  const detached = parts.map(({ a }) => new Uint8Array(a.length / 3));
+  try {
+    const key = new Map(), gid = parts.map(({ a }) => { const out = new Int32Array(a.length / 3); for (let i = 0; i < out.length; i++) { const k = Math.round(a[i * 3] / H * 3000) + ',' + Math.round(a[i * 3 + 1] / H * 3000) + ',' + Math.round(a[i * 3 + 2] / H * 3000); let v = key.get(k); if (v === undefined) { v = key.size; key.set(k, v); } out[i] = v; } return out; });
+    const NG = key.size, px = new Float64Array(NG * 3);
+    parts.forEach(({ a }, pi) => { const g = gid[pi]; for (let i = 0; i < g.length; i++) { px[g[i] * 3] = a[i * 3]; px[g[i] * 3 + 1] = a[i * 3 + 1]; px[g[i] * 3 + 2] = a[i * 3 + 2]; } });
+    const nb = Array.from({ length: NG }, () => []);
+    parts.forEach(({ m }, pi) => { const g = gid[pi], ix = m.geometry.index ? m.geometry.index.array : null, T3 = ix ? ix.length : g.length; for (let t = 0; t + 2 < T3; t += 3) { const p0 = g[ix ? ix[t] : t], p1 = g[ix ? ix[t + 1] : t + 1], p2 = g[ix ? ix[t + 2] : t + 2]; nb[p0].push(p1, p2); nb[p1].push(p0, p2); nb[p2].push(p0, p1); } });
+    // from the middle of the chest, front and back
+    const zc0 = centre(Y(0.6), Y(0.75), H * 0.05)[1];
+    const dist = new Float64Array(NG).fill(Infinity), heap = [];
+    const push = (d0, v) => { heap.push([d0, v]); let i = heap.length - 1; while (i > 0) { const pa = (i - 1) >> 1; if (heap[pa][0] <= heap[i][0]) break; [heap[pa], heap[i]] = [heap[i], heap[pa]]; i = pa; } };
+    const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { const l = i * 2 + 1, r = l + 1; let m2 = i; if (l < heap.length && heap[l][0] < heap[m2][0]) m2 = l; if (r < heap.length && heap[r][0] < heap[m2][0]) m2 = r; if (m2 === i) break; [heap[m2], heap[i]] = [heap[i], heap[m2]]; i = m2; } } return top; };
+    for (let v = 0; v < NG; v++) { const y = px[v * 3 + 1]; if (y > Y(0.6) && y < Y(0.75) && Math.abs(px[v * 3] - cx) < H * 0.05) { dist[v] = 0; push(0, v); } }
+    while (heap.length) {
+      const [d0, v] = pop(); if (d0 > dist[v]) continue;
+      for (const n2 of nb[v]) { const dd = d0 + Math.hypot(px[n2 * 3] - px[v * 3], px[n2 * 3 + 1] - px[v * 3 + 1], px[n2 * 3 + 2] - px[v * 3 + 2]); if (dd < dist[n2]) { dist[n2] = dd; push(dd, n2); } }
+    }
+    let nDet = 0;
+    parts.forEach(({ a }, pi) => { const g = gid[pi]; for (let i = 0; i < g.length; i++) {
+      const x = a[i * 3], y = a[i * 3 + 1], z = a[i * 3 + 2]; if (y < Y(0.35)) continue;
+      const dy = y > Y(0.75) ? y - Y(0.75) : y < Y(0.6) ? Y(0.6) - y : 0, straight = Math.hypot(x - cx, dy, z - zc0);
+      const along = dist[g[i]];
+      if (along > H * 0.15 && (along === Infinity || along > straight * 2.2 + H * 0.05)) { detached[pi][i] = 1; nDet++; }
+    } });
+    if (nDet > n * 0.4) for (const dm of detached) dm.fill(0); // something odd (a model in pieces): don't trust it
+  } catch (e) { console.warn('auto-rig hair', e); }
   // hands: the vertex farthest out on each side above the hips
-  const tip = (s) => { let best = null, bx = -Infinity; for (const { a } of parts) for (let i = 0; i < a.length; i += 3) { if (a[i + 1] < Y(0.3)) continue; const d = s * L * (a[i] - cx); if (d > bx) { bx = d; best = [a[i], a[i + 1], a[i + 2]]; } } return best; };
+  const tip = (s) => { let best = null, bx = -Infinity; for (const [pi, { a }] of parts.entries()) for (let i = 0; i < a.length; i += 3) { if (a[i + 1] < Y(0.3) || detached[pi][i / 3]) continue; const d = s * L * (a[i] - cx); if (d > bx) { bx = d; best = [a[i], a[i + 1], a[i + 2]]; } } return best; };
   const foot = (s) => { let x = 0, z = 0, k = 0; for (const { a } of parts) for (let i = 0; i < a.length; i += 3) if (a[i + 1] < Y(0.06) && s * L * (a[i] - cx) > 0) { x += a[i]; z += a[i + 2]; k++; } return k ? [x / k, z / k] : [cx + s * L * H * 0.06, zc]; };
   const J = {};
   J.pelvis = torso(0.53); J.spine = torso(0.6); J.chest = torso(0.7); J.neck = torso(0.84); J.head = torso(0.875);
@@ -668,10 +698,10 @@ export function autoRigHumanoid(node, opt = {}) {
     // farthest point is off that line, the hand goes where that line leads, one arm's length on
     if (reach[1] < sh[1] - H * 0.2) {
       const upper = (f) => {
-        let ox = -Infinity; for (const { a } of parts) for (let i = 0; i < a.length; i += 3) { if (Math.abs(a[i + 1] - Y(f)) > H * 0.012) continue; ox = Math.max(ox, s * L * (a[i] - cx)); }
+        let ox = -Infinity; for (const [pi, { a }] of parts.entries()) for (let i = 0; i < a.length; i += 3) { if (Math.abs(a[i + 1] - Y(f)) > H * 0.012 || detached[pi][i / 3]) continue; ox = Math.max(ox, s * L * (a[i] - cx)); }
         if (!isFinite(ox)) return null;
         // the arm's middle: a little in from its outer edge (its inner side may touch the body)
-        let z = 0, k = 0; for (const { a } of parts) for (let i = 0; i < a.length; i += 3) { if (Math.abs(a[i + 1] - Y(f)) > H * 0.012 || s * L * (a[i] - cx) < ox - H * 0.02) continue; z += a[i + 2]; k++; }
+        let z = 0, k = 0; for (const [pi, { a }] of parts.entries()) for (let i = 0; i < a.length; i += 3) { if (Math.abs(a[i + 1] - Y(f)) > H * 0.012 || s * L * (a[i] - cx) < ox - H * 0.02 || detached[pi][i / 3]) continue; z += a[i + 2]; k++; }
         return k ? [cx + s * L * (ox - H * 0.028), Y(f), z / k] : null;
       };
       const u1 = upper(0.72), u2 = upper(0.62);
@@ -688,6 +718,10 @@ export function autoRigHumanoid(node, opt = {}) {
     J['elbow' + S] = lerp(sh, reach, 0.44);
     J['hand' + S] = lerp(sh, reach, 0.83);
     J['handTip' + S] = reach;
+    // where the user tapped the elbow and wrist (Fix the arms)
+    const hE = opt.armHints && opt.armHints['elbow' + S], hW = opt.armHints && opt.armHints['hand' + S];
+    if (hE) J['elbow' + S] = hE.slice();
+    if (hW) { J['hand' + S] = hW.slice(); const from = J['elbow' + S]; J['handTip' + S] = hW.map((v, i) => v + (v - from[i]) * 0.35); }
     const [fx, fz] = foot(s);
     J['hip' + S] = [J.pelvis[0] + s * L * H * 0.055, Y(0.5), J.pelvis[2]];
     J['foot' + S] = [fx, Y(0.045), fz - L * 0 ];
@@ -717,10 +751,18 @@ export function autoRigHumanoid(node, opt = {}) {
   const dist = (s) => { ab.subVectors(s.b, s.a); ap.subVectors(P, s.a); const t = Math.max(0, Math.min(1, ap.dot(ab) / (ab.lengthSq() || 1))); return P.distanceTo(ab.multiplyScalar(t).add(s.a)); };
   // torso half-width: the median |x| of the vertices at chest and waist height that are within
   // the shoulders (arms hanging at the sides are farther out)
-  const xs = [];
+  const xs = [], R0arm = 0.04;
+  const hinted = (k) => !!(opt.armHints && /^(shoulder|elbow|hand)[LR]$/.test(k) && opt.armHints['elbow' + k.slice(-1)]);
   for (const { a } of parts) for (let i = 0; i < a.length; i += 3) { const y = a[i + 1]; if (y > Y(0.6) && y < Y(0.72)) { const dx = Math.abs(a[i] - cx); if (dx < H * 0.14) xs.push(dx); } }
   xs.sort((p, q) => p - q);
-  const torsoHalf = xs.length ? Math.min(H * 0.11, xs[Math.floor(xs.length * 0.9)] * 1.02) : H * 0.085;
+  let torsoHalf = xs.length ? Math.min(H * 0.11, xs[Math.floor(xs.length * 0.9)] * 1.02) : H * 0.085;
+  // arms tapped in by hand (Fix the arms): the torso stops short of them, so a hanging arm close
+  // to the body (or behind hair) is the arm's, not the chest's
+  if (opt.armHints) for (const S of ['L', 'R']) if (opt.armHints['elbow' + S]) {
+    const e = J['elbow' + S], s0 = J['shoulder' + S];
+    const inner = Math.min(Math.abs(e[0] - cx), Math.abs((e[0] + s0[0]) / 2 - cx)) - R0arm * H * 0.9;
+    if (inner > H * 0.04) torsoHalf = Math.min(torsoHalf, inner);
+  }
   // every bone is a capsule with its own thickness (the torso an ellipse: wide, less deep), and a
   // vertex belongs to the bone it is nearest to *in units of that thickness* — so the side of the
   // chest stays with the chest even when an arm hangs right next to it
@@ -736,6 +778,7 @@ export function autoRigHumanoid(node, opt = {}) {
     sg.r = sg.torso ? torsoHalf : R0[base] * H; sg.rz = sg.torso ? torsoDepth : sg.r;
     sg.dir = sg.b.clone().sub(sg.a); sg.len = sg.dir.length() || 1e-6; sg.dir.divideScalar(sg.len);
     sg.par = parentOf[sg.k] ? segs.findIndex((x) => x.k === parentOf[sg.k]) : -1;
+    sg.hinted = hinted(sg.k);
   });
   const cp = new T.Vector3();
   const ndist = (sg) => {
@@ -747,7 +790,7 @@ export function autoRigHumanoid(node, opt = {}) {
   const nearest = (out) => {
     const side = L * (P.x - cx) > H * 0.02 ? 'L' : L * (P.x - cx) < -H * 0.02 ? 'R' : '';
     let best = 0, bd = Infinity;
-    for (let i = 0; i < segs.length; i++) { let x = ndist(segs[i]); if (segs[i].side && side && segs[i].side !== side) x *= 4; if (out) out[i] = x; if (x < bd) { bd = x; best = i; } }
+    for (let i = 0; i < segs.length; i++) { let x = ndist(segs[i]); if (segs[i].side && side && segs[i].side !== side) x *= 4; if (segs[i].hinted && x > 2) x = 50 + x; if (out) out[i] = x; if (x < bd) { bd = x; best = i; } }
     return best;
   };
   // the limbs' real thickness (armour, sleeves, a thin or heavy build): the usual distance of
@@ -755,7 +798,7 @@ export function autoRigHumanoid(node, opt = {}) {
   {
     const acc = segs.map(() => []);
     for (const { a } of parts) { const step = Math.max(1, Math.floor(a.length / 3 / 60000)); for (let i = 0; i < a.length; i += 3 * step) { P.set(a[i], a[i + 1], a[i + 2]); const bst = nearest(null); if (!segs[bst].torso) acc[bst].push(ndist(segs[bst]) * segs[bst].r); } }
-    segs.forEach((sg, i) => { if (sg.torso || acc[i].length < 12) return; acc[i].sort((p, q) => p - q); const med = acc[i][Math.floor(acc[i].length * 0.75)]; sg.r = sg.rz = Math.max(sg.r * 0.6, Math.min(sg.r * 1.8, med)); });
+    segs.forEach((sg, i) => { if (sg.torso || sg.hinted || acc[i].length < 12) return; acc[i].sort((p, q) => p - q); const med = acc[i][Math.floor(acc[i].length * 0.75)]; sg.r = sg.rz = Math.max(sg.r * 0.6, Math.min(sg.r * 1.8, med)); });
     // left and right alike
     for (const sg of segs) if (sg.side === 'L') { const o = segs.find((x) => x.k === sg.k.replace(/L$/, 'R')); if (o) { const m = (sg.r + o.r) / 2; sg.r = sg.rz = o.r = o.rz = m; } }
   }
@@ -763,7 +806,8 @@ export function autoRigHumanoid(node, opt = {}) {
   // everything goes into one group placed first under the node (rigImported turns that child)
   const holder = new T.Group(); holder.name = 'autorig';
   holder.add(bones[0]);
-  for (const { m, a } of parts) {
+  const headSeg = segs.findIndex((x) => x.k === 'head');
+  for (const [pi, { m, a }] of parts.entries()) {
     const g = m.geometry.clone(), cnt = g.attributes.position.count;
     // geometry baked into the node's space (the skinned mesh sits at the node's origin)
     g.applyMatrix4(new T.Matrix4().multiplyMatrices(inv, m.matrixWorld));
@@ -771,6 +815,7 @@ export function autoRigHumanoid(node, opt = {}) {
     const dn = new Float32Array(NB);
     for (let v = 0; v < cnt; v++) {
       P.set(a[v * 3], a[v * 3 + 1], a[v * 3 + 2]);
+      if (detached[pi][v] && headSeg >= 0) { W[v * NB + headSeg] = 1; continue; } // hair: with the head
       const best = nearest(dn);
       // rigid on its own bone; shared with the bone across a joint only in a band around that joint
       const B = segs[best], zb = B.r;

@@ -386,7 +386,7 @@ export class Timeline {
     const c = makeCanvas(w, hgt), x = c.getContext('2d');
     x.scale(w / this.doc.width, hgt / this.doc.height);
     if (bg && !this.doc.bgVisible) { x.fillStyle = '#fff'; x.fillRect(0, 0, this.doc.width, this.doc.height); }
-    this.doc.composite(x, { frame: f, drafts: false }); // draft tracks (exercise guides) stay out of exports
+    this.doc.composite(x, { frame: f, drafts: false, export: true }); // draft tracks (exercise guides) stay out of exports
     return c;
   }
 

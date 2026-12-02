@@ -955,7 +955,7 @@ export function openActions(app, anchor) {
       menuItem('video', 'Insert a video frame', () => Media.insertVideoFrame(app)),
       d.mode === 'animate' && menuItem('video', 'Import video as animation', () => Media.importVideoAsAnimation(app)),
       d.mode === 'animate' && menuItem('play', 'Cut library (draw over a cut)', () => { closePopover(); openCutLibrary(app); }, 'reference'),
-      d.mode !== 'animate' && menuItem('cube', 'Add 3D layer (model / figure)', () => app.add3DLayer()),
+      menuItem('cube', d.mode === 'animate' ? 'Add 3D models (start hidden)' : 'Add 3D layer (model / figure)', () => app.add3DLayer()),
       menuItem('brushImport', 'Import brushes', () => importBrushesFlow(app), '.sut · .brush'),
       menuItem('brushImport', 'Import ibis Paint brush', () => Ibis.importIbisQR(app), 'QR code'),
       d.mode !== 'animate' && menuItem('pencil', 'Add text', () => app.addText('none')),
