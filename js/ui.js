@@ -141,10 +141,10 @@ export function dockClassic(app) {
 }
 export const floatOpen = (key) => floats.has(key);
 // open a panel directly as a floating window (e.g. the Reference companion)
-export function openFloating(key, title, { width = 320, head = [], body, onClose }) {
+export function openFloating(key, title, { width = 320, head = [], body, onClose, at }) {
   if (floats.has(key)) return;
   const headBox = h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } }, ...head);
-  makeFloat(key, title, width, headBox, body, onClose, { left: innerWidth - width - 90, top: 80 });
+  makeFloat(key, title, width, headBox, body, onClose, at || { left: innerWidth - width - 90, top: 80 });
 }
 export const isFloating = (key) => floats.has(key);
 // the Cut library in a floating window, over the canvas (to pick a cut to draw over)
@@ -336,6 +336,58 @@ const COLOR_TABS = [
 // with Hue / Saturation / Brightness bars underneath that work in every mode.
 // target (optional): another colour to edit with the full panel, e.g. the background:
 // { get(): hex, set(hex, commit), title, key }
+const SLIDERS_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 3v18M3 17h18"/><circle cx="6" cy="8" r="2.2" fill="currentColor"/><circle cx="15" cy="17" r="2.2" fill="currentColor"/></svg>';
+// HSL (lightness: black … the colour … white), for the two floating sliders
+const rgbToHsl = (r, g, b) => {
+  r /= 255; g /= 255; b /= 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+  if (!d) return [null, 0, l];
+  const s = d / (1 - Math.abs(2 * l - 1));
+  let hh = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  hh *= 60; if (hh < 0) hh += 360;
+  return [hh, s, l];
+};
+const hslToHex = (hh, s, l) => {
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((hh / 60) % 2 - 1)), m = l - c / 2;
+  const [r, g, b] = hh < 60 ? [c, x, 0] : hh < 120 ? [x, c, 0] : hh < 180 ? [0, c, x] : hh < 240 ? [0, x, c] : hh < 300 ? [x, 0, c] : [c, 0, x];
+  return rgbToHex(Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255));
+};
+// two sliders in a small floating window: up / down makes the current colour lighter or darker,
+// left / right moves to another hue at the same lightness and strength
+export function openColorSliders(app) {
+  if (isFloating('color-sliders')) { closeFloat('color-sliders'); return; }
+  let [hh, sat, lit] = rgbToHsl(...hexToRgb(app.color)); if (hh == null) hh = 0;
+  let selfSet = false;
+  const vBar = h('div', { class: 'cs-v' }), vThumb = h('div', { class: 'cs-thumb' }); vBar.append(vThumb);
+  const hBar = h('div', { class: 'cs-h' }), hThumb = h('div', { class: 'cs-thumb' }); hBar.append(hThumb);
+  const sw = h('div', { class: 'cs-swatch' });
+  const hexOf = () => hslToHex(hh, sat, lit);
+  const paint = () => {
+    const pc = (x) => Math.round(x * 100) + '%';
+    vBar.style.background = `linear-gradient(180deg,#fff,hsl(${hh},${pc(sat)},50%),#000)`;
+    hBar.style.background = `linear-gradient(90deg,${[0, 60, 120, 180, 240, 300, 360].map((a) => `hsl(${a},${pc(sat)},${pc(lit)})`).join(',')})`;
+    vThumb.style.top = (1 - lit) * 100 + '%'; hThumb.style.left = hh / 360 * 100 + '%';
+    vThumb.style.background = hThumb.style.background = sw.style.background = hexOf();
+  };
+  const set = (final) => { selfSet = true; app.setColor(hexOf(), final); selfSet = false; paint(); };
+  const drag = (el, fn) => {
+    let on = false;
+    el.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); on = true; el.setPointerCapture(e.pointerId); fn(e); set(false); });
+    el.addEventListener('pointermove', (e) => { if (!on) return; fn(e); set(false); });
+    const up = () => { if (!on) return; on = false; set(true); };
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  };
+  drag(vBar, (e) => { const r = vBar.getBoundingClientRect(); lit = clamp(1 - (e.clientY - r.top) / r.height, 0, 1); });
+  drag(hBar, (e) => { const r = hBar.getBoundingClientRect(); hh = clamp((e.clientX - r.left) / r.width, 0, 1) * 359.9; });
+  const listener = (c) => { if (selfSet) return; const [h2, s2, l2] = rgbToHsl(...hexToRgb(c)); if (h2 != null) hh = h2; sat = s2; lit = l2; paint(); };
+  app.colorListeners.add(listener);
+  const body = h('div', { class: 'cs-wrap' },
+    h('div', { class: 'cs-row' }, vBar, h('div', { class: 'cs-side' }, sw, h('div', { class: 'cs-hint' }, '↕ lighter / darker'), h('div', { class: 'cs-hint' }, '↔ hue, same lightness'))),
+    hBar);
+  openFloating('color-sliders', 'Shade & hue', { width: 230, body, onClose: () => app.colorListeners.delete(listener), at: { left: 110, top: 110 } });
+  paint();
+}
+
 export function openColor(app, anchor, target = null) {
   const curHex = () => (target ? target.get() : app.color);
   let [hh, s, v] = rgbToHsv(...hexToRgb(curHex()));
@@ -344,6 +396,7 @@ export function openColor(app, anchor, target = null) {
   let selfSet = false;
   const body = h('div', { class: 'color-panel' });
   const head = h('div', { class: 'color-chips' });
+  const slidersBtn = target ? null : h('button', { class: 'icon-btn', title: 'Two floating sliders: lighter / darker, and another hue at the same lightness', html: SLIDERS_ICON, onclick: () => openColorSliders(app) });
   const chipCur = h('div', { class: 'chip-cur' }), chipPrev = h('button', { class: 'chip-prev', title: 'Previous color', onclick: () => setFromHex(prev) });
   head.append(chipPrev, chipCur);
   const tabsEl = h('div', { class: 'pop-tabs' });
@@ -659,7 +712,7 @@ export function openColor(app, anchor, target = null) {
   };
   if (!target) app.colorListeners.add(listener);
   renderTab();
-  openPopover(anchor, { title: target ? target.title : 'Colours', body, head: [head], width: 400, key: target ? target.key || 'color-target' : 'color', float: true, onClose: () => { app.colorListeners.delete(listener); target && target.onClose && target.onClose(); } });
+  openPopover(anchor, { title: target ? target.title : 'Colours', body, head: [head, slidersBtn].filter(Boolean), width: 400, key: target ? target.key || 'color-target' : 'color', float: true, onClose: () => { app.colorListeners.delete(listener); target && target.onClose && target.onClose(); } });
 }
 
 // ───────── brush previews ─────────
