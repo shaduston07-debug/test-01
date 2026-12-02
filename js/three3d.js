@@ -242,11 +242,19 @@ function gizmoCenter(e, joint) {
 }
 function placeGizmo(rt) {
   const g = rt.gizmo, tg = rt.gizmoTarget, e = tg && rt.objs.get(tg.id);
+  // several models selected: a thin box round each of them
+  for (const b of rt.groupBoxes || []) { rt.scene.remove(b); b.geometry.dispose(); }
+  rt.groupBoxes = [];
+  const group = tg && tg.ids ? tg.ids.map((id) => rt.objs.get(id)).filter(Boolean) : [];
+  if (group.length > 1) {
+    rt.scene.updateMatrixWorld(true);
+    for (const x of group) { const bh = new T.Box3Helper(new T.Box3().setFromObject(x.node), 0x4d93ff); bh.material.depthTest = false; bh.renderOrder = 999; bh.userData.handle = null; bh.raycast = () => {}; rt.scene.add(bh); rt.groupBoxes.push(bh); }
+  }
   if (!g) return;
   g.visible = !!e;
   if (!e) return;
   rt.scene.updateMatrixWorld(true);
-  const c = gizmoCenter(e, tg.joint);
+  const c = group.length > 1 ? group.reduce((a, x) => a.add(gizmoCenter(x, null)), new T.Vector3()).divideScalar(group.length) : gizmoCenter(e, tg.joint);
   g.position.copy(c);
   g.scale.setScalar(rt.camera.position.distanceTo(c) * Math.tan(rt.camera.fov * Math.PI / 360) * (tg.joint ? 0.2 : 0.3));
   // a joint gets its rings and the three move arrows (the arrows pull that part along, the
@@ -1100,7 +1108,8 @@ export function tool3d(app) {
     syncGizmo() {
       const L = this.layer(), rt = L && runtimes.get(L); if (!rt) return;
       const show = !this.off && this.gizmoOn && this.sel && rt.objs.has(this.sel) && ['object', 'move', 'rotate', 'scale', 'pose'].includes(this.mode);
-      rt.gizmoTarget = show ? { id: this.sel, joint: this.mode === 'object' || this.mode === 'pose' ? this.joint : null } : null;
+      const ids = this.groupIds();
+      rt.gizmoTarget = show ? { id: this.sel, joint: this.mode === 'object' || this.mode === 'pose' ? this.joint : null, ids: ids.length > 1 ? ids : null } : null;
     },
     async redraw(scale = 1) {
       const L = this.layer(); if (!L) return;
@@ -1348,13 +1357,14 @@ export function tool3d(app) {
         const e = rt.objs.get(this.sel); if (!e) return;
         const o = e.data;
         const ka = 0.008 * this.gain(), qd = new T.Quaternion().setFromAxisAngle(up, this.scr(dx) * ka).multiply(new T.Quaternion().setFromAxisAngle(right, this.scr(dy) * ka));
+        const grp = ['move', 'rotate', 'scale'].includes(this.mode) ? this.groupEntries() : [e];
         if (this.mode === 'move') {
-          const k = unit(cam.position.distanceTo(e.node.position));
-          o.pos = e.node.position.clone().add(right.clone().multiplyScalar(dx * k)).add(up.clone().multiplyScalar(-dy * k)).toArray();
+          const k = unit(cam.position.distanceTo(e.node.position)), dv = right.clone().multiplyScalar(dx * k).add(up.clone().multiplyScalar(-dy * k));
+          for (const x of grp) { x.data.pos = x.node.position.clone().add(dv).toArray(); if (x !== e) syncObject(x); }
         } else if (this.mode === 'rotate') {
-          o.quat = qd.multiply(e.node.quaternion).toArray();
+          for (const x of grp) { x.data.quat = qd.clone().multiply(x.node.quaternion).toArray(); if (x !== e) syncObject(x); }
         } else if (this.mode === 'scale') {
-          o.scale = clamp(o.scale * Math.exp(-dy * 0.005), 0.05, 50);
+          for (const x of grp) { x.data.scale = clamp((x.data.scale || 1) * Math.exp(-dy * 0.005), 0.05, 50); if (x !== e) syncObject(x); }
         } else if ((this.mode === 'pose' || this.dragIK) && this.joint && e.joints && e.rig === 'human' && this.ik && M.IK_CHAINS[this.joint]) {
           // drag a hand / foot: the arm / leg follows (two-bone IK), like Clip Studio
           const j = e.joints[this.joint], at = j.getWorldPosition(new T.Vector3());
@@ -1496,6 +1506,7 @@ export function tool3d(app) {
         this.gz.per = sd.length() > 12 ? per : rt.camera.position.distanceTo(this.gz.c) * 0.002;
         this.gz.pp = new T.Vector2(p.x, p.y);
       }
+      if (!this.gz.joint) { const grp = this.groupEntries(); if (grp.length > 1) this.gz.group = grp.map((x) => ({ e: x, s0: x.data.scale || 1, wp0: x.node.getWorldPosition(new T.Vector3()) })); }
       if (handle === 'sc') { this.gz.d0 = this.gz.last; this.gz.s0 = e.data.scale || 1; this.gz.p0 = e.node.getWorldPosition(new T.Vector3()); }
       return true;
     },
@@ -1524,6 +1535,13 @@ export function tool3d(app) {
       const g = this.gz, now = this.gizmoParam(p), o = g.e.data, node = g.e.node;
       if (g.handle === 'sc') {
         if (!now || !g.d0) return;
+        if (g.group) {
+          // the whole group grows from its centre, keeping the gaps between the models in step
+          const k = clamp(now / g.d0, 0.02, 100);
+          for (const x of g.group) { x.e.data.scale = clamp(x.s0 * k, 0.02, 100); x.e.data.pos = x.e.node.parent.worldToLocal(x.wp0.clone().sub(g.c).multiplyScalar(k).add(g.c)).toArray(); syncObject(x.e); }
+          app.showHud && app.showHud(Math.round(k * 100) + '%');
+          return;
+        }
         // grows from its base, so anything standing on the floor stays on it
         o.scale = clamp(g.s0 * now / g.d0, 0.02, 100);
         syncObject(g.e); app.showHud && app.showHud(Math.round(o.scale * 100) + '%');
@@ -1543,11 +1561,14 @@ export function tool3d(app) {
           const j = g.e.joints[g.joint], pq = j.parent.getWorldQuaternion(new T.Quaternion());
           o.pose = { ...(o.pose || {}), [g.joint]: pq.clone().invert().multiply(q).multiply(pq).multiply(j.quaternion).toArray() };
         } else {
-          const pq = node.parent.getWorldQuaternion(new T.Quaternion());
-          o.quat = pq.clone().invert().multiply(q).multiply(pq).multiply(node.quaternion).toArray();
-          // turn about the manipulator's centre, not the object's origin
-          const wp = node.getWorldPosition(new T.Vector3()).sub(g.c).applyQuaternion(q).add(g.c);
-          o.pos = node.parent.worldToLocal(wp).toArray();
+          // the group turns together about the manipulator's centre (one model: about its own)
+          for (const x of g.group ? g.group.map((y) => y.e) : [g.e]) {
+            const nd = x.node, ox = x.data, pq = nd.parent.getWorldQuaternion(new T.Quaternion());
+            ox.quat = pq.clone().invert().multiply(q).multiply(pq).multiply(nd.quaternion).toArray();
+            const wp = nd.getWorldPosition(new T.Vector3()).sub(g.c).applyQuaternion(q).add(g.c);
+            ox.pos = nd.parent.worldToLocal(wp).toArray();
+            if (x !== g.e) syncObject(x);
+          }
         }
       } else {
         let d;
@@ -1559,6 +1580,7 @@ export function tool3d(app) {
         g.last = now;
         if (g.joint && g.e.joints && !/^(pelvis|hips|root)$/i.test(g.joint)) { this.moveJoint(g, d); return; }
         o.pos = node.parent.worldToLocal(node.getWorldPosition(new T.Vector3()).add(d)).toArray();
+        if (g.group) for (const x of g.group) if (x.e !== g.e) { x.e.data.pos = x.e.node.parent.worldToLocal(x.e.node.getWorldPosition(new T.Vector3()).add(d)).toArray(); syncObject(x.e); }
       }
       syncObject(g.e);
     },
@@ -1727,9 +1749,19 @@ export function tool3d(app) {
     // tap: select a model; tap the selected one again on a body part for that joint's rings
     tapSelect(hit) {
       const rt = runtimes.get(this.layer()); this.posBack = false;
+      if (this.multiOn && hit) {
+        // Select several: a tap adds the model, a second tap takes it out again
+        const set = new Set(this.groupIds());
+        if (set.has(hit.objId) && set.size > 1) { set.delete(hit.objId); if (this.sel === hit.objId) this.sel = [...set].pop(); }
+        else { set.add(hit.objId); this.sel = hit.objId; }
+        this.multi = set; this.joint = null;
+        this.highlight(null); this.syncGizmo(); app.updateCtxBar(); this.panelRefresh(); this.redraw(1);
+        return;
+      }
+      if (!hit) { this.multi = null; }
       if (!hit) { this.sel = null; this.joint = null; }
       else if (hit.objId === this.sel && this.selBefore === hit.objId) { const e = rt.objs.get(hit.objId); this.joint = e && e.joints && hit.joint && hit.joint !== this.jointBefore ? hit.joint : null; }
-      else { this.sel = hit.objId; this.joint = null; }
+      else { this.sel = hit.objId; this.joint = null; this.multi = null; }
       this.highlight(this.joint); app.updateCtxBar(); this.panelRefresh();
     },
     // ── property panel (like Clip Studio's tool property / sub tool detail for 3D) ──
@@ -2150,6 +2182,8 @@ export function tool3d(app) {
         return [cb('✏️ Drawing on model', () => { this.drawOn = false; app.updateCtxBar(); }, true), cb('Draw', () => { this.drawErase = false; app.updateCtxBar(); }, !this.drawErase), cb('Erase', () => { this.drawErase = true; app.updateCtxBar(); }, !!this.drawErase), h('span', { class: 'cb-label' }, 'Width'), w, cb('Done', () => { this.drawOn = false; app.updateCtxBar(); }, false, 'primary')];
       }
       // a body part is picked: one tap back to the whole model (its arrows then move all of it)
+      const nSel = this.groupIds().length;
+      items.push(cb(this.multiOn ? `Select several (${nSel})` : 'Select several', () => { this.multiOn = !this.multiOn; if (!this.multiOn && this.multi) { this.multi = null; this.syncGizmo(); this.redraw(1); } else { this.joint = null; this.highlight(null); this.redraw(1); toast('Tap models to add them (tap again to take one out). The arrows, rings and scale then move them together', 3500); } app.updateCtxBar(); }, this.multiOn));
       if (this.sel && this.joint) items.push(cb('Whole model', () => { this.joint = null; this.highlight(null); this.redraw(1); app.updateCtxBar(); this.panelRefresh && this.panelRefresh(); }));
       if (posable) items.push(cb('Poses', () => this.poseMenu()));
       items.push(cb('Draw', () => { this.drawOn = true; this.drawErase = false; toast('Draw on the model with the pencil: the lines stay on it when it turns or moves. Fingers turn the camera.', 3500); app.updateCtxBar(); }),
@@ -2292,6 +2326,13 @@ export function tool3d(app) {
     },
     addShape(k, l) { this.addObject({ id: uid(), kind: 'prim', prim: k, name: l, pos: [0.8, 0, 0], quat: [0, 0, 0, 1], scale: 1, color: '#cfcac2' }, 'Add ' + l); },
     selEntry() { const L = this.layer(), rt = L && runtimes.get(L); return rt && this.sel ? rt.objs.get(this.sel) : null; },
+    // several models selected at once (Select several): their ids, the main one included
+    groupIds() {
+      const rt = runtimes.get(this.layer()); if (!rt || !this.multi || !this.sel) return this.sel ? [this.sel] : [];
+      const ids = [...this.multi].filter((id) => rt.objs.has(id)); if (!ids.includes(this.sel)) ids.unshift(this.sel);
+      return ids;
+    },
+    groupEntries() { const rt = runtimes.get(this.layer()); return rt ? this.groupIds().map((id) => rt.objs.get(id)).filter(Boolean) : []; },
     jointLabel(j) {
       const side = /L\d?$/.test(j) ? 'left ' : /R\d?$/.test(j) ? 'right ' : '';
       const base = j.replace(/^d_/, '').replace(/(L|R)(\d?)$/, '$2').replace(/(\d)$/, ' $1');
@@ -2953,10 +2994,10 @@ export function tool3d(app) {
     deleteSel() {
       const L = this.layer(), rt = runtimes.get(L), e = rt && rt.objs.get(this.sel);
       if (!e) return;
-      const b = this.snapshot();
-      rt.scene.remove(e.node); rt.objs.delete(this.sel);
-      L.scene3d.objects = L.scene3d.objects.filter((o) => o.id !== this.sel);
-      this.sel = null; this.joint = null;
+      const b = this.snapshot(), ids = this.groupIds();
+      for (const id of ids) { const x = rt.objs.get(id); if (x) { rt.scene.remove(x.node); rt.objs.delete(id); } }
+      L.scene3d.objects = L.scene3d.objects.filter((o) => !ids.includes(o.id));
+      this.sel = null; this.joint = null; this.multi = null;
       // the undo snapshot restores data only, so rebuild the runtime on undo
       const after = this.snapshot();
       app.history.push({ label: 'Delete object', undo: async () => { L.scene3d = JSON.parse(b); runtimes.delete(L); await render3D(L, app.doc, 1); app.changed('active'); }, redo: async () => { L.scene3d = JSON.parse(after); runtimes.delete(L); await render3D(L, app.doc, 1); app.changed('active'); } });
