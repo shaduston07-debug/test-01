@@ -274,5 +274,16 @@
   "uid": "b6877a2e54b844c5b96bc5eab80f2512",
   "like": "Low-poly slum village",
   "thumb": "thumbs/b6877a2e54b844c5b96bc5eab80f2512.jpg"
+ },
+ {
+  "file": "1965-Pontiac-GTO.glb",
+  "name": "1965 Pontiac GTO",
+  "author": "ddiaz-design",
+  "license": "CC Attribution-NonCommercial-ShareAlike",
+  "page": "https://sketchfab.com/3d-models/b70ebfcb415146c7b8442ea2877af7ad",
+  "uid": "b70ebfcb415146c7b8442ea2877af7ad",
+  "like": "Classic 1960s muscle car",
+  "thumb": "thumbs/b70ebfcb415146c7b8442ea2877af7ad.jpg",
+  "fit": "vehicle"
  }
 ]

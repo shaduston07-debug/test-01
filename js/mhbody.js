@@ -508,7 +508,12 @@ export function rigImported(node, mapNames) {
     pelvisBone.position.copy(pelvisRest).add(dp.applyQuaternion(pelvisBone.parent.getWorldQuaternion(new T.Quaternion()).invert().multiply(node.getWorldQuaternion(new T.Quaternion()))).divideScalar(parentScale || 1));
     node.updateMatrixWorld(true);
   };
-  return { root: node, joints, world, H: H || 1.7, rest: MH_REST, drive, imported: true, mapped: Object.keys(map).length, bindQ };
+  // a skeleton fitted by autoRigHumanoid: at rest it stands exactly as it was sculpted (the generic
+  // arm angle would swing arms modelled close to the body out through it). Rigs from a file keep
+  // the relaxed rest pose (theirs is often a T-pose)
+  const R2D = 180 / Math.PI, rest = { ...MH_REST };
+  if (node.getObjectByName('autorig')) for (const [n, q] of Object.entries(bindQ)) { const e = new T.Euler().setFromQuaternion(q); rest[n] = [e.x * R2D, e.y * R2D, e.z * R2D]; }
+  return { root: node, joints, world, H: H || 1.7, rest, drive, imported: true, mapped: Object.keys(map).length, bindQ };
 }
 
 // rest pose: arms relaxed down, fingers as sculpted (no extra curl)
@@ -657,7 +662,29 @@ export function autoRigHumanoid(node, opt = {}) {
     const t = tip(s);
     J['clav' + S] = [J.chest[0] + s * L * H * 0.025, Y(0.8), J.chest[2]];
     J['shoulder' + S] = sh;
-    const reach = t && Math.abs(t[0] - sh[0]) > H * 0.12 ? t : [sh[0] + s * L * H * 0.08, Y(0.42), sh[2]];
+    let reach = t && Math.abs(t[0] - sh[0]) > H * 0.12 ? t : [sh[0] + s * L * H * 0.08, Y(0.42), sh[2]];
+    // arms hanging down beside wide hips: the farthest point out can be a hip, not a hand. The
+    // upper arm (outermost between armpit and waist) shows the arm's real direction; when the
+    // farthest point is off that line, the hand goes where that line leads, one arm's length on
+    if (reach[1] < sh[1] - H * 0.2) {
+      const upper = (f) => {
+        let ox = -Infinity; for (const { a } of parts) for (let i = 0; i < a.length; i += 3) { if (Math.abs(a[i + 1] - Y(f)) > H * 0.012) continue; ox = Math.max(ox, s * L * (a[i] - cx)); }
+        if (!isFinite(ox)) return null;
+        // the arm's middle: a little in from its outer edge (its inner side may touch the body)
+        let z = 0, k = 0; for (const { a } of parts) for (let i = 0; i < a.length; i += 3) { if (Math.abs(a[i + 1] - Y(f)) > H * 0.012 || s * L * (a[i] - cx) < ox - H * 0.02) continue; z += a[i + 2]; k++; }
+        return k ? [cx + s * L * (ox - H * 0.028), Y(f), z / k] : null;
+      };
+      const u1 = upper(0.72), u2 = upper(0.62);
+      if (u1 && u2) {
+        // front-to-back the arm stays in line with the shoulder (a bust or a belly beside it would pull it forward)
+        const d = new T.Vector3(u2[0] - u1[0], u2[1] - u1[1], 0).normalize(), r = new T.Vector3(reach[0] - sh[0], reach[1] - sh[1], reach[2] - sh[2]);
+        if (d.y < -0.6 && r.clone().normalize().dot(d) < Math.cos(12 * Math.PI / 180)) {
+          const start = new T.Vector3(u1[0], u1[1], sh[2]).addScaledVector(d, -(u1[1] - sh[1]) / d.y);
+          reach = start.addScaledVector(d, H * 0.44).toArray();
+          J['shoulder' + S] = [sh[0], sh[1], sh[2]];
+        }
+      }
+    }
     J['elbow' + S] = lerp(sh, reach, 0.44);
     J['hand' + S] = lerp(sh, reach, 0.83);
     J['handTip' + S] = reach;
@@ -772,6 +799,42 @@ export function autoRigHumanoid(node, opt = {}) {
     const idx = g.index ? g.index.array : null, tris = idx ? idx.length : cnt;
     const nbr = Array.from({ length: G }, () => new Set());
     for (let t = 0; t + 2 < tris; t += 3) { const p0 = grp[idx ? idx[t] : t], p1 = grp[idx ? idx[t + 1] : t + 1], p2 = grp[idx ? idx[t + 2] : t + 2]; nbr[p0].add(p1).add(p2); nbr[p1].add(p0).add(p2); nbr[p2].add(p0).add(p1); }
+    // skin must be connected the way the skeleton is: a patch given to the hand has to touch the
+    // forearm's skin, the forearm's the upper arm's … back to the hips. A patch that only touches
+    // other parts (the hip beside a hanging hand, the waist beside the arm, a top's edge near the
+    // shoulder) goes with the part around it — otherwise posing tears it away into spikes and smears
+    {
+      const lab = new Int32Array(G);
+      for (let gi = 0; gi < G; gi++) { let bi = 0, bw = -1; for (let i = 0; i < NB; i++) if (GW[gi * NB + i] > bw) { bw = GW[gi * NB + i]; bi = i; } lab[gi] = bi; }
+      // the same bone, its parent or child, or one further (a collarbone or elbow with no skin of its own between)
+      const up = (x, k) => { for (let i = 0; i < k && x >= 0; i++) x = segs[x].par; return x; };
+      const related = (x, y) => x === y || up(x, 1) === y || up(y, 1) === x || up(x, 2) === y || up(y, 2) === x;
+      for (let pass = 0; pass < 4; pass++) {
+        const comp = new Int32Array(G).fill(-1), comps = [];
+        for (let g0 = 0; g0 < G; g0++) {
+          if (comp[g0] >= 0) continue;
+          const c = comps.length, list = [g0]; comp[g0] = c;
+          for (let q = 0; q < list.length; q++) for (const n of nbr[list[q]]) if (comp[n] < 0 && lab[n] === lab[g0]) { comp[n] = c; list.push(n); }
+          comps.push(list);
+        }
+        const adj = comps.map(() => new Map());
+        for (let c = 0; c < comps.length; c++) for (const g1 of comps[c]) for (const n of nbr[g1]) if (comp[n] !== c) adj[c].set(comp[n], (adj[c].get(comp[n]) || 0) + 1);
+        // valid: reached from a body patch through related bones; whole separate pieces (no
+        // neighbours at all: a strap, an earring) keep their bone
+        const ok = new Uint8Array(comps.length), queue = [];
+        for (let c = 0; c < comps.length; c++) if (segs[lab[comps[c][0]]].torso || !adj[c].size) { ok[c] = 1; queue.push(c); }
+        for (let q = 0; q < queue.length; q++) { const c = queue[q]; for (const [d] of adj[c]) if (!ok[d] && related(lab[comps[c][0]], lab[comps[d][0]])) { ok[d] = 1; queue.push(d); } }
+        let moved = 0;
+        for (let c = 0; c < comps.length; c++) {
+          if (ok[c]) continue;
+          let to = -1, best = -1; for (const [d, k] of adj[c]) if (ok[d] && k > best) { best = k; to = lab[comps[d][0]]; }
+          if (to < 0) continue; // next pass, once a neighbour is settled
+          for (const g1 of comps[c]) { lab[g1] = to; GW.fill(0, g1 * NB, g1 * NB + NB); GW[g1 * NB + to] = 1; }
+          moved++;
+        }
+        if (!moved) break;
+      }
+    }
     let cur = GW, nxt = new Float32Array(G * NB);
     for (let it = 0; it < 2; it++) {
       for (let gi = 0; gi < G; gi++) {

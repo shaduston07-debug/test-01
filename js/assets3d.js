@@ -222,7 +222,7 @@ export async function sfSearch(o = {}) {
   catch (e) { throw new Error(navigator.onLine === false ? 'You’re offline — connect to browse Sketchfab (downloaded models still work).' : 'Couldn’t reach Sketchfab: ' + e.message); }
   if (r.status >= 400 || !r.data || !r.data.results) throw new Error('Sketchfab answered ' + r.status);
   const items = r.data.results.filter((m) => m.isDownloadable !== false && !m.isAgeRestricted).map((m) => ({
-    id: m.uid, sf: true, name: m.name || 'Untitled', thumb: sfThumb(m), author: (m.user && (m.user.displayName || m.user.username)) || '',
+    id: m.uid, sf: true, name: m.name || 'Untitled', thumb: sfThumb(m), cats: sfCats(m), author: (m.user && (m.user.displayName || m.user.username)) || '',
     license: (m.license && m.license.label) || '', faces: m.faceCount || 0, animated: (m.animationCount || 0) > 0, page: m.viewerUrl || `https://sketchfab.com/3d-models/${m.uid}`,
   }));
   return { items, next: (r.data.cursors && r.data.cursors.next) || null };
@@ -252,10 +252,13 @@ export async function sfDownload(item, onStatus = () => {}) {
   }
   let thumb = null; try { if (item.thumb) thumb = (await netBytes(item.thumb)).buffer; } catch { /* no thumbnail */ }
   const rec = { id: 'sf:model:' + item.id, kind: 'model', src: 'Sketchfab', name: item.name, author: item.author, license: item.license, page: item.page,
-    ext: 'glb', bytes: glb.buffer.byteLength === glb.length ? glb.buffer : glb.slice().buffer, thumb, added: Date.now(), size: glb.length };
+    ext: 'glb', bytes: glb.buffer.byteLength === glb.length ? glb.buffer : glb.slice().buffer, thumb, added: Date.now(), size: glb.length, fit: fitFor(item.cats) };
   await store.putAsset(rec);
   return rec;
 }
+// Sketchfab categories → a size hint: models made in odd units (a car 6 cm long) get a believable size
+const sfCats = (m) => (m.categories || []).map((c) => c.slug || c.name || '').filter(Boolean);
+const fitFor = (cats = []) => (cats.includes('cars-vehicles') ? 'vehicle' : cats.includes('people') ? 'person' : undefined);
 // a Sketchfab model page (sketchfab.com/3d-models/<name>-<id>) → that model, downloaded with your token
 export const sfUidFrom = (text) => { const m = /sketchfab\.com\/(?:3d-models\/(?:[^/?#]*-)?|models\/)([0-9a-f]{32})/i.exec(String(text || '')); return m ? m[1].toLowerCase() : null; };
 export async function sfDownloadLink(text, onStatus = () => {}) {
@@ -265,7 +268,7 @@ export async function sfDownloadLink(text, onStatus = () => {}) {
   if (r.status >= 400 || !r.data) throw new Error('Sketchfab answered ' + r.status);
   const m = r.data;
   if (m.isDownloadable === false) throw new Error('its author doesn’t allow downloads (it may be for sale in the Sketchfab Store)');
-  return sfDownload({ id: uid, name: m.name || 'Model', thumb: sfThumb(m), author: (m.user && (m.user.displayName || m.user.username)) || '', license: (m.license && m.license.label) || '', page: m.viewerUrl || `https://sketchfab.com/3d-models/${uid}` }, onStatus);
+  return sfDownload({ id: uid, name: m.name || 'Model', thumb: sfThumb(m), cats: sfCats(m), author: (m.user && (m.user.displayName || m.user.username)) || '', license: (m.license && m.license.label) || '', page: m.viewerUrl || `https://sketchfab.com/3d-models/${uid}` }, onStatus);
 }
 // any direct link to a model file (.glb / .gltf zip / .fbx / .obj / .vrm / .zip), e.g. a creator's
 // download page link → kept on the device like the other downloads

@@ -178,6 +178,8 @@ function addOutlines(root, widthRef) {
   let matOl = null;
   root.traverse((o) => {
     if (!o.isMesh || o.userData.outline || o.userData.overlay) return;
+    // see-through parts (windows, visors) get no ink shell: it would show as a black pane
+    if ([].concat(o.material || []).every((m) => m && m.transparent && m.opacity < 0.9)) return;
     const m2 = o.geometry.attributes.olNormal ? (matOl ||= outlineMaterial(widthRef, true)) : mat;
     const c = o.isSkinnedMesh ? new T.SkinnedMesh(o.geometry, m2) : new T.Mesh(o.geometry, m2);
     if (o.isSkinnedMesh) c.bind(o.skeleton, o.bindMatrix);
@@ -481,6 +483,39 @@ function capTexture(tex, maxPx = 2048) {
   tex.image = c; tex.needsUpdate = true;
 }
 
+// Materials that look wrong on a 3D layer:
+// - glass made with transmission samples what is behind it, and a layer has nothing behind it
+//   (transparent canvas), so it turns black: it becomes plain see-through glass instead
+// - solid parts exported as "blend" (a car body, a grille, a badge) are sorted per object and
+//   flicker or show through each other: their texture's alpha is checked, and when it is only
+//   fully clear or fully solid (cut-outs) they are drawn as cut-outs, which never sort wrong
+const alphaKind = new WeakMap();
+function textureAlphaKind(tex) {
+  const img = tex && tex.image; if (!img || !img.width) return 'unknown';
+  if (alphaKind.has(img)) return alphaKind.get(img);
+  let kind = 'unknown';
+  try {
+    const c = makeCanvas(64, 64), g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0, 64, 64);
+    const d = g.getImageData(0, 0, 64, 64).data; let clear = 0, soft = 0;
+    for (let i = 3; i < d.length; i += 4) { if (d[i] < 13) clear++; else if (d[i] < 242) soft++; }
+    const n = d.length / 4; kind = soft > n * 0.06 ? 'soft' : clear > 0 ? 'cutout' : 'opaque';
+  } catch { /* unreadable image: leave it */ }
+  alphaKind.set(img, kind); return kind;
+}
+function fixMaterial(m) {
+  if (!m) return;
+  if (m.transmission > 0) {
+    m.transmission = 0; m.transparent = true; m.depthWrite = false;
+    m.opacity = Math.min(Math.max(m.opacity < 1 ? m.opacity : 0.3, 0.2), 0.6);
+    if (m.roughness !== undefined) m.roughness = Math.min(m.roughness, 0.1);
+    m.needsUpdate = true; return;
+  }
+  if (m.transparent && m.opacity >= 0.99 && !m.userData.keepBlend) {
+    const k = m.map ? textureAlphaKind(m.map) : (m.alphaMap ? 'unknown' : 'opaque');
+    if (k === 'opaque' || k === 'cutout') { m.transparent = false; m.depthWrite = true; if (k === 'cutout') { m.alphaTest = 0.5; m.alphaToCoverage = true; /* smooth cut-out edges */ } m.needsUpdate = true; }
+  }
+}
+
 // ───────── finding standard models inside other files (Clip Studio workaround) ─────────
 const enc = (str) => new TextEncoder().encode(str);
 function indexOf(u8, pat, from = 0) {
@@ -568,7 +603,7 @@ async function loadModel(m) {
     if (c.isMesh && c.geometry) {
       const g = c.geometry;
       tris += (g.index ? g.index.count : g.attributes.position.count) / 3;
-      for (const m of [].concat(c.material || [])) for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap']) capTexture(m[key]);
+      for (const m of [].concat(c.material || [])) { for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap']) capTexture(m[key]); fixMaterial(m); }
     }
     if (c.isMesh && c.geometry && !c.geometry.attributes.normal) c.geometry.computeVertexNormals();
     // tolerate models with inconsistent face winding
@@ -579,7 +614,10 @@ async function loadModel(m) {
   // real-world size in metres, so a chair stays chair-sized next to the figures)
   const box = new T.Box3().setFromObject(root), size = box.getSize(new T.Vector3());
   const big = Math.max(size.x, size.y, size.z);
-  const k = m.real && big > 0.02 && big < 200 ? 1 : 1.7 / Math.max(size.y, size.x * 0.6, size.z * 0.6, 1e-6);
+  let k = m.real && big > 0.02 && big < 200 ? 1 : 1.7 / Math.max(size.y, size.x * 0.6, size.z * 0.6, 1e-6);
+  // a car or a person modelled in the wrong units: scaled to a believable size
+  if (m.real && m.fit === 'vehicle') { const len = Math.max(size.x, size.z); if (len > 0 && (len < 1.5 || len > 30)) k = 4.6 / len; }
+  if (m.real && m.fit === 'person' && size.y > 0 && (size.y < 0.5 || size.y > 3)) k = 1.7 / size.y;
   const wrap = new T.Group();
   root.scale.multiplyScalar(k);
   const c = box.getCenter(new T.Vector3());
@@ -861,7 +899,7 @@ function importBundledModels() {
   return (bundledModels ||= (async () => {
     // models shipped with the app (vendor/lookalikes: manifest + .glb + thumbnails), added once
     // (checked again when the app ships more of them: only the new ones are added)
-    if (store.prefs.get('lookalikesN', store.prefs.get('lookalikesDone', false) ? 22 : 0) < 27) {
+    if (store.prefs.get('lookalikesN', store.prefs.get('lookalikesDone', false) ? 22 : 0) < 28) {
       try {
         const base = new URL('../vendor/lookalikes/', import.meta.url), r = await fetch(new URL('manifest.json', base));
         if (r.ok) {
@@ -873,7 +911,7 @@ function importBundledModels() {
             const bytes = await g.arrayBuffer();
             let thumb = null; try { const t = await fetch(new URL(m.thumb, base)); if (t.ok) thumb = await t.arrayBuffer(); } catch { /* none */ }
             await store.putAsset({ id: 'sf:model:' + m.uid, kind: 'model', src: 'Sketchfab', name: m.name, author: m.author, license: m.license, page: m.page,
-              ext: 'glb', bytes, thumb, added: Date.now() + n, size: bytes.byteLength, like: m.like || null, builtin: true, autorig: m.autorig || undefined, faceTurn: m.faceTurn || undefined });
+              ext: 'glb', bytes, thumb, added: Date.now() + n, size: bytes.byteLength, like: m.like || null, builtin: true, autorig: m.autorig || undefined, faceTurn: m.faceTurn || undefined, fit: m.fit || undefined });
             n++;
           }
           store.prefs.set('lookalikesDone', true); store.prefs.set('lookalikesN', man.length);
@@ -2662,7 +2700,7 @@ export function tool3d(app) {
       if (o.modelId) keep(o.modelId);
       if (o.mat) for (const k of L.models.keys()) if (k.startsWith(o.mat.asset + ':')) keep(k);
       const packed = {};
-      for (const [k, m] of Object.entries(files)) packed[k] = { ext: m.ext, name: m.name, real: m.real, type: m.blob.type, bytes: await m.blob.arrayBuffer() };
+      for (const [k, m] of Object.entries(files)) packed[k] = { ext: m.ext, name: m.name, real: m.real, fit: m.fit, type: m.blob.type, bytes: await m.blob.arrayBuffer() };
       // thumbnail: the layer's current render, cropped around the model
       let thumb = null;
       try {
@@ -2689,7 +2727,7 @@ export function tool3d(app) {
       for (const [k, f] of Object.entries(rec.files || {})) {
         // material maps keep their key (shared by name); a model file gets a fresh id
         const nk = o.modelId === k ? uid() : k; idMap[k] = nk;
-        if (!L.models.has(nk)) L.models.set(nk, { id: nk, ext: f.ext, name: f.name, real: f.real, blob: new Blob([f.bytes], { type: f.type || '' }) });
+        if (!L.models.has(nk)) L.models.set(nk, { id: nk, ext: f.ext, name: f.name, real: f.real, fit: f.fit, blob: new Blob([f.bytes], { type: f.type || '' }) });
       }
       if (o.modelId) o.modelId = idMap[o.modelId] || o.modelId;
       o.id = uid();
@@ -2709,7 +2747,7 @@ export function tool3d(app) {
     async _addAssetModel(rec) {
       const L = this.layer(); if (!L) return;
       const id = uid();
-      L.models.set(id, { id, ext: rec.ext || 'glb', name: rec.name, real: true, blob: new Blob([rec.bytes]) });
+      L.models.set(id, { id, ext: rec.ext || 'glb', name: rec.name, real: true, ...(rec.fit ? { fit: rec.fit } : {}), blob: new Blob([rec.bytes]) });
       toast('Adding ' + rec.name + '…', 5000);
       const oid = uid();
       try {
