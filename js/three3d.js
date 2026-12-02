@@ -1333,6 +1333,7 @@ export function tool3d(app) {
       if (this.camDrag) {
         if (!this.moved) return;
         const pos = new T.Vector3(...s.camera.pos), tgt = new T.Vector3(...s.camera.target);
+        this.lockPivot(s.camera, tgt);
         const off = pos.clone().sub(tgt), sph = new T.Spherical().setFromVector3(off);
         const ka = 0.006 * this.gain(); sph.theta -= this.scr(dx) * ka; sph.phi = clamp(sph.phi - this.scr(dy) * ka, 0.05, Math.PI - 0.05);
         off.setFromSpherical(sph); s.camera.pos = tgt.clone().add(off).toArray();
@@ -1351,6 +1352,7 @@ export function tool3d(app) {
         syncObject(e);
       } else if (this.mode === 'orbit' || (this.mode === 'object' && !this.dragIK && !this.dragPose)) {
         if (this.mode === 'object' && !this.moved) return; // a tap selects (on release)
+        this.lockPivot(s.camera, tgt);
         const off = pos.clone().sub(tgt), sph = new T.Spherical().setFromVector3(off);
         const ka = 0.006 * this.gain(); sph.theta -= this.scr(dx) * ka; sph.phi = clamp(sph.phi - this.scr(dy) * ka, 0.05, Math.PI - 0.05);
         off.setFromSpherical(sph); s.camera.pos = tgt.clone().add(off).toArray();
@@ -2192,7 +2194,7 @@ export function tool3d(app) {
       const nSel = this.groupIds().length;
       if (this.sel) {
         const tg = (key, label) => cb(label, () => { store.prefs.set(key, !store.prefs.get(key, true)); this.syncGizmo(); this.redraw(1); app.updateCtxBar(); }, store.prefs.get(key, true));
-        items.push(tg('gzRings', 'Rings'), tg('gzArrows', 'Arrows'));
+        items.push(tg('gzRings', 'Rings'), tg('gzArrows', 'Arrows'), tg('orbitSel', 'Orbit on selection'));
       }
       items.push(cb(this.multiOn ? `Select several (${nSel})` : 'Select several', () => { this.multiOn = !this.multiOn; if (!this.multiOn && this.multi) { this.multi = null; this.syncGizmo(); this.redraw(1); } else { this.joint = null; this.highlight(null); this.redraw(1); toast('Tap models to add them (tap again to take one out). The arrows, rings and scale then move them together', 3500); } app.updateCtxBar(); }, this.multiOn));
       if (this.sel && this.joint) items.push(cb('Whole model', () => { this.joint = null; this.highlight(null); this.redraw(1); app.updateCtxBar(); this.panelRefresh && this.panelRefresh(); }));
@@ -2301,6 +2303,16 @@ export function tool3d(app) {
       }
       el.hidden = false;
     },
+    // Orbit on selection: the camera turns round the selected model(s) — the middle of what is
+    // selected — instead of wherever it happened to be aimed
+    lockPivot(cam, tgt) {
+      if (!store.prefs.get('orbitSel', true)) return;
+      const grp = this.groupEntries(); if (!grp.length) return;
+      const box = new T.Box3(); for (const x of grp) { x.node.updateMatrixWorld(true); box.expandByObject(x.node); }
+      if (box.isEmpty()) return;
+      const c = box.getCenter(new T.Vector3());
+      tgt.copy(c); cam.target = c.toArray();
+    },
     // move the camera along one of its pad's axes by a drag of (dx, dy) screen pixels
     camNudge(ax, dx, dy) {
       const L = this.layer(); if (!L || !L.scene3d) return;
@@ -2317,6 +2329,7 @@ export function tool3d(app) {
       else if (ax === 'z') d = fwd.multiplyScalar((dx - dy) * Math.SQRT1_2 * k);
       if (d) { c.pos = pos.add(d).toArray(); c.target = tgt.add(d).toArray(); }
       else {
+        this.lockPivot(c, tgt);
         const off = pos.clone().sub(tgt), sph = new T.Spherical().setFromVector3(off);
         sph.theta -= dx * 0.008; sph.phi = clamp(sph.phi - dy * 0.008, 0.05, Math.PI - 0.05);
         off.setFromSpherical(sph); c.pos = tgt.clone().add(off).toArray();
@@ -2334,6 +2347,7 @@ export function tool3d(app) {
         switchRow('Manipulator', this.gizmoOn, (v) => { this.gizmoOn = v; this.syncGizmo(); this.redraw(1); }),
         switchRow('   Rings (turn)', store.prefs.get('gzRings', true), (v) => { store.prefs.set('gzRings', v); this.syncGizmo(); this.redraw(1); app.updateCtxBar(); }),
         switchRow('   Arrows (move)', store.prefs.get('gzArrows', true), (v) => { store.prefs.set('gzArrows', v); this.syncGizmo(); this.redraw(1); app.updateCtxBar(); }),
+        switchRow('Orbit on selection (camera turns round the selected models)', store.prefs.get('orbitSel', true), (v) => { store.prefs.set('orbitSel', v); app.updateCtxBar(); }),
         switchRow('   Scale handles', store.prefs.get('gzScale', true), (v) => { store.prefs.set('gzScale', v); this.syncGizmo(); this.redraw(1); app.updateCtxBar(); }),
         switchRow('Camera pad (move the view)', store.prefs.get('camPad', true), (v) => { store.prefs.set('camPad', v); this.camPad(true); }));
       this.popAbove(anchor, { title: '3D', body, width: 420, key: '3d-modes' });
