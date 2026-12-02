@@ -356,7 +356,10 @@ const hslToHex = (hh, s, l) => {
 // left / right moves to another hue at the same lightness and strength
 export function openColorSliders(app) {
   if (isFloating('color-sliders')) { closeFloat('color-sliders'); return; }
-  let [hh, sat, lit] = rgbToHsl(...hexToRgb(app.color)); if (hh == null) hh = 0;
+  let [hh, sat, lit] = rgbToHsl(...hexToRgb(app.color)); if (hh == null) hh = store.prefs.get('csHue', 0);
+  // black, white and greys have no hue of their own: the hue bar shows (and picks) colours at the
+  // last strength used, so it works from them too
+  let lastSat = sat > 0.02 ? sat : store.prefs.get('csSat', 1);
   let selfSet = false;
   const vBar = h('div', { class: 'cs-v' }), vThumb = h('div', { class: 'cs-thumb' }); vBar.append(vThumb);
   const hBar = h('div', { class: 'cs-h' }), hThumb = h('div', { class: 'cs-thumb' }); hBar.append(hThumb);
@@ -364,12 +367,13 @@ export function openColorSliders(app) {
   const hexOf = () => hslToHex(hh, sat, lit);
   const paint = () => {
     const pc = (x) => Math.round(x * 100) + '%';
-    vBar.style.background = `linear-gradient(180deg,#fff,hsl(${hh},${pc(sat)},50%),#000)`;
-    hBar.style.background = `linear-gradient(90deg,${[0, 60, 120, 180, 240, 300, 360].map((a) => `hsl(${a},${pc(sat)},${pc(lit)})`).join(',')})`;
+    vBar.style.backgroundImage = `linear-gradient(180deg,#fff,hsl(${hh},${pc(sat)},50%),#000)`;
+    const hs = sat > 0.02 ? sat : lastSat, hl = lit < 0.04 ? 0.25 : lit > 0.96 ? 0.75 : lit;
+    hBar.style.backgroundImage = `linear-gradient(90deg,${[0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330, 360].map((a) => `hsl(${a},${pc(hs)},${pc(hl)})`).join(',')})`;
     vThumb.style.top = (1 - lit) * 100 + '%'; hThumb.style.left = hh / 360 * 100 + '%';
     vThumb.style.background = hThumb.style.background = sw.style.background = hexOf();
   };
-  const set = (final) => { selfSet = true; app.setColor(hexOf(), final); selfSet = false; paint(); };
+  const set = (final) => { if (sat > 0.02) { lastSat = sat; if (final) store.prefs.set('csSat', sat); } selfSet = true; app.setColor(hexOf(), final); selfSet = false; paint(); };
   const drag = (el, fn) => {
     let on = false;
     el.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); on = true; el.setPointerCapture(e.pointerId); fn(e); set(false); });
@@ -378,8 +382,14 @@ export function openColorSliders(app) {
     el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
   };
   drag(vBar, (e) => { const r = vBar.getBoundingClientRect(); lit = clamp(1 - (e.clientY - r.top) / r.height, 0, 1); });
-  drag(hBar, (e) => { const r = hBar.getBoundingClientRect(); hh = clamp((e.clientX - r.left) / r.width, 0, 1) * 359.9; });
-  const listener = (c) => { if (selfSet) return; const [h2, s2, l2] = rgbToHsl(...hexToRgb(c)); if (h2 != null) hh = h2; sat = s2; lit = l2; paint(); };
+  drag(hBar, (e) => {
+    const r = hBar.getBoundingClientRect(); hh = clamp((e.clientX - r.left) / r.width, 0, 1) * 359.9;
+    // from black / white / grey: picking a hue brings the colour in (pure black or white can't hold one)
+    if (sat <= 0.02) sat = lastSat;
+    if (lit < 0.04) lit = 0.25; else if (lit > 0.96) lit = 0.75;
+    store.prefs.set('csHue', hh);
+  });
+  const listener = (c) => { if (selfSet) return; const [h2, s2, l2] = rgbToHsl(...hexToRgb(c)); if (h2 != null && s2 > 0.02) hh = h2; sat = s2; lit = l2; if (sat > 0.02) lastSat = sat; paint(); };
   app.colorListeners.add(listener);
   vBar.title = 'Up / down: lighter or darker'; hBar.title = 'Left / right: another hue, same lightness';
   // side by side: the shade bar standing, the hue bar beside it under the colour
