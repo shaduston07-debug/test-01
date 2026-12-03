@@ -49,7 +49,7 @@ const askDrawings = (n) => new Promise((res) => dialog({ title: 'Save the drawin
 const bodyKey = (sb) => { let h = 0; for (const c of JSON.stringify(sb.body) + (sb.color || '') + (sb.marks ? sb.marks.length : '')) h = (h * 31 + c.charCodeAt(0)) | 0; return 'body:' + sb.name + ':' + (h >>> 0).toString(36); };
 // built-in library models (generated, no download)
 export const LIBRARY = [
-  ['Figures', [['figure-female', 'Planar figure (female)'], ['figure-male', 'Planar figure (male)'], ['knight', 'Knight (medieval armour)'], ['scifi', 'Sci-fi armour'], ['planarhead', 'Planar head (study)']]],
+  ['Figures', [['figure-female', 'Planar figure (female)'], ['figure-male', 'Planar figure (male)'], ['knight', 'Knight (medieval armour)'], ['scifi', 'Sci-fi armour'], ['planarhead', 'Planar head (study)'], ['planarhead-male', 'Planar head (male)'], ['planarhead-female', 'Planar head (female)']]],
   ['Creatures', [['dragon', 'Dragon'], ['werewolf', 'Werewolf'], ['orc', 'Orc brute'], ['demon', 'Winged demon'], ['ghoul', 'Ghoul'], ['xeno', 'Alien'], ['spider', 'Giant spider'], ['golem', 'Stone golem'], ['kraken', 'Kraken']]],
   ['Weapons', Object.entries(WD.WEAPONS).map(([k, w]) => ['w:' + k, w.label])],
   ['Vehicles', [['car', 'Car'], ['sports', 'Sports car'], ['moto', 'Motorcycle']]],
@@ -59,7 +59,7 @@ const SHAPES = [['cube', 'Cube'], ['sphere', 'Sphere'], ['cylinder', 'Cylinder']
 // camera presets (PoseManiacs-style dynamic angles): [label, direction, lens, distance ×, aim up]
 const CAM_ANGLES = [['Front', [0, 0.05, 1], 35], ['Three-quarter', [0.7, 0.12, 1], 35], ['Side', [1, 0.05, 0], 35], ['Back', [-0.4, 0.1, -1], 35],
   ['High angle', [0.45, 1.3, 1], 40], ['Low angle', [0.4, -0.55, 1], 45, 0.85, 0.3], ['Dramatic', [0.8, -0.35, 0.9], 70, 0.55, 0.25], ['Top down', [0.01, 1, 0.02], 40, 1.2]];
-const procObject = (gen, x = 0) => ({ id: uid(), kind: 'proc', gen, name: LIBRARY.flatMap((c) => c[1]).find((i) => i[0] === gen)?.[1] || gen, pos: [x, 0, 0], quat: [0, 0, 0, 1], scale: 1, pose: {}, color: { car: '#3d6fd6', sports: '#e8b21a', moto: '#c72c2c', planarhead: '#bdbdbd' }[gen] || (C.CREATURES.includes(gen) && C.creatureDef(gen).color) || '#cfcac2' });
+const procObject = (gen, x = 0) => ({ id: uid(), kind: 'proc', gen, name: LIBRARY.flatMap((c) => c[1]).find((i) => i[0] === gen)?.[1] || gen, pos: [x, 0, 0], quat: [0, 0, 0, 1], scale: 1, pose: {}, color: { car: '#3d6fd6', sports: '#e8b21a', moto: '#c72c2c', planarhead: '#bdbdbd', 'planarhead-male': '#bdbdbd', 'planarhead-female': '#bdbdbd' }[gen] || (C.CREATURES.includes(gen) && C.creatureDef(gen).color) || '#cfcac2' });
 
 export function create3DLayer(doc) {
   const l = new Layer(doc.width, doc.height, { type: '3d', name: '3D' });
@@ -332,7 +332,7 @@ async function buildObject(layer, rt, o) {
     const g = o.gen;
     const make = { car: () => M.buildCar('sedan', o.color), sports: () => M.buildCar('sports', o.color), moto: () => M.buildMotorcycle(o.color),
       castle: () => M.buildCastle(), street: () => M.buildCity('street'), district: () => M.buildCity('district') }[g];
-    const built = g === 'dragon' ? M.buildDragon(o.color) : g === 'planarhead' ? M.buildPlanarHead(o.color) : make ? await M.propOr(g, make, o.color) : null;
+    const built = g === 'dragon' ? M.buildDragon(o.color) : /^planarhead/.test(g) ? M.buildPlanarHead(o.color, g === 'planarhead-male' ? 'male' : g === 'planarhead-female' ? 'female' : null) : make ? await M.propOr(g, make, o.color) : null;
     if (!built) return;
     node = built.root;
     if (g === 'dragon') { joints = built.joints; figMat = built.mat; rig = 'dragon'; fig = built; }
