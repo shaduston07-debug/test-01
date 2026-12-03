@@ -286,7 +286,8 @@ async function runtimeFor(layer) {
   rt.pcam = rt.camera;
   rt.hemi = new T.HemisphereLight(0xffffff, 0x8a8478, 1);
   rt.sun = new T.DirectionalLight(0xffffff, 2.4);
-  rt.scene.add(rt.hemi, rt.sun);
+  rt.rim = new T.DirectionalLight(0xffffff, 0); rt.fill = new T.DirectionalLight(0xffffff, 0);
+  rt.scene.add(rt.hemi, rt.sun, rt.sun.target, rt.rim, rt.rim.target, rt.fill, rt.fill.target);
   rt.gizmo = buildGizmo(); rt.scene.add(rt.gizmo);
   runtimes.set(layer, rt);
   // figures and creatures mesh in workers, so build them all at once
@@ -744,12 +745,69 @@ function applySceneSettings(layer, rt, doc) {
   if (c.isPerspectiveCamera) c.aspect = A;
   c.updateProjectionMatrix();
   c.position.set(...cs.pos); c.lookAt(new T.Vector3(...cs.target));
-  const az = s.light.az * Math.PI / 180, el = s.light.el * Math.PI / 180;
-  rt.sun.position.set(Math.sin(az) * Math.cos(el) * 10, Math.sin(el) * 10, Math.cos(az) * Math.cos(el) * 10);
-  rt.sun.intensity = s.light.intensity; rt.hemi.intensity = s.light.ambient;
+  applyLighting(s, rt, cs, dist);
   rt.outlineW.value = s.outline ? s.outlineWidth : 0;
   rt.scene.traverse((o) => { if (o.userData.outline) o.visible = !!s.outline; });
 }
+
+// Lighting styles. Studio: the soft key + ambient set on the pad. The others are dramatic
+// looks: little ambient light, a hard key that casts shadows, and for some a rim light from
+// behind that cuts a bright edge around the silhouette. The pad still sets the key's direction
+// (Top light and From below fix its height).
+export const LIGHT_STYLES = [
+  ['studio', 'Studio'], ['dramatic', 'Dramatic'], ['rim', 'Rim light'], ['top', 'Top light'], ['below', 'From below'],
+];
+const STYLE = {
+  //        key×   ambient×  rim   fill  shadows  elevation (null = the pad's)
+  studio:   { key: 1,   amb: 1,    rim: 0,   fill: 0,    sh: false, el: null },
+  dramatic: { key: 1.35, amb: 0.1,  rim: 1.5, fill: 0.1,  sh: true,  el: null, turn: 78,  lift: 22 },
+  rim:      { key: 0.45, amb: 0.07, rim: 4.5, fill: 0,    sh: true,  el: null, turn: 110, lift: 18 },
+  top:      { key: 1.5,  amb: 0.1,  rim: 0.6, fill: 0,    sh: true,  el: 82,   turn: 20 },
+  below:    { key: 1.0,  amb: 0.06, rim: 0.8, fill: 0,    sh: true,  el: -35,  turn: 50 },
+};
+// choosing a style swings the key to that style's usual angle, measured from the camera
+export function setLightStyle(s, style) {
+  const L = s.light, st = STYLE[style] || STYLE.studio; L.style = style;
+  if (st.turn == null) return;
+  const c = s.camera, caz = Math.atan2(c.pos[0] - c.target[0], c.pos[2] - c.target[2]) * 180 / Math.PI;
+  const side = ((L.az - caz + 540) % 360) - 180 < 0 ? -1 : 1;
+  L.az = Math.round(((caz + side * st.turn) + 540) % 360 - 180);
+  if (st.lift != null) L.el = st.lift;
+}
+const dirVec = (az, el, r) => new T.Vector3(Math.sin(az) * Math.cos(el) * r, Math.sin(el) * r, Math.cos(az) * Math.cos(el) * r);
+function applyLighting(s, rt, cs, dist) {
+  const L = s.light, st = STYLE[L.style] || STYLE.studio, shadows = st.sh || !!L.shadows;
+  const tgt = new T.Vector3(...cs.target), az = L.az * Math.PI / 180, el = (st.el ?? L.el) * Math.PI / 180;
+  const R = Math.max(4, dist * 3);
+  rt.sun.position.copy(tgt).add(dirVec(az, el, R)); rt.sun.target.position.copy(tgt);
+  rt.sun.intensity = L.intensity * st.key; rt.hemi.intensity = L.ambient * st.amb;
+  // rim: from behind the model as seen by the camera, on the far side of the key, a bit above
+  const cam = new T.Vector3(...cs.pos), caz = Math.atan2(cam.x - tgt.x, cam.z - tgt.z);
+  const side = Math.sin(az - caz) >= 0 ? 1 : -1, raz = caz + Math.PI - side * 0.55;
+  rt.rim.position.copy(tgt).add(dirVec(raz, 0.45, R)); rt.rim.target.position.copy(tgt);
+  rt.rim.intensity = L.intensity * st.rim * (L.rim ?? 1);
+  // a faint cool fill from the opposite side, so the shadow side isn't solid black
+  rt.fill.position.copy(tgt).add(dirVec(az + Math.PI, 0.2, R)); rt.fill.target.position.copy(tgt);
+  rt.fill.intensity = L.intensity * st.fill; rt.fill.color.set(0xa9bbe0); rt.rim.color.set(L.style === 'rim' ? 0xffffff : 0xfff2e0);
+  // shadows: a box around what the camera sees
+  const r = getRenderer(); r.shadowMap.enabled = true; r.shadowMap.type = T.PCFSoftShadowMap;
+  rt.sun.castShadow = shadows;
+  if (shadows) {
+    const half = Math.max(0.8, dist * Math.tan((cs.fov * Math.PI / 180) / 2) * 1.6), sc = rt.sun.shadow.camera;
+    rt.sun.shadow.mapSize.set(2048, 2048);
+    Object.assign(sc, { left: -half, right: half, top: half, bottom: -half, near: Math.max(0.01, R - half * 3), far: R + half * 3 }); sc.updateProjectionMatrix();
+    rt.sun.shadow.bias = -0.0004; rt.sun.shadow.normalBias = half * 0.004;
+  }
+  if (shadows || rt._shadows) {
+    rt.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      const on = shadows && !o.userData.outline && !o.userData.overlay && !o.userData.handle && !isGizmoPart(rt, o);
+      o.castShadow = on; o.receiveShadow = on;
+    });
+  }
+  if (rt._shadows !== shadows) { rt._shadows = shadows; rt.scene.traverse((o) => { if (o.material) [].concat(o.material).forEach((m) => { m.needsUpdate = true; }); }); }
+}
+function isGizmoPart(rt, o) { for (let p = o; p; p = p.parent) if (p === rt.gizmo || (rt.groupBoxes && rt.groupBoxes.includes && rt.groupBoxes.includes(p))) return true; return false; }
 
 // Renders the layer's 3D scene into its canvas. scale < 1 = quick preview while dragging.
 export async function render3D(layer, doc, scale = 1) {
@@ -1873,7 +1931,12 @@ export function tool3d(app) {
         h('button', { class: 'p3d-x', title: 'Delete', onclick: () => { this.sel = o.id; this.deleteSel(); this.panelRefresh(); } }, '×'))) : [h('p', { class: 'hint' }, 'Nothing here yet: tap ＋ Models above the bar.')])));
       if (e) out.push(...this.panelObject(e, sec, btn, grid));
       // light source
-      out.push(sec('Light source', h('p', { class: 'hint' }, 'Drag the dot: the middle is light from above, the edge is light from the side. Bottom = from the front.'), this.lightPad(),
+      const lsty = s.light.style || 'studio', dram = lsty !== 'studio';
+      out.push(sec('Light source',
+        h('div', { class: 'p3d-chips' }, ...LIGHT_STYLES.map(([k, label]) => h('button', { class: 'p3d-chip' + (k === lsty ? ' on' : ''), onclick: () => { this.edit('Lighting', () => { setLightStyle(s, k); }); this.panelRefresh(); } }, label))),
+        h('p', { class: 'hint' }, 'Drag the dot: the middle is light from above, the edge is light from the side. Bottom = from the front.'), this.lightPad(),
+        dram ? field('Rim light', { min: 0, max: 3, step: 0.05, value: s.light.rim ?? 1, fmt: (v) => v.toFixed(1), onInput: (v) => this.edit('Light', () => { s.light.rim = v; }) }) : null,
+        dram ? null : switchRow('Cast shadows', !!s.light.shadows, (v) => this.edit('Shadows', () => { s.light.shadows = v; })),
         field('Strength', { min: 0, max: 6, step: 0.05, value: s.light.intensity, fmt: (v) => v.toFixed(1), onInput: (v) => this.edit('Light', () => { s.light.intensity = v; }) }),
         field('Ambient', { min: 0, max: 3, step: 0.05, value: s.light.ambient, fmt: (v) => v.toFixed(1), onInput: (v) => this.edit('Light', () => { s.light.ambient = v; }) })));
       // lines
