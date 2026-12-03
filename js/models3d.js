@@ -754,26 +754,7 @@ export async function propOr(name, make, color) {
 // An original low-poly head: a sculpted sphere kept coarse and flat-shaded so the big planes
 // (forehead, temples, cheeks, jaw, chin) read as facets, plus a wedge nose, brow ridge, ears,
 // a neck and a round stand. About life size: the stand sits on the floor.
-// sex: null (the neutral study head), 'male' or 'female' — the usual drawing differences:
-// male: heavier brow ridge, sloping forehead, wide square jaw and chin, bigger nose, thinner lips,
-//   thick neck with an Adam's apple; female: smooth rounder forehead, soft brow, jaw tapering to a
-//   small pointed chin, smaller upturned nose, fuller lips, larger eyes, slimmer neck, a bit smaller
-export function buildPlanarHead(color = '#bdbdbd', sex = null) {
-  const F = sex === 'female', Mm = sex === 'male';
-  const K = {
-    box: F ? 0.86 : Mm ? 0.78 : 0.8,          // skull squareness (lower = boxier)
-    jaw: F ? 0.47 : Mm ? 0.3 : 0.4,            // how much the jaw narrows to the chin
-    chinCut: F ? -0.86 : Mm ? -0.8 : -0.82, chinFlat: F ? 0.5 : Mm ? 0.28 : 0.35,
-    forehead: F ? 0 : Mm ? 0.06 : 0,           // the forehead leans back
-    eyeR: F ? [0.215, 0.135] : [0.2, 0.12], eyeD: F ? 0.12 : Mm ? 0.12 : 0.11,
-    brow: F ? [0.094, 0.009, 0.01, 0.078] : Mm ? [0.106, 0.019, 0.02, 0.083] : [0.1, 0.014, 0.014, 0.08],
-    nose: F ? 0.86 : Mm ? 1.1 : 1, tipUp: F ? 0.005 : 0,
-    lipU: F ? [0.04, 0.013, 0.015] : Mm ? [0.044, 0.008, 0.011] : [0.042, 0.011, 0.012],
-    lipL: F ? [0.036, 0.013, 0.015] : Mm ? [0.04, 0.009, 0.011] : [0.038, 0.01, 0.012],
-    chin: F ? [0.03, 0.017, 0.013] : Mm ? [0.05, 0.024, 0.016] : [0.04, 0.02, 0.014],
-    neck: F ? [0.036, 0.045] : Mm ? [0.05, 0.06] : [0.043, 0.052],
-    size: F ? 0.94 : 1,
-  };
+export function buildPlanarHead(color = '#bdbdbd') {
   const mat = new T.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.05, flatShading: true });
   const sst = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
   const facet = (g) => { const n = g.index ? g.toNonIndexed() : g; n.computeVertexNormals(); return n; };
@@ -783,49 +764,45 @@ export function buildPlanarHead(color = '#bdbdbd', sex = null) {
   const P = head.attributes.position, sg = (v, k) => Math.sign(v) * Math.abs(v) ** k;
   for (let i = 0; i < P.count; i++) {
     let x = P.getX(i), y = P.getY(i), z = P.getZ(i);
-    x = sg(x, K.box); z = sg(z, K.box);                // boxier skull
+    x = sg(x, 0.8); z = sg(z, 0.8);                    // boxier skull
     if (y > 0) y = y ** 0.9;
-    if (y > 0.25 && z > 0) z -= K.forehead * sst(0.25, 0.9, y) * z; // sloping forehead
     const low = sst(-0.05, -1, y);                     // 0 at the cranium → 1 at the chin
-    x *= 1 - K.jaw * low;                              // jaw narrows to the chin
+    x *= 1 - 0.4 * low;                                // jaw narrows to the chin
     if (z < 0) z *= 1 - 0.55 * low;                    // back of the jaw tucks in to the neck
     if (z > 0.7) z = 0.7 + (z - 0.7) * 0.4;            // flat face plane
     if (z > 0.3) {
       const ax = Math.abs(x);
-      const eye = Math.hypot((ax - 0.36) / K.eyeR[0], (y - 0.03) / K.eyeR[1]);
-      if (eye < 1) z -= K.eyeD * (1 - eye * eye);        // eye sockets
+      const eye = Math.hypot((ax - 0.36) / 0.2, (y - 0.03) / 0.12);
+      if (eye < 1) z -= 0.11 * (1 - eye * eye);          // eye sockets
       if (ax > 0.45 && y < 0.05 && y > -0.5) x *= 0.95;   // cheek planes
       if (y < -0.2 && y > -0.62 && ax > 0.25) z -= 0.05 * sst(0.25, 0.5, ax); // mouth barrel
     }
     if (y > 0.3 && Math.abs(x) > 0.6) x *= 0.95;       // temples
-    if (y < K.chinCut) y = K.chinCut + (y - K.chinCut) * K.chinFlat; // squared chin
+    if (y < -0.82) y = -0.82 + (y + 0.82) * 0.35;      // squared chin
     P.setXYZ(i, x * 0.076, y * 0.12, z * 0.1);
   }
   parts.push(facet(head));
   // brow ridge
-  parts.push(facet(tf(new T.BoxGeometry(K.brow[0], K.brow[1], K.brow[2], 2, 1, 1), { p: [0, 0.023, K.brow[3]] })));
+  parts.push(facet(tf(new T.BoxGeometry(0.1, 0.014, 0.014, 2, 1, 1), { p: [0, 0.023, 0.08] })));
   // nose: a wedge from the brow down to the tip
   const nose = new T.BufferGeometry();
-  const nv = [[0, 0.016, 0.083], [0, -0.04 + K.tipUp, 0.106], [-0.017, -0.046, 0.083], [0.017, -0.046, 0.083], [-0.007, 0.01, 0.079], [0.007, 0.01, 0.079], [0, -0.05 + K.tipUp * 0.6, 0.096]]
-    .map(([x, y, z]) => [x * K.nose, 0.016 + (y - 0.016) * K.nose, 0.08 + (z - 0.08) * K.nose]); // sized from the bridge
+  const nv = [[0, 0.016, 0.083], [0, -0.04, 0.106], [-0.017, -0.046, 0.083], [0.017, -0.046, 0.083], [-0.007, 0.01, 0.079], [0.007, 0.01, 0.079], [0, -0.05, 0.096]];
   const nf = [[0, 1, 5], [0, 4, 1], [4, 2, 1], [5, 1, 3], [1, 2, 6], [1, 6, 3]];
   nose.setAttribute('position', new T.BufferAttribute(new Float32Array(nf.flat().flatMap((k) => nv[k])), 3));
   parts.push(facet(nose));
   // lips and chin
-  parts.push(facet(tf(new T.BoxGeometry(...K.lipU), { p: [0, -0.064, 0.079], r: [-12, 0, 0] })));
-  parts.push(facet(tf(new T.BoxGeometry(...K.lipL), { p: [0, -0.077, 0.077], r: [14, 0, 0] })));
-  parts.push(facet(tf(new T.BoxGeometry(...K.chin), { p: [0, F ? -0.1 : -0.098, 0.073] })));
+  parts.push(facet(tf(new T.BoxGeometry(0.042, 0.011, 0.012), { p: [0, -0.064, 0.079], r: [-12, 0, 0] })));
+  parts.push(facet(tf(new T.BoxGeometry(0.038, 0.01, 0.012), { p: [0, -0.077, 0.077], r: [14, 0, 0] })));
+  parts.push(facet(tf(new T.BoxGeometry(0.04, 0.02, 0.014), { p: [0, -0.098, 0.073] })));
   // ears
   for (const s of [-1, 1]) parts.push(facet(tf(new T.CylinderGeometry(0.02, 0.015, 0.012, 6), { p: [s * 0.075, -0.004, -0.012], r: [0, 0, 90], s: [1, 1, 1.5] })));
   // neck (7-sided) and trapezius stump
-  parts.push(facet(tf(new T.CylinderGeometry(K.neck[0], K.neck[1], 0.1, 7), { p: [0, -0.13, -0.02], r: [-8, 0, 0] })));
-  if (Mm) parts.push(facet(tf(new T.OctahedronGeometry(0.011, 0), { p: [0, -0.128, 0.03], s: [1, 1.5, 0.9] }))); // Adam's apple
+  parts.push(facet(tf(new T.CylinderGeometry(0.043, 0.052, 0.1, 7), { p: [0, -0.13, -0.02], r: [-8, 0, 0] })));
   // stand: square plinth and a round base
   parts.push(facet(tf(new T.CylinderGeometry(0.065, 0.065, 0.02, 4), { p: [0, -0.185, -0.02], r: [0, 45, 0] })));
   parts.push(tf(new T.CylinderGeometry(0.085, 0.09, 0.05, 32), { p: [0, -0.22, -0.02] }));
   const g = merge(parts.map((x) => { if (!x.attributes.uv) x.setAttribute('uv', new T.BufferAttribute(new Float32Array(x.attributes.position.count * 2), 2)); return x; }));
   g.translate(0, 0.245, 0); // base on the floor
-  if (K.size !== 1) g.scale(K.size, K.size, K.size); // (from the floor, so it stays on it)
   // merge() re-indexes but keeps the per-face normals, so the planes stay flat
   const m = new T.Mesh(g, mat); m.castShadow = true;
   const root = new T.Group(); root.add(m);

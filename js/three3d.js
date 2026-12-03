@@ -307,6 +307,56 @@ function toPlanar(o) {
   o.color = '#ecebe8'; o.scale = o.scale || 1; o.pose = o.pose || {};
   if (!o.name || /drawing figure|mannequin/i.test(o.name)) o.name = sex === 'male' ? 'Planar figure (male)' : 'Planar figure (female)';
 }
+// the head and neck of a planar figure (male / female), cut off and stood on a plinth like the
+// planar study head: the same faces and planes as the full-body models
+const figHeadCache = new Map();
+async function figureHead(layer, sex, color) {
+  if (!figHeadCache.has(sex)) figHeadCache.set(sex, (async () => {
+    const fake = { scene: new T.Scene(), objs: new Map(), outlineW: { value: 0.008 } };
+    const o = figureObject(0, sex);
+    await buildObject(layer, fake, o);
+    const e = fake.objs.get(o.id); if (!e || !e.joints || !e.joints.head) return null;
+    if (e.rig === 'human') { M.applyPose(e.joints, {}, e.fig.rest || M.HUMAN_REST, e.fig.H); if (e.fig.drive) e.fig.drive(); }
+    e.node.updateMatrixWorld(true);
+    const nk = e.joints.neck.getWorldPosition(new T.Vector3()), hd = e.joints.head.getWorldPosition(new T.Vector3());
+    // a full neck, cut level just above the shoulders (triangles crossing the cut are flattened
+    // onto it, so the neck ends in a clean edge instead of jagged teeth)
+    const cut = nk.y, cx = hd.x, reach = 0.14, band = (hd.y - nk.y) * 0.35;
+    const pos = [], v = new T.Vector3(), tri = [new T.Vector3(), new T.Vector3(), new T.Vector3()];
+    e.node.traverse((m) => {
+      if (!m.isMesh || m.userData.outline || !m.visible || !m.geometry.attributes.position) return;
+      const g = m.geometry, ix = g.index ? g.index.array : null, n = ix ? ix.length : g.attributes.position.count;
+      const at = (k, out) => { if (m.isSkinnedMesh) m.getVertexPosition(k, out); else out.fromBufferAttribute(g.attributes.position, k); return out.applyMatrix4(m.matrixWorld); };
+      for (let t = 0; t + 2 < n; t += 3) {
+        let ok = true, above = 0;
+        for (let c = 0; c < 3; c++) { at(ix ? ix[t + c] : t + c, tri[c]); if (Math.abs(tri[c].x - cx) > reach) { ok = false; break; } if (tri[c].y >= cut) above++; }
+        if (!ok || !above) continue;
+        // a shoulder slope that reaches out past the neck: not part of the bust
+        // near the cut, pull everything into the neck's radius so trapezius / shoulder pieces
+        // fold into a clean neck column instead of sticking out as shards
+        for (const q of tri) {
+          let x = q.x - nk.x, z = q.z - nk.z; const y = Math.max(q.y, cut) - cut, r = Math.hypot(x, z);
+          const lim = 0.045 + Math.max(0, y - band) * 0.6;
+          if (y < band * 2 && r > lim) { x *= lim / r; z *= lim / r; }
+          pos.push(x, y, z);
+        }
+      }
+    });
+    e.node.traverse((m) => { if (m.isMesh && m.geometry) m.geometry.dispose(); });
+    if (!pos.length) return null;
+    const geo = new T.BufferGeometry(); geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); geo.computeVertexNormals();
+    return geo;
+  })());
+  const src = await figHeadCache.get(sex); if (!src) return null;
+  const geo = src.clone(); geo.translate(0, 0.064, 0); // the neck stands in the plinth's top
+  const mat = new T.MeshStandardMaterial({ color: color || '#bdbdbd', roughness: 0.55, metalness: 0.05, flatShading: true });
+  const root = new T.Group(), m = new T.Mesh(geo, mat); m.castShadow = true; root.add(m);
+  // the study head's stand: square plinth on a round base
+  const plinth = new T.Mesh(new T.CylinderGeometry(0.065, 0.065, 0.02, 4).rotateY(Math.PI / 4).translate(0, 0.06, 0), mat);
+  const base = new T.Mesh(new T.CylinderGeometry(0.085, 0.09, 0.05, 32).translate(0, 0.025, 0), mat);
+  root.add(plinth, base);
+  return { root, joints: null, mat };
+}
 async function buildObject(layer, rt, o) {
   toPlanar(o);
   let node, joints = null, figMat = null, rig = null, fig = null;
@@ -332,7 +382,7 @@ async function buildObject(layer, rt, o) {
     const g = o.gen;
     const make = { car: () => M.buildCar('sedan', o.color), sports: () => M.buildCar('sports', o.color), moto: () => M.buildMotorcycle(o.color),
       castle: () => M.buildCastle(), street: () => M.buildCity('street'), district: () => M.buildCity('district') }[g];
-    const built = g === 'dragon' ? M.buildDragon(o.color) : /^planarhead/.test(g) ? M.buildPlanarHead(o.color, g === 'planarhead-male' ? 'male' : g === 'planarhead-female' ? 'female' : null) : make ? await M.propOr(g, make, o.color) : null;
+    const built = g === 'dragon' ? M.buildDragon(o.color) : g === 'planarhead-male' || g === 'planarhead-female' ? await figureHead(layer, g.slice(11), o.color) : g === 'planarhead' ? M.buildPlanarHead(o.color) : make ? await M.propOr(g, make, o.color) : null;
     if (!built) return;
     node = built.root;
     if (g === 'dragon') { joints = built.joints; figMat = built.mat; rig = 'dragon'; fig = built; }
