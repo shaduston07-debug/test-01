@@ -449,7 +449,7 @@ function attachAll(rt) {
 // after undo / redo: the runtime scene follows the stored one — objects that are gone are
 // removed, objects that came back (or whose body, rig or model changed) are built again, the
 // rest just move / re-pose
-const LIGHT_KEYS = new Set(['pos', 'quat', 'scale', 'pose', 'name', 'hidden', 'opacity']);
+const LIGHT_KEYS = new Set(['pos', 'quat', 'scale', 'pose', 'name', 'hidden', 'opacity', 'shape']);
 async function reconcile(layer, rt) {
   const want = new Map(layer.scene3d.objects.map((o) => [o.id, o]));
   for (const [id, e] of [...rt.objs]) {
@@ -917,12 +917,157 @@ function updateMarks(rt) {
     m.geometry.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); m.geometry.setAttribute('color', new T.Float32BufferAttribute(col, 3)); m.geometry.setIndex(ind);
   }
 }
+// ── body shape for rigged models from a file (breasts, waist, hips, butt, thighs) ──
+// The model's own mesh is reshaped in its rest (bind) space, so poses carry the new shape.
+// Landmarks come from the skin: which of our joints each vertex follows (torso / arms / thighs),
+// so it works on any rigged human, whatever its proportions. 0.5 = as modelled.
+export const MODEL_SHAPE = [['breast', 'Breasts'], ['breastLift', 'Breast lift'], ['waist', 'Waist'], ['hips', 'Hips'], ['butt', 'Butt'], ['thighs', 'Thighs']];
+const TORSO_J = new Set(['pelvis', 'spine', 'chest']);
+const isArmJ = (n) => /^(clav|shoulder|elbow|hand|thumb|index|middle|ring|pinky)/.test(n || '');
+const isThighJ = (n) => /^hip[LR]$/.test(n || '');
+function shapeFrame(e, meshes) {
+  const jb = e.fig.jointOfBone, M0i = meshes[0].matrixWorld.clone().invert();
+  const per = meshes.map((m) => {
+    const g = m.geometry, P = g.userData.pos0, si = g.attributes.skinIndex, sw = g.attributes.skinWeight, n = P.length / 3;
+    const Mi = M0i.clone().multiply(m.matrixWorld), q = new Float32Array(n * 3), wT = new Float32Array(n), wA = new Float32Array(n), wTh = new Float32Array(n), side = new Int8Array(n), dom = new Array(n);
+    const v = new T.Vector3();
+    for (let i = 0; i < n; i++) {
+      v.set(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]).applyMatrix4(Mi); q[i * 3] = v.x; q[i * 3 + 1] = v.y; q[i * 3 + 2] = v.z;
+      let best = -1, bn = null;
+      for (let k = 0; k < 4; k++) {
+        const w = sw.getComponent(i, k); if (w <= 0) continue;
+        const jn = jb.get(m.skeleton.bones[si.getComponent(i, k)]);
+        if (TORSO_J.has(jn)) wT[i] += w; else if (isArmJ(jn)) wA[i] += w; else if (isThighJ(jn)) { wTh[i] += w; side[i] = jn.endsWith('L') ? 1 : -1; }
+        if (w > best) { best = w; bn = jn; }
+      }
+      dom[i] = bn;
+    }
+    return { m, Mi, q, wT, wA, wTh, side, dom, n };
+  });
+  // centroids of the parts the vertices mostly follow
+  const acc = {}; const add = (k, x, y, z) => { const a = acc[k] ||= [0, 0, 0, 0]; a[0] += x; a[1] += y; a[2] += z; a[3]++; };
+  for (const p of per) for (let i = 0; i < p.n; i++) { const d = p.dom[i]; if (d) add(d, p.q[i * 3], p.q[i * 3 + 1], p.q[i * 3 + 2]); }
+  const C = (k) => acc[k] && acc[k][3] ? new T.Vector3(acc[k][0] / acc[k][3], acc[k][1] / acc[k][3], acc[k][2] / acc[k][3]) : null;
+  const pel = C('pelvis') || C('spine'), neck = C('neck') || C('head'), shL = C('shoulderL'), shR = C('shoulderR');
+  if (!pel || !neck || !shL || !shR) return null;
+  const U = neck.clone().sub(pel), Hn = U.length(); U.normalize();
+  const Lv = shL.clone().sub(shR); Lv.sub(U.clone().multiplyScalar(Lv.dot(U))); const W = Lv.length() / 2; Lv.normalize();
+  const F = Lv.clone().cross(U).normalize(); // facing: left × up
+  // every vertex in body coordinates: u up from the pelvis, l to the left, f to the front
+  for (const p of per) {
+    p.u = new Float32Array(p.n); p.l = new Float32Array(p.n); p.f = new Float32Array(p.n);
+    for (let i = 0; i < p.n; i++) { const x = p.q[i * 3] - pel.x, y = p.q[i * 3 + 1] - pel.y, z = p.q[i * 3 + 2] - pel.z; p.u[i] = x * U.x + y * U.y + z * U.z; p.l[i] = x * Lv.x + y * Lv.y + z * Lv.z; p.f[i] = x * F.x + y * F.y + z * F.z; }
+  }
+  // the front of the facing check: a chest sticks out more at the front than the back does
+  // breast / butt centres: the most forward (backward) torso point on each side
+  const peak = (sgnF, u0, u1, wkey) => [1, -1].map((s) => {
+    let best = null;
+    for (const p of per) for (let i = 0; i < p.n; i++) {
+      if (p[wkey][i] < 0.5 || p.wA[i] > 0.2 || p.u[i] < u0 || p.u[i] > u1) continue;
+      const l = p.l[i] * s; if (l < 0.1 * W || l > 0.95 * W) continue;
+      const f = p.f[i] * sgnF; if (!best || f > best.f) best = { f, u: p.u[i], l: p.l[i] };
+    }
+    return best && { u: best.u, l: best.l, f: best.f * sgnF };
+  });
+  const breasts = peak(1, 0.42 * Hn, 0.9 * Hn, 'wT');
+  for (const p of per) { p.wTT = new Float32Array(p.n); for (let i = 0; i < p.n; i++) p.wTT[i] = Math.min(1, p.wT[i] + p.wTh[i]); }
+  const butts = peak(-1, -0.45 * Hn, 0.22 * Hn, 'wTT');
+  // thigh centres (left / right) across the leg
+  const th = [1, -1].map((s) => { let x = 0, z = 0, n = 0; for (const p of per) for (let i = 0; i < p.n; i++) if (p.wTh[i] > 0.6 && p.side[i] === s) { x += p.l[i]; z += p.f[i]; n++; } return n ? { l: x / n, f: z / n } : null; });
+  return { per, U, Lv, F, Hn, W, breasts, butts, th };
+}
+function shapeModel(e) {
+  const fig = e.fig; if (!fig || !fig.jointOfBone || e.rig !== 'human') return;
+  const sh = e.data.shape || {}, key = JSON.stringify(sh);
+  if ((e._shapeKey ?? '{}') === key) return;
+  e._shapeKey = key;
+  const meshes = []; e.node.traverse((m) => { if (m.isSkinnedMesh && !m.userData.outline && m.geometry.attributes.skinIndex) meshes.push(m); });
+  if (!meshes.length) return;
+  if (!e._ownGeo) {
+    // its own copy of the mesh (another copy of the same model keeps its shape); the ink shell follows
+    const swap = new Map(); for (const m of meshes) swap.set(m.geometry, m.geometry.clone());
+    e.node.traverse((o) => { if (o.isMesh && swap.has(o.geometry)) o.geometry = swap.get(o.geometry); });
+    for (const m of meshes) { const g = m.geometry; g.userData.pos0 = g.attributes.position.array.slice(); g.userData.nrm0 = g.attributes.normal ? g.attributes.normal.array.slice() : null; }
+    e._ownGeo = true;
+  }
+  const fr = e._shapeFr || (e._shapeFr = shapeFrame(e, meshes)); if (!fr) return;
+  const a = (k) => Math.max(-1, Math.min(1, ((sh[k] ?? 0.5) - 0.5) * 2));
+  const aB = a('breast'), aL = a('breastLift'), aW = a('waist'), aH = a('hips'), aBt = a('butt'), aT = a('thighs');
+  const { Hn, W, U, Lv, F } = fr, rB = 0.36 * W, rBt = 0.5 * W;
+  const gauss = (x) => Math.exp(-x * x);
+  const tmp = new T.Vector3(), MiInv = new T.Matrix4();
+  for (const p of fr.per) {
+    const g = p.m.geometry, P0 = g.userData.pos0, out = g.attributes.position.array; MiInv.copy(p.Mi).invert();
+    const moved = new Uint8Array(p.n);
+    for (let i = 0; i < p.n; i++) {
+      let u = p.u[i], l = p.l[i], f = p.f[i]; const u0 = u, l0 = l, f0 = f;
+      const body = 1 - p.wA[i];
+      // breasts: pushed out from the chest (and up / down for the lift)
+      if ((aB || aL) && p.wT[i] > 0.05) fr.breasts.forEach((c) => {
+        if (!c) return;
+        // a round dome (not a cone): full in the middle, easing to nothing at its rim
+        const d2 = ((u0 - c.u) ** 2 + ((l0 - c.l) * 0.9) ** 2) / (rB * rB);
+        if (d2 >= 1) return;
+        const front = Math.max(0, Math.min(1, (f0 - (c.f - 0.9 * rB)) / (0.6 * rB)));
+        const dome = Math.sqrt(1 - d2), k = dome * (1 - d2) * p.wT[i] * body * front;
+        f += aB * (aB > 0 ? 0.42 : 0.3) * rB * k; l += aB * 0.1 * rB * k * Math.sign(c.l); u += aL * 0.3 * rB * k - Math.max(0, aB) * 0.14 * rB * k * k;
+      });
+      // waist: narrower / wider round the middle
+      if (aW && p.wT[i] > 0.05) { const k = gauss((u0 - 0.33 * Hn) / (0.17 * Hn)) * p.wT[i] * body; l *= 1 + aW * 0.22 * k; f *= 1 + aW * 0.1 * k; }
+      // hips: wider at the hip bones (torso and the top of the thighs)
+      if (aH) { const k = gauss((u0 + 0.06 * Hn) / (0.2 * Hn)) * Math.min(1, p.wT[i] + p.wTh[i]) * body; l += l0 * aH * 0.24 * k; }
+      // butt: pushed back from the seat
+      if (aBt) fr.butts.forEach((c) => {
+        if (!c) return; const wt = Math.min(1, p.wT[i] + p.wTh[i]); if (wt < 0.05) return;
+        const d2 = ((u0 - c.u) ** 2 + ((l0 - c.l) * 0.85) ** 2) / (rBt * rBt); if (d2 >= 1) return;
+        const back = Math.max(0, Math.min(1, ((c.f + 0.9 * rBt) - f0) / (0.6 * rBt)));
+        const k = Math.sqrt(1 - d2) * (1 - d2) * wt * body * back;
+        f -= aBt * (aBt > 0 ? 0.36 : 0.25) * rBt * k; u += aBt * 0.05 * rBt * k;
+      });
+      // thighs: fuller / slimmer around each leg
+      if (aT && p.wTh[i] > 0.05) { const c = fr.th[p.side[i] > 0 ? 0 : 1]; if (c) { const k = p.wTh[i] * gauss(Math.max(0, -u0 - 0.35 * Hn) / (0.6 * Hn)) * body; l += (l0 - c.l) * aT * 0.25 * k; f += (f0 - c.f) * aT * 0.25 * k; } }
+      const du = u - u0, dl = l - l0, df = f - f0;
+      if (Math.abs(du) + Math.abs(dl) + Math.abs(df) < 1e-7) { out[i * 3] = P0[i * 3]; out[i * 3 + 1] = P0[i * 3 + 1]; out[i * 3 + 2] = P0[i * 3 + 2]; continue; }
+      moved[i] = 1;
+      tmp.set(p.q[i * 3] + U.x * du + Lv.x * dl + F.x * df, p.q[i * 3 + 1] + U.y * du + Lv.y * dl + F.y * df, p.q[i * 3 + 2] + U.z * du + Lv.z * dl + F.z * df).applyMatrix4(MiInv);
+      out[i * 3] = tmp.x; out[i * 3 + 1] = tmp.y; out[i * 3 + 2] = tmp.z;
+    }
+    g.attributes.position.needsUpdate = true;
+    reNormal(g, moved);
+    g.boundingBox = null; g.boundingSphere = null;
+  }
+}
+// normals again where the shape changed, smooth across the mesh's split seams
+function reNormal(g, moved) {
+  const nA = g.attributes.normal; if (!nA) return;
+  const N0 = g.userData.nrm0, P = g.attributes.position.array, P0 = g.userData.pos0, n = P.length / 3;
+  if (!g.userData.weld) { const map = new Map(), id = new Int32Array(n); for (let i = 0; i < n; i++) { const k = Math.round(P0[i * 3] * 1e4) + ',' + Math.round(P0[i * 3 + 1] * 1e4) + ',' + Math.round(P0[i * 3 + 2] * 1e4); let x = map.get(k); if (x === undefined) map.set(k, x = map.size); id[i] = x; } g.userData.weld = { id, count: map.size }; }
+  const { id, count } = g.userData.weld, acc = new Float32Array(count * 3), idx = g.index ? g.index.array : null, tc = idx ? idx.length : n;
+  for (let t = 0; t < tc; t += 3) {
+    const a = idx ? idx[t] : t, b = idx ? idx[t + 1] : t + 1, c = idx ? idx[t + 2] : t + 2;
+    if (!moved[a] && !moved[b] && !moved[c]) continue;
+    const ax = P[b * 3] - P[a * 3], ay = P[b * 3 + 1] - P[a * 3 + 1], az = P[b * 3 + 2] - P[a * 3 + 2], bx = P[c * 3] - P[a * 3], by = P[c * 3 + 1] - P[a * 3 + 1], bz = P[c * 3 + 2] - P[a * 3 + 2];
+    const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+    for (const v of [a, b, c]) { const w = id[v] * 3; acc[w] += nx; acc[w + 1] += ny; acc[w + 2] += nz; }
+  }
+  const out = nA.array;
+  for (let i = 0; i < n; i++) {
+    if (!moved[i]) { if (N0) { out[i * 3] = N0[i * 3]; out[i * 3 + 1] = N0[i * 3 + 1]; out[i * 3 + 2] = N0[i * 3 + 2]; } continue; }
+    const w = id[i] * 3, L = Math.hypot(acc[w], acc[w + 1], acc[w + 2]); if (L < 1e-12) continue;
+    let x = acc[w] / L, y = acc[w + 1] / L, z = acc[w + 2] / L;
+    // the face winding may be either way round: keep the original normal's side
+    if (N0 && x * N0[i * 3] + y * N0[i * 3 + 1] + z * N0[i * 3 + 2] < 0) { x = -x; y = -y; z = -z; }
+    out[i * 3] = x; out[i * 3 + 1] = y; out[i * 3 + 2] = z;
+  }
+  nA.needsUpdate = true;
+}
 // each model's own eye and opacity (set from the animation timeline's 3D rows). A see-through
 // model is drawn as a single ghost: its front surface writes depth first, so parts behind it
 // (the far arm, the inside of the ink shell) don't show through and only the silhouette's ink
 // line stays; whatever is behind the model still shows through it
 function applyObjLook(rt) {
   for (const e of rt.objs.values()) {
+    if (e.fig && e.fig.jointOfBone) { try { shapeModel(e); } catch (err) { console.warn('shape', err); } }
     const d = e.data, op = Math.max(0, Math.min(1, d.opacity ?? 1));
     e.node.visible = !d.hidden;
     if (e.node.userData._op === op) continue;
@@ -2078,6 +2223,13 @@ export function tool3d(app) {
           field('Pose drag sensitivity', { min: 0.25, max: 2, step: 0.05, value: app.settings.sensPose ?? 1, fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => { app.settings.sensPose = v; app.applySettings(); } }),
           switchRow('Fine rotation (¼ speed)', !!this.fineRot, (v) => { this.fineRot = v; store.prefs.set('fineRot', v); }),
           h('p', { class: 'hint' }, this.joint ? `${this.jointLabel(this.joint)}: drag it or its rings to turn it. Drag empty space to turn the camera.` : 'Drag a body part of the selected model to pose it, empty space to turn the camera. Tap a part for its rings.')));
+      }
+      if (human && e.fig && e.fig.jointOfBone) {
+        // a rigged model from a file: its own body reshaped (planar figures have the full Body tab)
+        const shp = (label, key) => field(label, { min: 0, max: 100, step: 1, value: Math.round(((o.shape || {})[key] ?? 0.5) * 100), fmt: (v) => (v === 50 ? 'as modelled' : (v > 50 ? '+' : '−') + Math.abs(v - 50) * 2 + '%'), onInput: (v) => this.edit('Body shape', () => { (o.shape ||= {})[key] = v / 100; }) });
+        out.push(sec('Shape', h('p', { class: 'hint' }, 'Reshapes this model’s own body (50 = as it was modelled). Poses keep the new shape.'),
+          ...MODEL_SHAPE.map(([k, label]) => shp(label, k)),
+          grid(btn('Reset shape', () => { const b = this.snapshot(); delete o.shape; this.commit('Reset body shape', b); this.redraw(1); this.panelRefresh(); }))));
       }
       if (o.kind === 'model' && !e.joints) {
         out.push(sec('Pose', h('p', { class: 'hint' }, o.autorig ? 'Auto-rig couldn’t fit a skeleton to this model.' : 'This model has no skeleton. If it’s one standing person (arms out or down, like a base mesh), Inkwell can fit one so it poses like the drawing figure: poses, Clip Studio poses, IK. Works best on plain bodies; capes and very wide clothes may stretch in big poses.'),

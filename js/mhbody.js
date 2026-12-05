@@ -513,7 +513,7 @@ export function rigImported(node, mapNames) {
   // the relaxed rest pose (theirs is often a T-pose)
   const R2D = 180 / Math.PI, rest = { ...MH_REST };
   if (node.getObjectByName('autorig')) for (const [n, q] of Object.entries(bindQ)) { const e = new T.Euler().setFromQuaternion(q); rest[n] = [e.x * R2D, e.y * R2D, e.z * R2D]; }
-  return { root: node, joints, world, H: H || 1.7, rest, drive, imported: true, mapped: Object.keys(map).length, bindQ };
+  return { root: node, joints, world, H: H || 1.7, rest, drive, imported: true, mapped: Object.keys(map).length, bindQ, jointOfBone };
 }
 
 // rest pose: arms relaxed down, fingers as sculpted (no extra curl)
