@@ -352,6 +352,8 @@ textarea.text-in { min-height: 90px; resize: vertical; }
 .tl3d-fill { position: absolute; inset: 0; background: #3a5f9e; }
 .tl3d-lbl { position: sticky; left: 6px; padding: 0 8px; font-size: 12px; font-weight: 600; white-space: nowrap; color: #fff; }
 .tl3d-lbar { top: 4px; bottom: 4px; border: none; font-size: 11px; opacity: 0.7; padding: 0 8px; }
+.p3d-lock { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; color: var(--muted); opacity: 0.75; }
+.p3d-lock.on { color: #ffb347; opacity: 1; background: rgba(255, 179, 71, 0.15); }
 .tl-cel { position: absolute; top: 4px; height: 26px; border-radius: 7px; background: #4b4b56; border: 1px solid rgba(255, 255, 255, 0.15); overflow: hidden; }
 .tl-cel.on { background: #6a5cff; }
 .tl-cel canvas { height: 100%; }

@@ -750,6 +750,8 @@ function applySceneSettings(layer, rt, doc) {
   rt.scene.traverse((o) => { if (o.userData.outline) o.visible = !!s.outline; });
 }
 
+const LOCK_ON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
+const LOCK_OFF = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.6-1.7"/></svg>';
 // Lighting styles. Studio: the soft key + ambient set on the pad. The others are dramatic
 // looks: little ambient light, a hard key that casts shadows, and for some a rim light from
 // behind that cuts a bright edge around the silhouette. The pad still sets the key's direction
@@ -1349,8 +1351,9 @@ export function tool3d(app) {
     },
     restore3d(L, json, withCamera = false) {
       // a model step leaves the camera where you're looking from now
-      const cam = L.scene3d && L.scene3d.camera;
+      const cam = L.scene3d && L.scene3d.camera, locks = L.scene3d && L.scene3d.locks;
       L.scene3d = JSON.parse(json);
+      if (locks) L.scene3d.locks = locks.slice(); else delete L.scene3d.locks; // locks aren't undone
       if (!withCamera && cam) L.scene3d.camera = JSON.parse(JSON.stringify(cam));
       const rt = runtimes.get(L);
       return (async () => {
@@ -1414,7 +1417,11 @@ export function tool3d(app) {
       // posed / resized figures: their bounds are measured again (a stale bound from the rest pose
       // made raised or outstretched limbs impossible to tap)
       rt.scene.traverse((o) => { if (o.isSkinnedMesh && !o.userData.outline) { o.boundingSphere = null; o.boundingBox = null; } });
-      const hit = ray.intersectObjects(rt.scene.children, true).find((i) => i.object.visible && !i.object.userData.outline && !i.object.userData.handle && i.object.userData.objId != null);
+      const hits = ray.intersectObjects(rt.scene.children, true).filter((i) => i.object.visible && !i.object.userData.outline && !i.object.userData.handle && i.object.userData.objId != null);
+      // a locked model keeps the canvas to itself: taps go through every other model
+      const lk = this.selLocked();
+      const hit = lk ? hits.find((i) => i.object.userData.objId === this.sel) : hits[0];
+      if (lk && !hit && hits.length) this.lockHint();
       if (!hit) return null;
       // one skinned body: the joint is the one that vertex follows most
       const joint = hit.object.userData.joint || (hit.object.userData.boneOf && hit.face ? hit.object.userData.boneOf(hit.face.a) : null);
@@ -1932,8 +1939,22 @@ export function tool3d(app) {
       return false;
     },
     // tap: select a model; tap the selected one again on a body part for that joint's rings
+    // Lock (Objects list in the 3D panel): the model's id is kept in scene3d.locks, outside the
+    // undo snapshots, so only tapping the lock again unlocks it
+    isLocked(id, L = this.layer()) { return !!(L && L.scene3d && (L.scene3d.locks || []).includes(id)); },
+    selLocked() { return !!(this.sel && this.isLocked(this.sel)); },
+    toggleLock(id) {
+      const L = this.layer(); if (!L || !L.scene3d) return;
+      const set = new Set(L.scene3d.locks || []), o = L.scene3d.objects.find((x) => x.id === id);
+      if (set.has(id)) { set.delete(id); toast('Unlocked: ' + ((o && o.name) || 'model'), 1800); }
+      else { set.add(id); this.sel = id; this.joint = null; this.multi = null; this.multiOn = false; this.highlight(null); this.syncGizmo(); this.redraw(1); toast(`Locked on ${(o && o.name) || 'this model'}: the canvas only reaches it. Pick another model here in the panel, or tap the lock again to unlock`, 4000); }
+      L.scene3d.locks = [...set];
+      app.changed('active'); app.updateCtxBar(); this.panelRefresh();
+    },
+    lockHint() { const t = performance.now(); if (t - (this._lkT || 0) < 2500) return; this._lkT = t; app.showHud('🔒 Locked on this model: pick another in the 3D panel or unlock it'); },
     tapSelect(hit) {
       const rt = runtimes.get(this.layer()); this.posBack = false;
+      if (this.selLocked() && (!hit || hit.objId !== this.sel)) { if (this.joint) { this.joint = null; this.highlight(null); this.syncGizmo(); this.redraw(1); app.updateCtxBar(); } return; }
       if (this.multiOn && hit) {
         // Select several: a tap adds the model, a second tap takes it out again
         const set = new Set(this.groupIds());
@@ -1990,6 +2011,7 @@ export function tool3d(app) {
         h('p', { class: 'hint' }, L.visible ? 'These models are part of every frame.' : 'Hidden: you see them only while posing with the 3D tool. Turn this on to show them on every frame.')));
       out.push(sec('Objects', ...(s.objects.length ? s.objects.map((o) => h('div', { class: 'p3d-row' + (o.id === this.sel ? ' on' : '') },
         h('button', { class: 'p3d-name', onclick: () => { this.sel = o.id; this.joint = null; this.highlight(null); this.redraw(1); app.updateCtxBar(); this.panelRefresh(); } }, o.name || o.kind),
+        h('button', { class: 'p3d-lock' + (this.isLocked(o.id, L) ? ' on' : ''), title: this.isLocked(o.id, L) ? 'Locked: the canvas only reaches this model. Tap to unlock' : 'Lock: while this model is selected, taps on the canvas can\'t pick another model', 'aria-label': 'Lock', onclick: () => this.toggleLock(o.id), html: this.isLocked(o.id, L) ? LOCK_ON : LOCK_OFF }),
         h('button', { class: 'p3d-x', title: 'Delete', onclick: () => { this.sel = o.id; this.deleteSel(); this.panelRefresh(); } }, '×'))) : [h('p', { class: 'hint' }, 'Nothing here yet: tap ＋ Models above the bar.')])));
       if (e) out.push(...this.panelObject(e, sec, btn, grid));
       // light source
