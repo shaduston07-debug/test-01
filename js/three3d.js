@@ -449,7 +449,7 @@ function attachAll(rt) {
 // after undo / redo: the runtime scene follows the stored one — objects that are gone are
 // removed, objects that came back (or whose body, rig or model changed) are built again, the
 // rest just move / re-pose
-const LIGHT_KEYS = new Set(['pos', 'quat', 'scale', 'pose', 'name']);
+const LIGHT_KEYS = new Set(['pos', 'quat', 'scale', 'pose', 'name', 'hidden', 'opacity']);
 async function reconcile(layer, rt) {
   const want = new Map(layer.scene3d.objects.map((o) => [o.id, o]));
   for (const [id, e] of [...rt.objs]) {
@@ -915,9 +915,48 @@ function updateMarks(rt) {
     m.geometry.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); m.geometry.setAttribute('color', new T.Float32BufferAttribute(col, 3)); m.geometry.setIndex(ind);
   }
 }
+// each model's own eye and opacity (set from the animation timeline's 3D rows). A see-through
+// model is drawn as a single ghost: its front surface writes depth first, so parts behind it
+// (the far arm, the inside of the ink shell) don't show through and only the silhouette's ink
+// line stays; whatever is behind the model still shows through it
+function applyObjLook(rt) {
+  for (const e of rt.objs.values()) {
+    const d = e.data, op = Math.max(0, Math.min(1, d.opacity ?? 1));
+    e.node.visible = !d.hidden;
+    if (e.node.userData._op === op) continue;
+    e.node.userData._op = op;
+    e.node.traverse((m) => {
+      if (!m.isMesh || m.userData.overlay || m.userData.handle) return;
+      const own = (mat) => {
+        if (mat.userData._own) return mat;
+        const c = m.userData.outline ? mat : mat.clone(); // the ink shell's material is this model's own already
+        if (c !== mat) { c.onBeforeCompile = mat.onBeforeCompile; c.customProgramCacheKey = mat.customProgramCacheKey; }
+        c.userData._own = true; c.userData._baseOp = mat.opacity; c.userData._baseTr = mat.transparent; c.userData._baseDW = mat.depthWrite;
+        return c;
+      };
+      const mats = [].concat(m.material).filter(Boolean).map(own);
+      for (const mat of mats) {
+        mat.opacity = mat.userData._baseOp * op; mat.transparent = mat.userData._baseTr || op < 1;
+        mat.depthWrite = op < 1 ? !m.userData.outline : mat.userData._baseDW; mat.needsUpdate = true;
+      }
+      m.material = Array.isArray(m.material) ? mats : mats[0];
+      m.renderOrder = op < 1 ? (m.userData.outline ? 1 : 0) : 0;
+    });
+  }
+}
+function applyMarkLook(rt) {
+  if (!rt.markMeshes) return;
+  for (const [id, m] of rt.markMeshes) {
+    const e = rt.objs.get(id); if (!e) continue;
+    const op = Math.max(0, Math.min(1, e.data.opacity ?? 1));
+    m.visible = !e.data.hidden; m.material.opacity = op; m.material.transparent = op < 1;
+  }
+}
 function renderNow(layer, doc, rt, scale = 1, live = false) {
   applySceneSettings(layer, rt, doc);
+  applyObjLook(rt);
   updateMarks(rt);
+  applyMarkLook(rt);
   placeGizmo(rt);
   getRenderer();
   const max = renderer.capabilities.maxRenderbufferSize || 8192;
@@ -1246,6 +1285,29 @@ export function tool3d(app) {
       });
     },
     snapshot() { return JSON.stringify(this.layer().scene3d); },
+    // a model's eye / opacity from the animation timeline: shown at once, one undo step per gesture
+    editModelProp(L, id, label, fn) {
+      const o = L.scene3d && L.scene3d.objects.find((x) => x.id === id); if (!o) return;
+      const key = L.id + ':' + id + ':' + label;
+      if (this._mp && this._mp.key !== key) this.flushModelProp();
+      if (!this._mp) this._mp = { key, L, label, before: JSON.stringify(L.scene3d) };
+      fn(o);
+      render3D(L, app.doc, 1).then(() => app.requestRender()).catch(() => {});
+      clearTimeout(this._mpT); this._mpT = setTimeout(() => this.flushModelProp(), 450);
+    },
+    flushModelProp() {
+      clearTimeout(this._mpT); const m = this._mp; this._mp = null; if (!m) return;
+      const after = JSON.stringify(m.L.scene3d); if (after === m.before) return;
+      u3d(m.L).redo.length = 0; app.history.push(this.cmd3d(m.L, m.label, m.before, after, true));
+      app.changed('active'); if (this.layer() === m.L && !this.off) this.panelRefresh();
+    },
+    // tap a model's name in the timeline: pose it with the 3D tool
+    selectFromTimeline(L, id) {
+      app.doc.last3D = L.id;
+      this.sel = id;
+      if (app.tool !== '3d') app.setTool('3d'); this.joint = null; this.multi = null; this.highlight(null); this.syncGizmo();
+      this.redraw(1); app.updateCtxBar(); this.panelRefresh && this.panelRefresh();
+    },
     // several steps (add, fit to size, frame the camera…) recorded as one undo step
     async group(label, fn) {
       if (this.grouping) return fn();

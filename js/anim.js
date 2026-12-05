@@ -114,6 +114,7 @@ export class Timeline {
 
   refresh() {
     if (this.el.hidden || !this.doc || !this.grid) return;
+    if (this.holdRefresh) { clearTimeout(this.rt); this.rt = setTimeout(() => this.refresh(), 300); return; } // an opacity slider is being dragged
     const d = this.doc, a = d.anim;
     const len = Math.max(a.length, ...d.tracks.flatMap((t) => t.cels.map((c) => c.start + c.dur)), 1);
     if (len > a.length) { a.length = len; this.lenIn.value = len; }
@@ -149,11 +150,50 @@ export class Timeline {
       for (const k of t.keys) row.append(h('div', { class: 'tl-key', style: { left: k.f * CELL + CELL / 2 + 'px' } }));
       inner.append(row);
     }
+    this.rows3D(d, a, inner);
     this.playheadEl = h('div', { class: 'tl-playhead', style: { left: d.playhead * CELL + CELL / 2 - 1 + 'px' } });
     inner.append(this.playheadEl);
     this.grid.append(inner);
     this.grid.scrollLeft = scrollL; this.grid.scrollTop = scrollT;
     this.syncHead();
+  }
+
+  // ── 3D models: a line of their own, one row per model (eye + opacity) ──
+  rows3D(d, a, inner) {
+    const t3 = this.app.tools && this.app.tools['3d'];
+    const layers = d.layers.filter((l) => l.type === '3d' && l.scene3d);
+    if (!layers.length || !t3) return;
+    const W = a.length * CELL - 2;
+    for (const L of [...layers].reverse()) {
+      // the layer: its eye puts the models on every frame (else they show only while posing)
+      const lvis = h('button', { class: 'layer-vis' + (L.visible ? ' on' : ''), title: 'Show the 3D models on the frames', onclick: (e) => { e.stopPropagation(); L.visible = !L.visible; this.app.changed(); this.refresh(); } });
+      this.names.append(h('div', { class: 'tl-name tl3d-head' }, lvis, h('b', {}, L.name || '3D models')));
+      inner.append(h('div', { class: 'tl-row tl3d-head' }, h('div', { class: 'tl3d-bar tl3d-lbar', style: { width: W + 'px' } }, L.visible ? '3D models: on every frame' : '3D models: hidden on the frames (shown while posing)')));
+      const objs = L.scene3d.objects;
+      if (!objs.length) {
+        this.names.append(h('div', { class: 'tl-name tl3d' }, h('i', { class: 'tl3d-none' }, 'No models')));
+        inner.append(h('div', { class: 'tl-row tl3d' }));
+      }
+      for (const o of [...objs].reverse()) {
+        const op = Math.round((o.opacity ?? 1) * 100);
+        const vis = h('button', { class: 'layer-vis' + (o.hidden ? '' : ' on'), title: 'Show this model', onclick: (e) => { e.stopPropagation(); t3.editModelProp(L, o.id, o.hidden ? 'Show model' : 'Hide model', (m) => { m.hidden = !m.hidden; }); t3.flushModelProp(); this.refresh(); } });
+        const pct = h('span', { class: 'tl3d-pct' }, op + '%');
+        const bar = h('div', { class: 'tl3d-bar' + (o.hidden ? ' off' : ''), style: { width: W + 'px' } }, h('span', { class: 'tl3d-fill', style: { opacity: String(0.25 + 0.75 * op / 100) } }), h('span', { class: 'tl3d-lbl' }, (o.name || o.kind) + ' · ' + op + '%'));
+        const range = h('input', { type: 'range', class: 'tl3d-op', 'data-nostep': '', min: 0, max: 100, step: 1, value: op, title: 'Opacity' });
+        range.addEventListener('pointerdown', (e) => { e.stopPropagation(); this.holdRefresh = true; });
+        range.addEventListener('input', () => {
+          const v = +range.value; pct.textContent = v + '%'; bar.lastChild.textContent = (o.name || o.kind) + ' · ' + v + '%'; bar.firstChild.style.opacity = String(0.25 + 0.75 * v / 100);
+          t3.editModelProp(L, o.id, 'Model opacity', (m) => { m.opacity = v / 100; });
+        });
+        range.addEventListener('change', () => { this.holdRefresh = false; t3.flushModelProp(); });
+        const name = h('b', { onclick: () => t3.selectFromTimeline(L, o.id), title: 'Pose this model' }, o.name || o.kind);
+        const sel = t3.sel === o.id && t3.layer && t3.layer() === L;
+        this.names.append(h('div', { class: 'tl-name tl3d' + (sel ? ' on' : '') }, h('div', { class: 'tl3d-top' }, vis, name, pct), range));
+        const row = h('div', { class: 'tl-row tl3d' + (sel ? ' on' : '') }, bar);
+        bar.addEventListener('click', () => t3.selectFromTimeline(L, o.id));
+        inner.append(row);
+      }
+    }
   }
 
   bindCelDrag(el, track, cel, idx) {

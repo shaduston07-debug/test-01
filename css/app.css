@@ -323,7 +323,7 @@ textarea.text-in { min-height: 90px; resize: vertical; }
 .tl-head .cb-btn.rec.on { background: var(--danger); }
 .tl-head select, .tl-head .text-in { border-radius: 999px; }
 .tl-frame { font-variant-numeric: tabular-nums; color: var(--muted); padding: 0 8px; white-space: nowrap; font-size: 13px; }
-.tl-body { flex: 1; display: grid; grid-template-columns: 110px 1fr; overflow: hidden; border-top: 1px solid var(--line); }
+.tl-body { flex: 1; display: grid; grid-template-columns: 150px 1fr; overflow: hidden; border-top: 1px solid var(--line); }
 .tl-names { overflow: hidden; border-right: 1px solid var(--line); }
 .tl-names .tl-ruler-pad { height: 24px; border-bottom: 1px solid var(--line); }
 .tl-name { height: 40px; display: flex; align-items: center; gap: 6px; padding: 0 8px; font-size: 13px; border-bottom: 1px solid var(--line); }
@@ -337,6 +337,21 @@ textarea.text-in { min-height: 90px; resize: vertical; }
 .tl-ruler span { position: absolute; top: 4px; font-size: 10px; color: var(--muted); transform: translateX(3px); }
 .tl-row { height: 40px; position: relative; border-bottom: 1px solid var(--line); }
 .tl-row.on { background: rgba(var(--accent-rgb), 0.08); }
+/* 3D models: their own lines in the timeline, one per model */
+.tl-name.tl3d, .tl-row.tl3d { height: 52px; }
+.tl-name.tl3d { flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding: 0 6px; }
+.tl3d-top { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.tl3d-top b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; font-weight: 500; font-size: 12px; }
+.tl3d-pct { font-size: 10px; opacity: 0.7; font-variant-numeric: tabular-nums; }
+.tl3d-op { width: 100%; height: 18px; margin: 0; }
+.tl-name.tl3d-head, .tl-row.tl3d-head { height: 30px; background: rgba(77, 147, 255, 0.08); }
+.tl-name.tl3d-head b { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+.tl3d-none { font-size: 11px; opacity: 0.6; }
+.tl3d-bar { position: absolute; left: 1px; top: 6px; bottom: 6px; border-radius: 7px; overflow: hidden; border: 1px solid rgba(120, 170, 255, 0.45); display: flex; align-items: center; }
+.tl3d-bar.off { opacity: 0.35; border-style: dashed; }
+.tl3d-fill { position: absolute; inset: 0; background: #3a5f9e; }
+.tl3d-lbl { position: sticky; left: 6px; padding: 0 8px; font-size: 12px; font-weight: 600; white-space: nowrap; color: #fff; }
+.tl3d-lbar { top: 4px; bottom: 4px; border: none; font-size: 11px; opacity: 0.7; padding: 0 8px; }
 .tl-cel { position: absolute; top: 4px; height: 26px; border-radius: 7px; background: #4b4b56; border: 1px solid rgba(255, 255, 255, 0.15); overflow: hidden; }
 .tl-cel.on { background: #6a5cff; }
 .tl-cel canvas { height: 100%; }
