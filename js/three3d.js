@@ -176,15 +176,46 @@ function outlineMaterial(widthRef, ol = false) {
   m.customProgramCacheKey = () => (ol ? 'outline-ol' : 'outline');
   return m;
 }
-function addOutlines(root, widthRef) {
+// a point's normal averaged over every face that shares its position (hard edges and UV seams
+// split points): the shell then stays closed instead of tearing along those seams
+function addOlNormals(g) {
+  if (g.attributes.olNormal || !g.attributes.position) return;
+  if (!g.attributes.normal) g.computeVertexNormals();
+  const P = g.attributes.position, N = g.attributes.normal, n = P.count, key = new Map(), sum = new Float32Array(n * 3), grp = new Int32Array(n);
+  const box = new T.Box3().setFromBufferAttribute(P), q = Math.max(1e-9, box.getSize(new T.Vector3()).length() * 1e-5);
+  for (let i = 0; i < n; i++) {
+    const k = Math.round(P.getX(i) / q) + ',' + Math.round(P.getY(i) / q) + ',' + Math.round(P.getZ(i) / q);
+    let gi = key.get(k); if (gi === undefined) { gi = i; key.set(k, i); } grp[i] = gi;
+    sum[gi * 3] += N.getX(i); sum[gi * 3 + 1] += N.getY(i); sum[gi * 3 + 2] += N.getZ(i);
+  }
+  const out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { const gi = grp[i]; let x = sum[gi * 3], y = sum[gi * 3 + 1], z = sum[gi * 3 + 2]; const l = Math.hypot(x, y, z); if (l < 1e-8) { x = N.getX(i); y = N.getY(i); z = N.getZ(i); } out[i * 3] = x; out[i * 3 + 1] = y; out[i * 3 + 2] = z; }
+  g.setAttribute('olNormal', new T.BufferAttribute(out, 3));
+}
+// opts.own (models from files): each part's line is as thick as everyone else's whatever scale the
+// file was made at, closed over hard edges, times the model's own width (opts.k())
+function addOutlines(root, widthRef, opts = {}) {
   const mat = outlineMaterial(widthRef), add = [];
   let matOl = null;
+  const wv = new T.Vector3();
   root.traverse((o) => {
     if (!o.isMesh || o.userData.outline || o.userData.overlay) return;
     // see-through parts (windows, visors) get no ink shell: it would show as a black pane
     if ([].concat(o.material || []).every((m) => m && m.transparent && m.opacity < 0.9)) return;
-    const m2 = o.geometry.attributes.olNormal ? (matOl ||= outlineMaterial(widthRef, true)) : mat;
+    let m2;
+    if (opts.own) {
+      try { addOlNormals(o.geometry); } catch (e) { console.warn('outline normals', e); }
+      const ref = { value: widthRef.value };
+      m2 = outlineMaterial(ref, !!o.geometry.attributes.olNormal);
+      o.userData._olRef = ref;
+    } else m2 = o.geometry.attributes.olNormal ? (matOl ||= outlineMaterial(widthRef, true)) : mat;
     const c = o.isSkinnedMesh ? new T.SkinnedMesh(o.geometry, m2) : new T.Mesh(o.geometry, m2);
+    if (opts.own) {
+      const ref = o.userData._olRef;
+      // the shell grows in the part's own units: divided by its scale in the world, so the line is
+      // the same width on a model made in centimetres as on one made in metres
+      c.onBeforeRender = () => { c.matrixWorld.decompose(new T.Vector3(), new T.Quaternion(), wv); const sc = Math.max(1e-6, (Math.abs(wv.x) + Math.abs(wv.y) + Math.abs(wv.z)) / 3); ref.value = (widthRef.value * (opts.k ? opts.k() : 1)) / sc; };
+    }
     if (o.isSkinnedMesh) c.bind(o.skeleton, o.bindMatrix);
     c.userData.outline = true; c.raycast = () => {};
     c.position.copy(o.position); c.quaternion.copy(o.quaternion); c.scale.copy(o.scale);
@@ -427,9 +458,10 @@ async function buildObject(layer, rt, o) {
   node.userData.objId = o.id;
   node.traverse((c) => { c.userData.objId = o.id; });
   // outlines double the geometry drawn: skip them on very heavy models
-  const heavy = (node.userData.tris || 0) > 250000;
-  if ((o.kind !== 'prim' || o.prim !== 'floor') && !heavy) addOutlines(node, rt.outlineW);
-  if (heavy) toast(`Large model (${Math.round(node.userData.tris / 1000)}k triangles): outlines are off for it to keep things smooth`, 3500);
+  // (each model can have its own outline turned on / off, and its own width)
+  const heavy = (node.userData.tris || 0) > 250000, lineOn = o.outline ?? !heavy;
+  if ((o.kind !== 'prim' || o.prim !== 'floor') && lineOn) addOutlines(node, rt.outlineW, o.kind === 'model' ? { own: true, k: () => (rt.objs.get(o.id)?.data.outlineK ?? 1) } : {});
+  if (heavy && o.outline == null) toast(`Large model (${Math.round(node.userData.tris / 1000)}k triangles): outlines are off for it to keep things smooth (turn them on in its Object settings)`, 3500);
   rt.scene.add(node);
   const entry = { node, joints, figMat, data: o, rig, fig };
   rt.objs.set(o.id, entry);
@@ -449,7 +481,7 @@ function attachAll(rt) {
 // after undo / redo: the runtime scene follows the stored one — objects that are gone are
 // removed, objects that came back (or whose body, rig or model changed) are built again, the
 // rest just move / re-pose
-const LIGHT_KEYS = new Set(['pos', 'quat', 'scale', 'pose', 'name', 'hidden', 'opacity', 'shape']);
+const LIGHT_KEYS = new Set(['pos', 'quat', 'scale', 'pose', 'name', 'hidden', 'opacity', 'shape', 'outlineK']);
 async function reconcile(layer, rt) {
   const want = new Map(layer.scene3d.objects.map((o) => [o.id, o]));
   for (const [id, e] of [...rt.objs]) {
@@ -486,6 +518,11 @@ export function refreshBodies() {
     for (const e of rt.objs.values()) if (e.fig && e.fig.reshape && e.data.body && liveOK(e, e.data.body)) { try { e.fig.reshape(bodyOf(e.data)); syncObject(e); } catch (err) { console.warn('reshape', err); } }
     render3D(L, app.doc, 1).then(() => app.requestRender()).catch(() => {});
   }
+}
+// a step that moved the camera (lens, fish-eye, framing, follow-perspective…) puts it back too
+function camChanged(before, after, label) {
+  if (/camera|perspective|lens|fish/i.test(label || '')) return true;
+  try { return JSON.stringify(JSON.parse(before).camera) !== JSON.stringify(JSON.parse(after).camera); } catch { return false; }
 }
 const u3dStacks = new WeakMap();
 function u3d(L) { let st = u3dStacks.get(L); if (!st) u3dStacks.set(L, st = { undo: [], redo: [] }); return st; }
@@ -779,7 +816,9 @@ export function setLightStyle(s, style) {
 const dirVec = (az, el, r) => new T.Vector3(Math.sin(az) * Math.cos(el) * r, Math.sin(el) * r, Math.cos(az) * Math.cos(el) * r);
 function applyLighting(s, rt, cs, dist) {
   const L = s.light, st = STYLE[L.style] || STYLE.studio, shadows = st.sh || !!L.shadows;
-  const tgt = new T.Vector3(...cs.target), az = L.az * Math.PI / 180, el = (st.el ?? L.el) * Math.PI / 180;
+  // (Below: the same direction on the pad, but the light comes up from under the model)
+  const elD = st.el ?? L.el, below = L.below && L.style !== 'below';
+  const tgt = new T.Vector3(...cs.target), az = L.az * Math.PI / 180, el = (below ? -Math.abs(elD) : elD) * Math.PI / 180;
   const R = Math.max(4, dist * 3);
   rt.sun.position.copy(tgt).add(dirVec(az, el, R)); rt.sun.target.position.copy(tgt);
   rt.sun.intensity = L.intensity * st.key; rt.hemi.intensity = L.ambient * st.amb;
@@ -977,7 +1016,7 @@ function shapeFrame(e, meshes) {
   return { per, U, Lv, F, Hn, W, breasts, butts, th };
 }
 function shapeModel(e) {
-  const fig = e.fig; if (!fig || !fig.jointOfBone || e.rig !== 'human') return;
+  const fig = e.fig; if (!fig || !fig.jointOfBone || fig.planar || e.rig !== 'human') return;
   const sh = e.data.shape || {}, key = JSON.stringify(sh);
   if ((e._shapeKey ?? '{}') === key) return;
   e._shapeKey = key;
@@ -1471,7 +1510,11 @@ export function tool3d(app) {
       // finger taps) that only moves the camera back; the panel's ↶ / ↷ stay for the models
       if (/^(Orbit|Pan|Zoom) camera$/.test(label)) {
         const cb = JSON.parse(before).camera, ca = JSON.parse(after).camera;
-        if (JSON.stringify(cb) !== JSON.stringify(ca)) app.history.push(this.camCmd(L, label, cb, ca));
+        if (JSON.stringify(cb) !== JSON.stringify(ca)) {
+          // on the canvas's undo and on the 3D panel's ↶ / ↷ alike (only the camera goes back)
+          const st = u3d(L); st.redo.length = 0; st.undo.push({ label, cam: true, before: cb, after: ca }); if (st.undo.length > 200) st.undo.shift();
+          app.history.push(this.camCmd(L, label, cb, ca)); this.u3dButtons();
+        }
         app.changed('active'); return;
       }
       const st = u3d(L); st.redo.length = 0;
@@ -1487,7 +1530,7 @@ export function tool3d(app) {
     },
     async redrawLayer(L) { await render3D(L, app.doc, 1); app.changed('active'); if (this.layer() === L && this.handRefresh) this.handRefresh(); },
     cmd3d(L, label, before, after, stack, undone = false) {
-      const st = u3d(L), rec = { label, before, after }, camStep = /camera|perspective/i.test(label);
+      const st = u3d(L), rec = { label, before, after }, camStep = camChanged(before, after, label);
       if (stack) { (undone ? st.redo : st.undo).push(rec); if (st.undo.length > 200) st.undo.shift(); }
       return { label, bytes: after.length,
         undo: () => { if (stack && st.undo[st.undo.length - 1] === rec) st.redo.push(st.undo.pop()); return this.restore3d(L, before, camStep); },
@@ -1517,7 +1560,12 @@ export function tool3d(app) {
       const rec = from.pop(); if (!rec) { toast(redo ? 'Nothing to redo on the models' : 'Nothing to undo on the models', 1200); return; }
       to.push(rec);
       const a = redo ? rec.after : rec.before, b = redo ? rec.before : rec.after;
-      this.restore3d(L, a, /camera|perspective/i.test(rec.label));
+      if (rec.cam) {
+        const put = (cam) => { if (!L.scene3d) return; L.scene3d.camera = JSON.parse(JSON.stringify(cam)); return this.redrawLayer(L); };
+        put(a); app.history.push({ label: (redo ? 'Redo ' : 'Undo ') + rec.label, bytes: 200, undo: () => put(b), redo: () => put(a), ser: async () => ({ k: 'cam', lid: L.id, label: rec.label, before: b, after: a }) });
+        toast((redo ? 'Redo: ' : 'Undo: ') + rec.label, 1000); this.u3dButtons(); return;
+      }
+      this.restore3d(L, a, camChanged(rec.before, rec.after, rec.label));
       // it is an action of its own on the canvas's history too
       app.history.push(this.cmd3d(L, (redo ? 'Redo ' : 'Undo ') + rec.label, b, a, false));
       toast((redo ? 'Redo: ' : 'Undo: ') + rec.label, 1000);
@@ -2163,7 +2211,10 @@ export function tool3d(app) {
       const lsty = s.light.style || 'studio', dram = lsty !== 'studio';
       out.push(sec('Light source',
         h('div', { class: 'p3d-chips' }, ...LIGHT_STYLES.map(([k, label]) => h('button', { class: 'p3d-chip' + (k === lsty ? ' on' : ''), onclick: () => { this.edit('Lighting', () => { setLightStyle(s, k); }); this.panelRefresh(); } }, label))),
-        h('p', { class: 'hint' }, 'Drag the dot: the middle is light from above, the edge is light from the side. Bottom = from the front.'), this.lightPad(),
+        h('div', { class: 'stack' }, h('label', {}, 'Light comes from'), seg([['above', 'Above'], ['below', 'Below']], lsty === 'below' || s.light.below ? 'below' : 'above', (v) => {
+          this.edit('Light direction', () => { s.light.below = v === 'below'; if (v === 'above' && lsty === 'below') setLightStyle(s, 'dramatic'); }); this.panelRefresh();
+        })),
+        h('p', { class: 'hint' }, s.light.below || lsty === 'below' ? 'Drag the dot: the middle is light from straight below, the edge is light from the side. Bottom = from the front.' : 'Drag the dot: the middle is light from above, the edge is light from the side. Bottom = from the front.'), this.lightPad(),
         dram ? field('Rim light', { min: 0, max: 3, step: 0.05, value: s.light.rim ?? 1, fmt: (v) => v.toFixed(1), onInput: (v) => this.edit('Light', () => { s.light.rim = v; }) }) : null,
         dram ? null : switchRow('Cast shadows', !!s.light.shadows, (v) => this.edit('Shadows', () => { s.light.shadows = v; })),
         field('Strength', { min: 0, max: 6, step: 0.05, value: s.light.intensity, fmt: (v) => v.toFixed(1), onInput: (v) => this.edit('Light', () => { s.light.intensity = v; }) }),
@@ -2224,7 +2275,7 @@ export function tool3d(app) {
           switchRow('Fine rotation (¼ speed)', !!this.fineRot, (v) => { this.fineRot = v; store.prefs.set('fineRot', v); }),
           h('p', { class: 'hint' }, this.joint ? `${this.jointLabel(this.joint)}: drag it or its rings to turn it. Drag empty space to turn the camera.` : 'Drag a body part of the selected model to pose it, empty space to turn the camera. Tap a part for its rings.')));
       }
-      if (human && e.fig && e.fig.jointOfBone) {
+      if (human && e.fig && e.fig.jointOfBone && !e.fig.planar) {
         // a rigged model from a file: its own body reshaped (planar figures have the full Body tab)
         const shp = (label, key) => field(label, { min: 0, max: 100, step: 1, value: Math.round(((o.shape || {})[key] ?? 0.5) * 100), fmt: (v) => (v === 50 ? 'as modelled' : (v > 50 ? '+' : '−') + Math.abs(v - 50) * 2 + '%'), onInput: (v) => this.edit('Body shape', () => { (o.shape ||= {})[key] = v / 100; }) });
         out.push(sec('Shape', h('p', { class: 'hint' }, 'Reshapes this model’s own body (50 = as it was modelled). Poses keep the new shape.'),
@@ -2239,6 +2290,9 @@ export function tool3d(app) {
       color.oninput = () => this.edit('Colour', () => { o.color = color.value; e.node.traverse((m) => { if (m.isMesh && !m.userData.outline && m.material && m.material.color && !m.userData.handle) m.material.color.set(color.value); }); });
       out.push(sec('Object',
         field('Size', { min: 0.05, max: 10, step: 0.01, value: o.scale, fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => this.edit('Scale object', () => { o.scale = v; syncObject(e); }) }),
+        // its own ink line: on / off (heavy models start without one), and how thick
+        (() => { let has = false; e.node.traverse((m) => { if (m.userData.outline) has = true; }); return switchRow('Outline', has, async (v) => { const b = this.snapshot(); o.outline = v; await this.rebuild(e); this.commit(v ? 'Outline on' : 'Outline off', b); this.redraw(1); this.panelRefresh(); if (v && !L.scene3d.outline) toast('Outlines are off for the whole scene — turn them on in Scene › Lines'); }); })(),
+        o.kind === 'model' && o.outline !== false && field('Outline width', { min: 0.25, max: 4, step: 0.05, value: o.outlineK ?? 1, fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => this.edit('Outline width', () => { o.outlineK = v; }) }),
         (o.marks || []).length ? grid(btn('Clear drawings on it (' + o.marks.length + ')', () => { const b = this.snapshot(); o.marks = []; this.commit('Clear drawings', b); this.redraw(1); this.panelRefresh(); })) : null,
         grid(btn('Stand on floor', () => { const b = this.snapshot(); o.pos = [o.pos[0], 0, o.pos[2]]; syncObject(e); this.commit('Move object', b); this.redraw(1); }),
           btn('Reset rotation', () => { const b = this.snapshot(); o.quat = [0, 0, 0, 1]; syncObject(e); this.commit('Rotate object', b); this.redraw(1); }),
@@ -2431,8 +2485,9 @@ export function tool3d(app) {
         const g = x.createRadialGradient(S / 2, S / 2, 4, S / 2, S / 2, R); g.addColorStop(0, '#5a5a62'); g.addColorStop(1, '#202024');
         x.fillStyle = g; x.beginPath(); x.arc(S / 2, S / 2, R, 0, Math.PI * 2); x.fill();
         x.fillStyle = 'rgba(255,255,255,0.5)'; x.font = '10px system-ui'; x.textAlign = 'center'; x.fillText('front', S / 2, S - 2); x.fillText('back', S / 2, 9);
-        const az = sc.light.az * Math.PI / 180, r = (1 - sc.light.el / 90) * R;
-        x.fillStyle = '#ffd34d'; x.strokeStyle = '#fff'; x.lineWidth = 2; x.beginPath(); x.arc(S / 2 + Math.sin(az) * r, S / 2 + Math.cos(az) * r, 8, 0, Math.PI * 2); x.fill(); x.stroke();
+        const az = sc.light.az * Math.PI / 180, r = (1 - sc.light.el / 90) * R, under = sc.light.below || sc.light.style === 'below';
+        if (under) { x.fillStyle = 'rgba(255,255,255,0.55)'; x.fillText('below', S / 2, S / 2 + 3); }
+        x.fillStyle = under ? '#7fb2ff' : '#ffd34d'; x.strokeStyle = '#fff'; x.lineWidth = 2; x.beginPath(); x.arc(S / 2 + Math.sin(az) * r, S / 2 + Math.cos(az) * r, 8, 0, Math.PI * 2); x.fill(); x.stroke();
       };
       const set = (ev) => {
         const b = c.getBoundingClientRect(), dx = (ev.clientX - b.left) / b.width * S - S / 2, dy = (ev.clientY - b.top) / b.height * S - S / 2;

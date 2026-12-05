@@ -1248,7 +1248,10 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
     return { A, B: B2, d: A.distanceTo(B2) };
   };
   // allowed distance for each pair: touching, or as close as they already are standing
-  if (hit) { node.updateMatrixWorld(true); const H0w = hit.upLen0 / 0.186; for (const q of hit.pairs) { const rest = segSeg(q.m.a(), q.m.b(), q.o.a(), q.o.b()).d; q.allow0 = Math.min(q.m.r + q.o.r, (rest / H0w) * 0.97); } }
+  // (and which side of the other each part is on: a pose that crosses them over — legs crossed,
+  // a hand across the chest — is meant, and is left alone rather than pushed further through)
+  const toNode = (v) => v.applyQuaternion(node.getWorldQuaternion(new T.Quaternion()).invert());
+  if (hit) { node.updateMatrixWorld(true); const H0w = hit.upLen0 / 0.186; for (const q of hit.pairs) { const c0 = segSeg(q.m.a(), q.m.b(), q.o.a(), q.o.b()); q.allow0 = Math.min(q.m.r + q.o.r, (c0.d / H0w) * 0.97); q.n0 = c0.d > 1e-9 ? toNode(c0.A.clone().sub(c0.B).normalize()) : null; } }
   const hitboxes = () => {
     if (!hit || !HITBOXES) return;
     const Hw = hit.parts.find((x) => x.name === 'upperArmL').a().distanceTo(hit.parts.find((x) => x.name === 'upperArmL').b()) / 0.186;
@@ -1257,10 +1260,16 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
       for (const q of hit.pairs) {
         const c = segSeg(q.m.a(), q.m.b(), q.o.a(), q.o.b()), allow = q.allow0 * Hw, need = allow - c.d;
         if (need <= 1e-4 * Hw) continue;
-        const n = c.d > 1e-9 ? c.A.clone().sub(c.B).normalize() : new T.Vector3(0, 1, 0);
-        const share = q.o.mover ? 0.5 : 1;
-        for (const [part, pt, dir] of [[q.m, c.A, n], ...(q.o.mover ? [[q.o, c.B, n.clone().negate()]] : [])]) {
+        if (c.d < 1e-6) continue; // passing right through: no telling which way is out
+        const n = c.A.clone().sub(c.B).normalize();
+        if (q.n0 && toNode(n.clone()).dot(q.n0) < -0.25) continue; // crossed over on purpose
+        // an arm touching a leg gives way by itself: the legs carry the body (a hand resting on a
+        // knee would otherwise shove that leg into the other one, pose after pose)
+        const both = q.o.mover && !(/^arm/.test(q.m.group) && /^leg/.test(q.o.group)), share = both ? 0.5 : 1;
+        for (const [part, pt, dir] of [[q.m, c.A, n], ...(both ? [[q.o, c.B, n.clone().negate()]] : [])]) {
           const piv = part.mover.getWorldPosition(new T.Vector3());
+          // touching right at its own joint: turning there would swing the whole limb about wildly
+          if (pt.distanceTo(piv) < 0.3 * part.a().distanceTo(part.b())) continue;
           turnBone(part.mover, piv, pt, pt.clone().add(dir.clone().multiplyScalar(need * share * 1.03)), 20 * Math.PI / 180);
         }
         moved = true;
