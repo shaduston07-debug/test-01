@@ -151,6 +151,20 @@ export async function download(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
+// several files at once: one share sheet; a .zip where files can't be shared together
+export async function downloadMany(list, zipName = 'Inkwell.zip') {
+  if (list.length === 1) return download(list[0].blob, list[0].name);
+  const P = await import('./platform.js');
+  if (P.isNative) {
+    try { await P.nativeSaveMany(list); toast('Saved to Files › Inkwell Studio › Exports'); return; }
+    catch (e) { console.warn('native save failed', e); }
+  }
+  if (P.isIOS && await P.webShareMany(list)) return;
+  const { loadZip } = await import('./ui.js'), JSZip = await loadZip(), zip = new JSZip();
+  for (const { blob, name } of list) zip.file(name, blob);
+  return download(await zip.generateAsync({ type: 'blob' }), zipName);
+}
+
 export function pickFile(accept, multiple = false) {
   return new Promise((res) => {
     const inp = h('input', { type: 'file', accept: pickerAccept(accept) || null, multiple });

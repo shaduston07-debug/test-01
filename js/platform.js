@@ -47,6 +47,22 @@ export async function nativeTakePhoto() {
   }
 }
 
+// several files in one share sheet (native app): all written to Exports first
+export async function nativeSaveMany(list) {
+  const uris = [];
+  for (const { blob, name } of list) { const { uri } = await native('Filesystem', 'writeFile', { path: 'Exports/' + name, data: await toBase64(blob), directory: 'DOCUMENTS', recursive: true }); uris.push(uri); }
+  try { await native('Share', 'share', { title: list.length + ' files', files: uris }); }
+  catch (e) { /* share sheet dismissed — the files are still in Files */ }
+  return uris;
+}
+export async function webShareMany(list) {
+  if (!navigator.canShare) return false;
+  const files = list.map(({ blob, name }) => new File([blob], name, { type: blob.type || 'application/octet-stream' }));
+  if (!navigator.canShare({ files })) return false;
+  try { await navigator.share({ files }); return true; }
+  catch (e) { return e && e.name === 'AbortError'; }
+}
+
 // Home Screen / Safari: prefer the system share sheet when it can take files.
 export async function webShare(blob, filename) {
   if (!isIOS || !navigator.canShare) return false;

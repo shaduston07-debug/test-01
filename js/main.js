@@ -289,6 +289,7 @@ class App {
       for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) bp.addEventListener(ev, () => clearTimeout(ht));
       bp.addEventListener('click', (e) => { if (bp._held) { bp._held = false; e.stopImmediatePropagation(); } }, true); }
     $('#gal-folder').onclick = () => UI.createFolderFlow(this);
+    $('#gal-select').onclick = () => UI.toggleGallerySelect(this);
     $('#gal-settings').onclick = () => UI.openSettings(this);
     for (const c of $$('.mode-card')) c.onclick = () => UI.setGalTab(this, c.dataset.mode);
     // hidden switch: the logo toggles the classic docked layout

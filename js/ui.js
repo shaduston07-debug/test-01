@@ -1,7 +1,7 @@
 // UI panels: popovers, sliders, color, brushes (+Brush Studio), layers, actions, adjustments,
 // gallery, dialogs, and the selection / transform / move / fill tools' context bars.
 import {
-  $, h, uid, clamp, toast, dialog, confirmDialog, promptDialog, download, pickFile, makeCanvas, cloneCanvas,
+  $, h, uid, clamp, toast, dialog, confirmDialog, promptDialog, download, downloadMany, pickFile, makeCanvas, cloneCanvas,
   hsvToRgb, rgbToHsv, rgbToHex, hexToRgb, field, switchRow, seg, pct, canvasToBlob, loadImage,
 } from './util.js';
 import { ICONS } from './icons.js';
@@ -2303,9 +2303,63 @@ export async function renderGallery(app) {
       h('div', { class: 'gal-meta' }, h('b', {}, m.name), h('span', { class: 'badge ' + m.mode }, { paint: 'Illustration', animate: 'Animation', webtoon: 'Webtoon' }[m.mode] || m.mode)),
       h('small', { class: 'hint' }, `${m.width}×${m.height} · ${new Date(m.updated).toLocaleDateString()}`));
     card.dataset.drop = 'doc:' + m.id;
+    if (app.galSel) { card.classList.add('selecting'); card.classList.toggle('picked', app.galSel.has(m.id)); card.append(h('span', { class: 'gal-check' })); }
     bindGalleryDrag(app, card, thumb, m, metas);
     grid.append(card);
   }
+}
+
+// ── Select several canvases and send them ── (each one as it looks on the canvas: its visible
+// layers flattened, the frame on screen for animations)
+export function toggleGallerySelect(app, on = !app.galSel) {
+  app.galSel = on ? new Set() : null;
+  const b = $('#gal-select'); if (b) { b.textContent = on ? 'Done' : 'Select'; b.classList.toggle('primary', on); }
+  selBar(app); renderGallery(app);
+}
+function pickInGallery(app, m, card) {
+  const S = app.galSel; if (S.has(m.id)) S.delete(m.id); else S.add(m.id);
+  card.classList.toggle('picked', S.has(m.id)); selBar(app);
+}
+function selBar(app) {
+  let bar = document.getElementById('gal-selbar');
+  if (!app.galSel) { if (bar) bar.remove(); return; }
+  if (!bar) { bar = h('div', { id: 'gal-selbar', class: 'glass' }); $('#gallery').append(bar); }
+  const n = app.galSel.size;
+  bar.innerHTML = '';
+  bar.append(h('span', { class: 'gs-count' }, n ? (n === 1 ? '1 canvas selected' : n + ' canvases selected') : 'Tap canvases to select them'),
+    h('button', { class: 'pill', onclick: async () => { const docs = (await store.listDocs()).filter((m) => (m.mode || 'paint') === galTab() && (m.folder || null) === (app.currentFolder || null)); const all = docs.every((m) => app.galSel.has(m.id)); app.galSel = new Set(all ? [] : docs.map((m) => m.id)); selBar(app); renderGallery(app); } }, 'All'),
+    h('button', { class: 'pill primary', disabled: !n, onclick: () => sendDialog(app, [...app.galSel]) }, 'Send…'),
+    h('button', { class: 'pill', onclick: () => toggleGallerySelect(app, false) }, 'Cancel'));
+}
+function sendDialog(app, ids) {
+  const fmt = (label, sub, k) => ({ label: label + (sub ? ' — ' + sub : ''), onClick: () => { setTimeout(() => sendCanvases(app, ids, k), 30); } });
+  dialog({ title: ids.length === 1 ? 'Send 1 canvas' : `Send ${ids.length} canvases`, body: h('p', { class: 'hint' }, 'Each canvas is sent as it looks: its visible layers, merged.'),
+    actions: [fmt('PNG', 'one image each', 'png'), fmt('JPEG', 'one image each', 'jpeg'), fmt('PDF', 'one file, a page each', 'pdf1'), fmt('PDF', 'one file each', 'pdf'), fmt('Inkwell', 'the projects, with layers', 'inkwell'), { label: 'Cancel', primary: true }] });
+}
+async function sendCanvases(app, ids, kind) {
+  const metas = await store.listDocs(), list = [], pages = [], used = new Set();
+  const uniq = (base, ext) => { let n = base + ext, i = 2; while (used.has(n)) n = `${base} (${i++})${ext}`; used.add(n); return n; };
+  let i = 0;
+  try {
+    for (const id of ids) {
+      const m = metas.find((x) => x.id === id); if (!m) continue;
+      toast(`Preparing ${++i} of ${ids.length}…`, 60000);
+      await new Promise((r) => setTimeout(r, 20));
+      const data = await store.loadDoc(id); if (!data) continue;
+      const doc = await Doc.deserialize(data), base = safeName(doc.name || m.name);
+      if (kind === 'inkwell') { list.push({ blob: await doc.toFile(), name: uniq(base, '.inkwell') }); continue; }
+      const opaque = kind !== 'png';
+      const c = doc.flatten({ bg: opaque ? true : doc.bgVisible, frame: doc.playhead });
+      if (opaque && !doc.bgVisible) { const x = c.getContext('2d'); x.globalCompositeOperation = 'destination-over'; x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); }
+      if (kind === 'png' || kind === 'jpeg') list.push({ blob: await canvasToBlob(c, 'image/' + kind, 0.92), name: uniq(base, kind === 'png' ? '.png' : '.jpg') });
+      else if (kind === 'pdf') list.push({ blob: await X.writePDF([c]), name: uniq(base, '.pdf') });
+      else pages.push(c);
+    }
+    if (kind === 'pdf1' && pages.length) list.push({ blob: await X.writePDF(pages), name: pages.length === 1 ? uniq('Inkwell', '.pdf') : `Inkwell (${pages.length} canvases).pdf` });
+    if (!list.length) { toast('Nothing to send'); return; }
+    toast('Ready to share', 1500);
+    await downloadMany(list, 'Inkwell (' + list.length + ' canvases).zip');
+  } catch (e) { console.error(e); toast('Couldn’t send: ' + (e && e.message || e), 5000); }
 }
 
 // tap = open · hold & drag = move onto a folder, onto another artwork (new folder) or onto "‹ Gallery"
@@ -2340,7 +2394,7 @@ function bindGalleryDrag(app, card, thumb, m, metas) {
       clearTimeout(st.timer);
       window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
       document.removeEventListener('touchmove', block);
-      if (!st.lifted) { if (!st.cancelled) openSaved(app, m); return; }
+      if (!st.lifted) { if (!st.cancelled) { if (app.galSel) pickInGallery(app, m, card); else openSaved(app, m); } return; }
       ghost.remove(); card.classList.remove('dragging');
       if (!over) return;
       over.classList.remove('drop-over');

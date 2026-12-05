@@ -1061,3 +1061,13 @@ body.mode-animate.tl-collapsed #campad3d { bottom: calc(70px + var(--safe-b)); }
 .cs-open { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,.08); color: inherit; border: 0; }
 .cs-open span { display: inline-flex; width: 16px; height: 16px; }
 .cs-open svg { width: 16px; height: 16px; }
+
+/* gallery: selecting several canvases to send */
+.gal-card.selecting .gal-more { display: none; }
+.gal-check { position: absolute; top: 10px; left: 10px; width: 26px; height: 26px; border-radius: 50%; border: 2px solid #fff; background: rgba(0, 0, 0, 0.35); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); pointer-events: none; }
+.gal-card.picked .gal-check { background: var(--accent, #3d7bff); border-color: #fff; }
+.gal-card.picked .gal-check::after { content: ''; position: absolute; left: 7px; top: 3px; width: 6px; height: 12px; border: solid #fff; border-width: 0 2.5px 2.5px 0; transform: rotate(45deg); }
+.gal-card.picked .gal-thumb { box-shadow: 0 0 0 3px var(--accent, #3d7bff) !important; }
+#gal-selbar { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 16px; border-radius: 999px; max-width: calc(100vw - 32px); }
+#gal-selbar .gs-count { font-weight: 600; white-space: nowrap; margin-right: 6px; }
+#gal-selbar .pill[disabled] { opacity: 0.45; }
