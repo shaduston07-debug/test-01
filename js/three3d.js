@@ -1061,7 +1061,7 @@ function importBundledCsp() {
 // a model pack built into a personal copy of the app (vendor/models-bundled.zip: manifest.json +
 // .glb files + thumbnails) goes into the downloaded-models library once
 let bundledModels = null;
-const BUNDLED_N = 30; // models in vendor/lookalikes/manifest.json (raise it when adding more)
+const BUNDLED_N = 33; // models in vendor/lookalikes/manifest.json (raise it when adding more)
 function importBundledModels() {
   return (bundledModels ||= (async () => {
     // models shipped with the app (vendor/lookalikes: manifest + .glb + thumbnails), added once

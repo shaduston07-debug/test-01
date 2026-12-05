@@ -34,3 +34,6 @@ Free Sketchfab models bundled with Inkwell Studio, used under their Creative Com
 | 1965 Pontiac GTO | ddiaz-design | CC Attribution-NonCommercial-ShareAlike | https://sketchfab.com/3d-models/b70ebfcb415146c7b8442ea2877af7ad |
 | Harry Potter - Malfoy Draconia (3D Model) | HiGuys920 | CC Attribution | https://sketchfab.com/3d-models/49a0f6d87e7b4079a6a6a5b15768e627 |
 | Rogue - Slumber Sugah | YE YE | CC Attribution | https://sketchfab.com/3d-models/b563558bb44945bcb7eb5330221667b1 |
+| 1 Mannequin | KumarThyadi | CC Attribution | https://sketchfab.com/3d-models/d40aae329e0e43a7b283a6cd484d0d55 |
+| Mannequin Female | sketchpunk | CC Attribution | https://sketchfab.com/3d-models/5e9898a1ac2048d89fbcdfdb55f8c6b0 |
+| Fem Mannequin | bucketo | CC Attribution | https://sketchfab.com/3d-models/8fbc201e263944468c7469a000a3583f |
