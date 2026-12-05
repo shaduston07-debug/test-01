@@ -2023,6 +2023,9 @@ export function transformTool(app) {
       if (this.drag && T) { this.undoStack.push(this.drag.s0); if (this.undoStack.length > 50) this.undoStack.shift(); T.update(24); app.requestRender('active'); }
       this.drag = null; this.guides = null;
     },
+    // a second finger landed (pinch / pan): only the drag that finger started is dropped, the
+    // transform stays open
+    abort() { const T = app.transform; if (T && this.drag) { T.setState(this.drag.s0); T.update(24); app.requestRender('active'); } this.drag = null; this.guides = null; },
     act(fn) { const T = app.transform; if (!T) return; this.undoStack.push(T.state()); fn(T); T.update(24); app.requestRender(); },
     stepBack() { const T = app.transform, s = this.undoStack && this.undoStack.pop(); if (!T || !s) return false; T.setState(s); T.update(24); app.requestRender(); return true; },
     commit() {

@@ -718,7 +718,9 @@ class App {
         // a finger stroke that just started becomes a gesture instead
         if (this.active && this.active.type === 'touch') {
           const young = performance.now() - this.active.t0 < 260;
-          if (young) this.tools[this.active.tool].cancel?.(); else this.tools[this.active.tool].up?.(p);
+          const at = this.tools[this.active.tool];
+          // abort(): the tool drops just this touch (cancel() would close a whole transform)
+          if (young) (at.abort ? at.abort() : at.cancel?.()); else at.up?.(p);
           this.active = null;
         }
         this.cancelHold();
@@ -848,7 +850,10 @@ class App {
     // a real two / three finger tap lands all fingers together; a hand settling onto the screen
     // one contact at a time, or right after the pencil, isn't one
     const t0s = ids.map((id) => this.ptrs.get(id).t0), spread = Math.max(...t0s) - Math.min(...t0s);
-    const noTap = (keep && prev && prev.noTap) || this.penRecent() || spread > 200;
+    // while an edit is open (transform, an adjustment previewing) two fingers only move / zoom
+    // the view: a tap or a resting pair must not undo, which would cancel the edit and close it
+    const editing = !!this.transform || UI.popoverSticky() || this.engine.active;
+    const noTap = (keep && prev && prev.noTap) || this.penRecent() || spread > 200 || editing;
     this.gesture = {
       ids, view: { ...this.view }, start: ids.map((id) => ({ ...this.ptrs.get(id) })),
       t0: keep && prev ? prev.t0 : performance.now(), maxTouches: Math.max(ids.length, prev && keep ? prev.maxTouches : 0),
