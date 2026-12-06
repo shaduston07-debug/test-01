@@ -37,3 +37,4 @@ Free Sketchfab models bundled with Inkwell Studio, used under their Creative Com
 | 1 Mannequin | KumarThyadi | CC Attribution | https://sketchfab.com/3d-models/d40aae329e0e43a7b283a6cd484d0d55 |
 | Mannequin Female | sketchpunk | CC Attribution | https://sketchfab.com/3d-models/5e9898a1ac2048d89fbcdfdb55f8c6b0 |
 | Fem Mannequin | bucketo | CC Attribution | https://sketchfab.com/3d-models/8fbc201e263944468c7469a000a3583f |
+| Toon Female Base Mesh | 3Dimentional | CC Attribution | https://sketchfab.com/3d-models/155415df28d14191aca2be1abf65c9ac |

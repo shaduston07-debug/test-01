@@ -1276,7 +1276,7 @@ function importBundledCsp() {
 // a model pack built into a personal copy of the app (vendor/models-bundled.zip: manifest.json +
 // .glb files + thumbnails) goes into the downloaded-models library once
 let bundledModels = null;
-const BUNDLED_N = 33; // models in vendor/lookalikes/manifest.json (raise it when adding more)
+const BUNDLED_N = 34; // models in vendor/lookalikes/manifest.json (raise it when adding more)
 function importBundledModels() {
   return (bundledModels ||= (async () => {
     // models shipped with the app (vendor/lookalikes: manifest + .glb + thumbnails), added once
@@ -1290,7 +1290,11 @@ function importBundledModels() {
           for (const m of man) {
             if (have.has('sf:model:' + m.uid)) {
               // already there: newer settings (tapped arms) still reach it
-              if (m.armHints) { const a = await store.getAsset('sf:model:' + m.uid); if (a && !a.armHints) { a.armHints = m.armHints; await store.putAsset(a); } }
+              if (m.armHints || m.autorig) {
+                const a = await store.getAsset('sf:model:' + m.uid);
+                // (a model you downloaded yourself that now ships posable: it becomes posable too)
+                if (a && ((m.armHints && !a.armHints) || (m.autorig && !a.autorig))) { if (m.armHints) a.armHints ||= m.armHints; if (m.autorig) a.autorig = true; await store.putAsset(a); }
+              }
               continue;
             }
             const g = await fetch(new URL(m.file, base)); if (!g.ok) continue;
