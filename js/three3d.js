@@ -59,6 +59,30 @@ const SHAPES = [['cube', 'Cube'], ['sphere', 'Sphere'], ['cylinder', 'Cylinder']
 // camera presets (PoseManiacs-style dynamic angles): [label, direction, lens, distance ×, aim up]
 const CAM_ANGLES = [['Front', [0, 0.05, 1], 35], ['Three-quarter', [0.7, 0.12, 1], 35], ['Side', [1, 0.05, 0], 35], ['Back', [-0.4, 0.1, -1], 35],
   ['High angle', [0.45, 1.3, 1], 40], ['Low angle', [0.4, -0.55, 1], 45, 0.85, 0.3], ['Dramatic', [0.8, -0.35, 0.9], 70, 0.55, 0.25], ['Top down', [0.01, 1, 0.02], 40, 1.2]];
+// one-tap dynamic camera set-ups (around the selected model): direction, lens (fov), distance ×,
+// aim height ×, fish-eye, Dutch tilt
+const DYN_ANGLES = [
+  ['Worm’s eye', 'From the ground looking up: tall, powerful'],
+  ['Bird’s eye', 'From high above looking down: small, overwhelmed'],
+  ['Dutch angle', 'Tilted camera: tension, unease, action'],
+  ['Hero shot', 'Low, a little tilted, wide: heroic'],
+  ['Extreme foreshortening', 'Ultra-wide and very close: the near hand or foot gets huge'],
+  ['Fish-eye punch', 'Close fish-eye: everything bends round the subject'],
+  ['Over the shoulder', 'Behind and beside the model, looking past it'],
+  ['Two-point (straight verticals)', 'Level camera with lens shift: verticals stay straight, like architecture'],
+  ['Telephoto flat', 'Far away with a long lens: flattened, calm'],
+];
+const DYN_SET = {
+  'Worm’s eye': { dir: [0.25, -0.9, 1], fov: 62, dk: 0.95, dy: 0.05, fish: 0, roll: 0 },
+  'Bird’s eye': { dir: [0.35, 1.6, 1], fov: 55, dk: 1.2, dy: -0.1, fish: 0, roll: 0 },
+  'Dutch angle': { dir: [0.6, 0.1, 1], fov: 40, dk: 1, dy: 0, fish: 0, roll: 22 },
+  'Hero shot': { dir: [0.55, -0.45, 1], fov: 55, dk: 0.85, dy: 0.05, fish: 0, roll: -8 },
+  'Extreme foreshortening': { dir: [0.3, 0.05, 1], fov: 95, dk: 0.55, dy: 0, fish: 0.15, roll: 0 },
+  'Fish-eye punch': { dir: [0.35, -0.2, 1], fov: 100, dk: 0.8, dy: 0, fish: 0.7, roll: 0 },
+  'Over the shoulder': { dir: [-0.45, 0.25, -1], fov: 40, dk: 0.75, dy: 0.15, fish: 0, roll: 0, side: 0.35 },
+  'Two-point (straight verticals)': { level: true },
+  'Telephoto flat': { dir: [0.5, 0.08, 1], fov: 12, dk: 1.1, dy: 0, fish: 0, roll: 0 },
+};
 const procObject = (gen, x = 0) => ({ id: uid(), kind: 'proc', gen, name: LIBRARY.flatMap((c) => c[1]).find((i) => i[0] === gen)?.[1] || gen, pos: [x, 0, 0], quat: [0, 0, 0, 1], scale: 1, pose: {}, color: { car: '#3d6fd6', sports: '#e8b21a', moto: '#c72c2c', planarhead: '#bdbdbd', 'planarhead-male': '#bdbdbd', 'planarhead-female': '#bdbdbd' }[gen] || (C.CREATURES.includes(gen) && C.creatureDef(gen).color) || '#cfcac2' });
 
 export function create3DLayer(doc) {
@@ -782,6 +806,11 @@ function applySceneSettings(layer, rt, doc) {
   if (c.isPerspectiveCamera) c.aspect = A;
   c.updateProjectionMatrix();
   c.position.set(...cs.pos); c.lookAt(new T.Vector3(...cs.target));
+  // Dutch angle: the camera turned about its own view line
+  if (cs.roll) c.rotateZ(-cs.roll * Math.PI / 180);
+  // lens shift (like an architect's shift lens): the picture slides up / down without turning the
+  // camera, so a level camera keeps vertical lines straight (two-point perspective)
+  if (cs.shift) { c.updateMatrixWorld(); c.projectionMatrix.elements[9] += cs.shift; c.projectionMatrixInverse.copy(c.projectionMatrix).invert(); }
   applyLighting(s, rt, cs, dist);
   rt.outlineW.value = s.outline ? s.outlineWidth : 0;
   rt.scene.traverse((o) => { if (o.userData.outline) o.visible = !!s.outline; });
@@ -2499,6 +2528,35 @@ export function tool3d(app) {
       draw();
       return c;
     },
+    dynAngle(name) {
+      const P = DYN_SET[name]; if (!P) return;
+      const L = this.layer(), s = L.scene3d, b = this.snapshot();
+      if (P.level) {
+        // a level camera (no tilt up or down) whose picture is shifted to keep the subject framed
+        const t = new T.Vector3(...s.camera.target), p = new T.Vector3(...s.camera.pos), d = Math.max(0.3, Math.hypot(p.x - t.x, p.z - t.z));
+        const tanH = Math.tan(((s.camera.fov || 35) * Math.PI / 180) / 2);
+        // a camera far above or below comes to within a shift of half the picture of the subject
+        const cy = t.y + Math.max(-0.6 * d * tanH, Math.min(0.6 * d * tanH, p.y - t.y)), shift = (t.y - cy) / (d * tanH);
+        s.camera = { ...s.camera, pos: [p.x, cy, p.z], target: [t.x, cy, t.z], roll: 0, fish: 0, ortho: false, shift: +shift.toFixed(3) };
+        this.commit('Two-point camera', b); this.redraw(1); this.panelRefresh(); return;
+      }
+      const e = this.poseTarget(); let at = e ? gizmoCenter(e, null) : new T.Vector3(...s.camera.target);
+      // aimed at the middle of the whole model (not its hips), sized to fit it
+      let size = 1.7; if (e) { const bx = new T.Box3().setFromObject(e.node); if (!bx.isEmpty()) { size = Math.max(0.3, bx.getSize(new T.Vector3()).length() * 0.75); at = bx.getCenter(new T.Vector3()); } }
+      // distance that fits the model at this lens, times the preset's closeness
+      const dist = (size / 2 / Math.tan((P.fov * Math.PI / 180) / 2)) * 1.15 * P.dk;
+      const dir = new T.Vector3(...P.dir).normalize();
+      // the presets are written for a camera in front (+Z) of the model: turned to wherever you are looking from
+      // (relative to the model's own front, so the same preset always frames it the same way)
+      let yaw;
+      if (e) { const fw = new T.Vector3(0, 0, 1).applyQuaternion(e.node.getWorldQuaternion(new T.Quaternion())); yaw = Math.atan2(fw.x, fw.z); }
+      else { const c0 = new T.Vector3(...s.camera.pos).sub(at); yaw = Math.atan2(c0.x, c0.z); }
+      dir.applyAxisAngle(new T.Vector3(0, 1, 0), yaw);
+      const tgt = at.clone().add(new T.Vector3(0, (P.dy || 0) * size, 0));
+      if (P.side) tgt.add(new T.Vector3(1, 0, 0).applyAxisAngle(new T.Vector3(0, 1, 0), yaw).multiplyScalar(-P.side * size * 0.3));
+      s.camera = { ...s.camera, pos: tgt.clone().add(dir.multiplyScalar(dist)).toArray(), target: tgt.toArray(), fov: P.fov, fish: P.fish || 0, roll: P.roll || 0, shift: 0, ortho: false, lensSet: true };
+      this.commit(name + ' camera', b); this.redraw(1); this.panelRefresh();
+    },
     camAngle(dirv, fov, dk = 1, dy = 0) {
       const L = this.layer(), s = L.scene3d, e = this.poseTarget();
       const at = e ? gizmoCenter(e, null) : new T.Vector3(...s.camera.target);
@@ -3465,6 +3523,11 @@ export function tool3d(app) {
         grid(...P.map(([label, fov, fish]) => btn(label, () => { lens(label, (c) => { c.ortho = false; setFov(c, fov); c.fish = fish; }); setTimeout(() => this.panelRefresh(), 400); })),
           btn('Flat (no perspective)', () => { lens('Flat', (c) => { c.ortho = true; c.fish = 0; c.lensSet = true; }); setTimeout(() => this.panelRefresh(), 400); })),
         field('Field of view', { min: 6, max: 120, step: 1, value: cur.fov, fmt: (v) => v + '° · ' + mm(v) + ' mm', onInput: (v) => this.edit('Lens', () => setFov(s.camera, v)) }),
+        h('div', { class: 'menu-section' }, 'Dynamic angles'),
+        grid(...DYN_ANGLES.map(([label, hint]) => { const b = btn(label, () => this.dynAngle(label)); b.title = hint; return b; })),
+        field('Dutch tilt', { min: -45, max: 45, step: 1, value: cur.roll || 0, fmt: (v) => (v ? v + '°' : 'level'), onInput: (v) => this.edit('Dutch tilt', () => { s.camera.roll = v; }) }),
+        field('Lens shift (straight verticals)', { min: -100, max: 100, step: 1, value: Math.round((cur.shift || 0) * 100), fmt: (v) => (v ? (v > 0 ? 'up ' : 'down ') + Math.abs(v) + '%' : 'off'), onInput: (v) => this.edit('Lens shift', () => { s.camera.shift = v / 100; }) }),
+        grid(btn('Straighten verticals (2-point)', () => this.dynAngle('Two-point (straight verticals)'))),
         field('Fish-eye', { min: 0, max: 100, step: 1, value: Math.round((cur.fish || 0) * 100), fmt: (v) => (v ? v + '%' : 'off'), onInput: (v) => this.edit('Fish-eye', () => { s.camera.fish = v / 100; if (v) s.camera.ortho = false; }) }),
         switchRow('Flat (no perspective)', !!cur.ortho, (v) => { this.edit('Lens', () => { s.camera.ortho = v; if (v) s.camera.fish = 0; s.camera.lensSet = true; }); }),
         switchRow('Keep the model\'s size when changing the lens', keep(), (v) => store.prefs.set('lensKeepSize', v)),

@@ -446,6 +446,41 @@ function hsl2rgb(hh, s, l) {
   return [f(p, q, hh + 1 / 3), f(p, q, hh), f(p, q, hh - 1 / 3)];
 }
 
+// re-samples the picture: each output pixel takes the colour at fn(x, y) (bilinear); outside = clear
+function remap(d, w, h, fn) {
+  const src = d.slice();
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const [sx, sy] = fn(x, y), o = (y * w + x) * 4;
+    if (!(sx > -1 && sy > -1 && sx < w && sy < h)) { d[o] = d[o + 1] = d[o + 2] = d[o + 3] = 0; continue; }
+    const x0 = Math.floor(sx), y0 = Math.floor(sy), fx = sx - x0, fy = sy - y0;
+    const xa = Math.max(0, x0), ya = Math.max(0, y0), x1 = Math.min(w - 1, x0 + 1), y1 = Math.min(h - 1, y0 + 1);
+    const i00 = (ya * w + xa) * 4, i10 = (ya * w + x1) * 4, i01 = (y1 * w + xa) * 4, i11 = (y1 * w + x1) * 4;
+    for (let c = 0; c < 4; c++) d[o + c] = (src[i00 + c] * (1 - fx) + src[i10 + c] * fx) * (1 - fy) + (src[i01 + c] * (1 - fx) + src[i11 + c] * fx) * fy;
+  }
+}
+// the picture as a flat card turned away from the camera (a true perspective projection): one edge
+// recedes and gets smaller, the other comes closer. side: turned about the vertical axis
+// (t > 0: the right side goes away); else about the horizontal one (t > 0: the top goes away,
+// as when looking up at something tall)
+function keystone(d, w, h, t, depth, side) {
+  if (!t) return;
+  const ang = (side ? 1 : -1) * t * (20 + 35 * depth) * Math.PI / 180, f = 1.4, ca = Math.cos(ang), sa = Math.sin(ang);
+  const W2 = (w - 1) / 2, H2 = (h - 1) / 2, s = Math.max(W2, H2), uMax = W2 / s, vMax = H2 / s;
+  // output point (X, Y) → point (u, v) on the card: a is the coordinate along the turned axis
+  const inv = (X, Y) => {
+    const P = side ? X : Y, Q = side ? Y : X, den = ca * f - P * sa; if (den <= 1e-6) return null;
+    const a = (P * f) / den, b = (Q * (f + a * sa)) / f;
+    return side ? [a, b] : [b, a];
+  };
+  // zoom so the frame stays covered by the card (no empty corners)
+  let k = 1;
+  for (let it = 0; it < 6; it++) {
+    let m = 0;
+    for (const [X, Y] of [[-uMax, -vMax], [uMax, -vMax], [-uMax, vMax], [uMax, vMax]]) { const r = inv(X / k, Y / k); if (!r) { m = 2; break; } m = Math.max(m, Math.abs(r[0]) / uMax, Math.abs(r[1]) / vMax); }
+    if (m <= 1.0005) break; k *= m;
+  }
+  remap(d, w, h, (x, y) => { const r = inv((x - W2) / s / k, (y - H2) / s / k); return r ? [W2 + r[0] * s, H2 + r[1] * s] : [-9, -9]; });
+}
 export const ADJUSTMENTS = {
   hsb: {
     name: 'Hue, Saturation, Brightness',
@@ -506,6 +541,69 @@ export const ADJUSTMENTS = {
         const i00 = (ya * w + xa) * 4, i10 = (ya * w + x1) * 4, i01 = (y1 * w + xa) * 4, i11 = (y1 * w + x1) * 4, o = (y * w + x) * 4;
         for (let c = 0; c < 4; c++) d[o + c] = (src[i00 + c] * (1 - fx) + src[i10 + c] * fx) * (1 - fy) + (src[i01 + c] * (1 - fx) + src[i11 + c] * fx) * fy;
       }
+    },
+  },
+  // ── dynamic perspective: the whole picture re-projected as if seen through another lens / angle ──
+  wideAngle: {
+    name: 'Wide-angle lens (barrel / pincushion)',
+    full: true,
+    params: [['strength', 'Strength (− pincushion · + barrel)', -100, 100, 50, 1], ['fill', 'Zoom to fill the frame (0/1)', 0, 1, 1, 1]],
+    run(d, p, w, h) {
+      const k = (p.strength / 100) * 0.45; if (!k) return;
+      const cx = (w - 1) / 2, cy = (h - 1) / 2, R = Math.hypot(w, h) / 2;
+      // a point at radius r shows what was at r·(1 + k·r²): straight lines bow outward (barrel) or in
+      const z = p.fill && k > 0 ? 1 / (1 + k) : 1;
+      remap(d, w, h, (x, y) => { const dx = (x - cx) / R, dy = (y - cy) / R, r2 = dx * dx + dy * dy, f = z * (1 + k * r2); return [cx + dx * f * R, cy + dy * f * R]; });
+    },
+  },
+  tilt: {
+    name: 'Worm’s-eye / bird’s-eye view',
+    full: true,
+    params: [['angle', 'Angle (− looking down · + looking up)', -100, 100, 50, 1], ['depth', 'Foreshortening', 0, 100, 50, 1]],
+    run(d, p, w, h) { keystone(d, w, h, p.angle / 100, p.depth / 100, false); },
+  },
+  sideTilt: {
+    name: 'Side view tilt (turn left / right)',
+    full: true,
+    params: [['angle', 'Angle (− left side away · + right side away)', -100, 100, 40, 1], ['depth', 'Foreshortening', 0, 100, 50, 1]],
+    run(d, p, w, h) { keystone(d, w, h, p.angle / 100, p.depth / 100, true); },
+  },
+  dutch: {
+    name: 'Dutch angle (tilted camera)',
+    full: true,
+    params: [['angle', 'Tilt (degrees)', -45, 45, 15, 1], ['fill', 'Zoom to fill the frame (0/1)', 0, 1, 1, 1]],
+    run(d, p, w, h) {
+      const a = (p.angle * Math.PI) / 180; if (!a) return;
+      const c = Math.cos(a), sn = Math.sin(a), cx = (w - 1) / 2, cy = (h - 1) / 2;
+      // zoom so the turned picture still covers the whole frame
+      const z = p.fill ? 1 / (Math.abs(c) + Math.abs(sn) * Math.max(w / h, h / w)) : 1;
+      remap(d, w, h, (x, y) => { const dx = (x - cx) * z, dy = (y - cy) * z; return [cx + dx * c + dy * sn, cy - dx * sn + dy * c]; });
+    },
+  },
+  curvilinear: {
+    name: 'Curvilinear perspective (bend lines)',
+    full: true,
+    params: [['horiz', 'Bend vertical lines (−in · +out)', -100, 100, 50, 1], ['vert', 'Bend horizontal lines (−in · +out)', -100, 100, 50, 1]],
+    run(d, p, w, h) {
+      const a = (p.horiz / 100) * 0.35, b = (p.vert / 100) * 0.35; if (!a && !b) return;
+      const cx = (w - 1) / 2, cy = (h - 1) / 2;
+      // like 4- and 5-point perspective: straight lines bow out (or in) through the middle of the frame
+      remap(d, w, h, (x, y) => { const nx = (x - cx) / cx, ny = (y - cy) / cy; return [cx + (nx / (1 + a * (1 - ny * ny))) * cx, cy + (ny / (1 + b * (1 - nx * nx))) * cy]; });
+    },
+  },
+  punch: {
+    name: 'Extreme foreshortening (punch toward the viewer)',
+    full: true,
+    params: [['strength', 'Strength', 0, 100, 60, 1], ['size', 'Reach (% of the picture)', 10, 150, 60, 1], ['cx', 'Point left ↔ right (%)', 0, 100, 50, 1], ['cy', 'Point top ↕ bottom (%)', 0, 100, 50, 1]],
+    run(d, p, w, h) {
+      const k = p.strength / 100; if (!k) return;
+      const cx = (p.cx / 100) * (w - 1), cy = (p.cy / 100) * (h - 1), R = Math.max(1, (p.size / 100) * Math.hypot(w, h) / 2);
+      // the nearest thing (the point) gets much bigger, what's further out shrinks back toward its
+      // place: a fist or a foot thrust at the camera
+      remap(d, w, h, (x, y) => {
+        const dx = x - cx, dy = y - cy, r = Math.hypot(dx, dy) / R; if (r >= 1) return [x, y];
+        const f = Math.pow(r, 1 + 1.6 * k) / Math.max(1e-6, r); return [cx + dx * f, cy + dy * f];
+      });
     },
   },
   blur: {

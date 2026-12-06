@@ -51,7 +51,7 @@ const NEIGHBOURHOOD = { blur: (p) => p.radius, sharpen: (p) => p.radius, fisheye
 
 // Runs an adjustment on RGBA data in parallel bands; returns the new data.
 export async function parallelAdjust(key, params, data, w, h) {
-  const reach = NEIGHBOURHOOD[key] ? Math.ceil(NEIGHBOURHOOD[key](params) * 3) + 2 : 0;
+  const reach = ADJUSTMENTS[key] && ADJUSTMENTS[key].full ? 1e9 : NEIGHBOURHOOD[key] ? Math.ceil(NEIGHBOURHOOD[key](params) * 3) + 2 : 0;
   const bands = Math.max(1, Math.min(poolSize, Math.floor(h / Math.max(32, reach * 2))));
   try {
     if (bands < 2 && h * w < 300000) throw new Error('small: run locally');
