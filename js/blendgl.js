@@ -122,3 +122,95 @@ export function blendDraw(ctx, mode, draw, rect = null) {
   }
   ctx.restore();
 }
+
+// ───────── colour stacks as one lookup table ─────────
+// A run of solid-colour clipping layers (a colouring stack) only ever turns each colour into
+// another colour. Done layer by layer that is several passes over the whole picture per layer
+// (slow on big canvases); instead the stack is worked out once for a grid of colours and laid
+// over the picture in a single GPU pass.
+
+// layers listed top → bottom: [colour, blend, opacity]; draws them over a copy of src the way
+// clipping layers composite (each blended with what is below, kept where the base has paint)
+export function bakeColours(src, layers) {
+  const W = src.width, H = src.height;
+  const Gc = makeCanvas(W, H), Tc = makeCanvas(W, H);
+  const g = Gc.getContext('2d'), t = Tc.getContext('2d');
+  g.drawImage(src, 0, 0);
+  for (const [color, blend, op] of [...layers].reverse()) {
+    t.globalCompositeOperation = 'copy'; t.globalAlpha = 1; t.drawImage(Gc, 0, 0);
+    t.globalCompositeOperation = 'source-over';
+    const fill = (c) => { c.fillStyle = color; c.fillRect(0, 0, W, H); };
+    if (isCustomBlend(blend)) { t.globalAlpha = op; blendDraw(t, blend, fill, null); t.globalAlpha = 1; }
+    else { t.globalCompositeOperation = blend; t.globalAlpha = op; fill(t); t.globalAlpha = 1; t.globalCompositeOperation = 'source-over'; }
+    g.globalCompositeOperation = 'source-atop'; g.drawImage(Tc, 0, 0); g.globalCompositeOperation = 'source-over';
+  }
+  return Gc;
+}
+
+const LUT_N = 48;
+const luts = new Map();
+function lutFor(layers) {
+  const key = JSON.stringify(layers);
+  let c = luts.get(key);
+  if (c) { luts.delete(key); luts.set(key, c); return c; }
+  const N = LUT_N, grid = makeCanvas(N * N, N), x = grid.getContext('2d'), im = x.createImageData(N * N, N), d = im.data;
+  for (let gi = 0; gi < N; gi++) for (let bi = 0; bi < N; bi++) for (let ri = 0; ri < N; ri++) {
+    const o = (gi * N * N + bi * N + ri) * 4;
+    d[o] = Math.round(ri * 255 / (N - 1)); d[o + 1] = Math.round(gi * 255 / (N - 1)); d[o + 2] = Math.round(bi * 255 / (N - 1)); d[o + 3] = 255;
+  }
+  x.putImageData(im, 0, 0);
+  c = bakeColours(grid, layers);
+  luts.set(key, c);
+  while (luts.size > 8) { const k = luts.keys().next().value; luts.get(k).width = 0; luts.delete(k); }
+  return c;
+}
+
+const LUT_FS = `precision highp float;
+varying vec2 v; uniform sampler2D src, lut; uniform float N;
+vec3 slice(vec3 c, float b) {
+  vec2 uv = vec2((b * N + c.r * (N - 1.0) + 0.5) / (N * N), (c.g * (N - 1.0) + 0.5) / N);
+  return texture2D(lut, uv).rgb;
+}
+void main() {
+  vec4 c = texture2D(src, v); // straight colour
+  if (c.a <= 0.0) { gl_FragColor = vec4(0.0); return; }
+  float b = c.b * (N - 1.0), b0 = floor(b), b1 = min(b0 + 1.0, N - 1.0);
+  vec3 o = mix(slice(c.rgb, b0), slice(c.rgb, b1), b - b0);
+  gl_FragColor = vec4(o * c.a, c.a);
+}`;
+let LG = null, lutUp = null;
+function lutGl() {
+  if (LG !== null) return LG;
+  try {
+    const c = makeCanvas(1, 1), g = c.getContext('webgl', { premultipliedAlpha: true, preserveDrawingBuffer: true, antialias: false });
+    if (!g) return (LG = false);
+    const sh = (t, s) => { const o = g.createShader(t); g.shaderSource(o, s); g.compileShader(o); if (!g.getShaderParameter(o, g.COMPILE_STATUS)) throw new Error(g.getShaderInfoLog(o)); return o; };
+    const p = g.createProgram();
+    g.attachShader(p, sh(g.VERTEX_SHADER, 'attribute vec2 p; varying vec2 v; void main() { v = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }'));
+    g.attachShader(p, sh(g.FRAGMENT_SHADER, LUT_FS)); g.linkProgram(p); g.useProgram(p);
+    const buf = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, buf); g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), g.STATIC_DRAW);
+    const loc = g.getAttribLocation(p, 'p'); g.enableVertexAttribArray(loc); g.vertexAttribPointer(loc, 2, g.FLOAT, false, 0, 0);
+    const tex = (unit, filt) => { const t = g.createTexture(); g.activeTexture(g.TEXTURE0 + unit); g.bindTexture(g.TEXTURE_2D, t); for (const [k, v] of [[g.TEXTURE_MIN_FILTER, filt], [g.TEXTURE_MAG_FILTER, filt], [g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE], [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE]]) g.texParameteri(g.TEXTURE_2D, k, v); return t; };
+    const ts = tex(0, g.NEAREST), tl = tex(1, g.LINEAR);
+    g.uniform1i(g.getUniformLocation(p, 'src'), 0); g.uniform1i(g.getUniformLocation(p, 'lut'), 1);
+    g.uniform1f(g.getUniformLocation(p, 'N'), LUT_N);
+    g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    LG = { c, g, ts, tl };
+  } catch (e) { console.warn('stack shader unavailable', e); LG = false; }
+  return LG;
+}
+// colours every pixel of canvas through the stack (layers top → bottom); false if it can't
+export function applyStack(canvas, layers) {
+  const R = lutGl(); if (!R) return false;
+  const lut = lutFor(layers);
+  const { c, g } = R, W = canvas.width, H = canvas.height;
+  if (W <= 0 || H <= 0) return true;
+  if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+  g.viewport(0, 0, W, H);
+  if (lutUp !== lut) { g.activeTexture(g.TEXTURE1); g.bindTexture(g.TEXTURE_2D, R.tl); g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, false); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, lut); lutUp = lut; }
+  g.activeTexture(g.TEXTURE0); g.bindTexture(g.TEXTURE_2D, R.ts); g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, true); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, canvas);
+  g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
+  const x = canvas.getContext('2d');
+  x.save(); x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = 'copy'; x.drawImage(c, 0, 0); x.restore();
+  return true;
+}

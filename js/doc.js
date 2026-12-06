@@ -12,7 +12,7 @@ async function blobFor(c) {
 }
 function seedBlob(c, blob) { if (blob instanceof Blob) { c._blob = blob; c._blobVer = c._ver || 0; } }
 
-import { blendDraw, isCustomBlend } from './blendgl.js';
+import { blendDraw, isCustomBlend, applyStack } from './blendgl.js';
 export const BLEND_MODES = [
   ['source-over', 'Normal', 'N'], ['multiply', 'Multiply', 'M'], ['screen', 'Screen', 'S'],
   ['overlay', 'Overlay', 'O'], ['darken', 'Darken', 'D'], ['lighten', 'Lighten', 'L'],
@@ -27,7 +27,7 @@ export const BLEND_MODES = [
 ];
 export const blendShort = (b) => (BLEND_MODES.find((m) => m[0] === b) || BLEND_MODES[0])[2];
 
-const LAYER_PROPS = ['id', 'type', 'name', 'visible', 'opacity', 'blend', 'alphaLock', 'clip', 'reference', 'panelMask', 'locked', 'groupId', 'collapsed', 'private', 'tint', 'draft', 'express', 'border', 'borderWidth', 'borderColor'];
+const LAYER_PROPS = ['id', 'type', 'name', 'visible', 'opacity', 'blend', 'alphaLock', 'clip', 'reference', 'panelMask', 'locked', 'groupId', 'collapsed', 'private', 'tint', 'draft', 'express', 'border', 'borderWidth', 'borderColor', 'fill'];
 
 // Layer colour (display tint, like Clip Studio's layer colour): the layer's pixels shown in one
 // colour, keeping their alpha. Cached per canvas and redone only when the layer changes.
@@ -176,6 +176,21 @@ export function drawPanelBorder(ctx, p, width, color, defStyle = 'solid') {
   ctx.restore();
 }
 
+// a layer made as one solid colour that still is one (checked again whenever its pixels change)
+function solidFill(l) {
+  if (!l.fill || l.type !== 'raster' || !l.canvas) return null;
+  const c = l.canvas, v = c._ver || 0;
+  if (l._fillVer !== v) {
+    l._fillVer = v; l._fillOk = false;
+    try {
+      const d = c.getContext('2d', { willReadFrequently: false }).getImageData(0, 0, c.width, c.height).data;
+      const r = parseInt(l.fill.slice(1, 3), 16), g = parseInt(l.fill.slice(3, 5), 16), b = parseInt(l.fill.slice(5, 7), 16);
+      let ok = true; for (let i = 0; i < d.length; i += 4) if (d[i + 3] !== 255 || Math.abs(d[i] - r) > 1 || Math.abs(d[i + 1] - g) > 1 || Math.abs(d[i + 2] - b) > 1) { ok = false; break; }
+      l._fillOk = ok;
+    } catch (e) { l._fillOk = false; }
+  }
+  return l._fillOk ? l.fill : null;
+}
 export class Layer {
   constructor(w, h, o = {}) {
     this.id = o.id || uid();
@@ -187,6 +202,7 @@ export class Layer {
     this.alphaLock = !!o.alphaLock;
     this.tint = o.tint || null;
     this.clip = !!o.clip;
+    this.fill = o.fill || null; // made as one solid colour (a colouring stack layer): drawn fast while it stays one
     this.reference = !!o.reference;
     this.panelMask = !!o.panelMask;
     this.locked = !!o.locked;
@@ -483,6 +499,14 @@ export class Doc {
       const G = reg ? this.tmpR(0, reg) : this.tmp(0), g = G.getContext('2d');
       const at = reg ? [reg.x, reg.y] : [0, 0]; // where a scratch canvas sits in doc space
       this.drawSource(g, src);
+      // a colouring stack (every clipping layer one solid colour): all of it in one GPU pass
+      const fills = visClips.map((c) => { const col = solidFill(c); if (!col) return null; const cs = this.source(c, frame, preview, overlay); return cs && cs.canvas === c.canvas && !cs.matrix && !cs.overlay ? [col, c.blend, c.opacity * cs.alpha] : null; });
+      if (fills.every(Boolean) && applyStack(G, fills.reverse())) {
+        const put0 = (c) => (reg ? c.drawImage(G, 0, 0, reg.w, reg.h, reg.x, reg.y, reg.w, reg.h) : c.drawImage(G, 0, 0));
+        if (custom) blendDraw(ctx, it.blend, put0, devRect(ctx)); else put0(ctx);
+        ctx.restore();
+        continue;
+      }
       for (const c of visClips) {
         const cs = this.source(c, frame, preview, overlay); if (!cs) continue;
         if (c.blend === 'source-over') {
@@ -498,7 +522,8 @@ export class Doc {
           t.drawImage(G, ...at);
           if (isCustomBlend(c.blend)) { t.globalAlpha = a; blendDraw(t, c.blend, (l) => this.drawSource(l, cs), reg ? { x: 0, y: 0, w: reg.w, h: reg.h } : null); t.globalAlpha = 1; }
           else { t.globalCompositeOperation = c.blend; t.globalAlpha = a; this.drawSource(t, cs); }
-          t.globalCompositeOperation = 'destination-in'; this.drawSource(t, cs);
+          // keep it where the clip layer has paint (its opacity is already in the blend above)
+          t.globalAlpha = 1; t.globalCompositeOperation = 'destination-in'; this.drawSource(t, cs);
           g.globalCompositeOperation = 'source-atop'; g.drawImage(T, ...at);
         }
         g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
@@ -519,6 +544,27 @@ export class Doc {
     this.composite(mx, { ...o, from: bs, to: hi, bg: false, underlay: null });
     const T = reg ? this.tmpR(3, reg) : this.tmp(3), t = T.getContext('2d');
     const at = reg ? [reg.x, reg.y] : [0, 0];
+    // a colouring stack (every clipping layer one solid colour): the folder's picture coloured in one GPU pass
+    {
+      const fills = []; let ok = true;
+      for (let j = hi + 1; j < items.length && items[j].clip; j++) {
+        const c = items[j];
+        if (!c.visible || (o.filter && !o.filter(c)) || (c.draft && o.drafts === false)) continue;
+        const col = solidFill(c), cs = col && this.source(c, frame, o.preview || null, o.overlay || null);
+        if (!cs || cs.canvas !== c.canvas || cs.matrix || cs.overlay) { ok = false; break; }
+        fills.push([col, c.blend, c.opacity * cs.alpha]);
+      }
+      if (ok && fills.length) {
+        t.save(); t.setTransform(1, 0, 0, 1, 0, 0); t.clearRect(0, 0, T.width, T.height); t.restore();
+        t.drawImage(M, ...at);
+        if (applyStack(T, fills.reverse())) {
+          ctx.save(); ctx.globalCompositeOperation = 'source-over';
+          if (reg) ctx.drawImage(T, 0, 0, reg.w, reg.h, reg.x, reg.y, reg.w, reg.h); else ctx.drawImage(T, 0, 0);
+          ctx.restore();
+          return;
+        }
+      }
+    }
     for (let j = hi + 1; j < items.length && items[j].clip; j++) {
       const c = items[j];
       if (!c.visible || (o.filter && !o.filter(c)) || (c.draft && o.drafts === false)) continue;

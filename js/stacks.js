@@ -6,7 +6,7 @@
 import { h, toast, promptDialog } from './util.js';
 import { touch } from './history.js';
 import { Layer, BLEND_MODES } from './doc.js';
-import { blendDraw, isCustomBlend } from './blendgl.js';
+import { bakeColours } from './blendgl.js';
 import { structCmd, pickedLayers, membersOf, groupPicked, clearPicked } from './layers.js';
 import { openPopover, closePopover } from './ui.js';
 import * as store from './storage.js';
@@ -44,22 +44,7 @@ const userPresets = () => store.prefs.get('stacks.user', []);
 
 // draws a stack over a copy of src the same way clipped layers composite (doc.js): each colour
 // is blended with what is below, kept only where the base has paint, laid source-atop
-export function bakeStack(src, layers) {
-  const W = src.width, H = src.height;
-  const G = document.createElement('canvas'); G.width = W; G.height = H;
-  const T = document.createElement('canvas'); T.width = W; T.height = H;
-  const g = G.getContext('2d'), t = T.getContext('2d');
-  g.drawImage(src, 0, 0);
-  for (const [color, blend, op] of [...layers].reverse()) {
-    t.globalCompositeOperation = 'copy'; t.globalAlpha = 1; t.drawImage(G, 0, 0);
-    t.globalCompositeOperation = 'source-over';
-    const fill = (c) => { c.fillStyle = color; c.fillRect(0, 0, W, H); };
-    if (isCustomBlend(blend)) { t.globalAlpha = op; blendDraw(t, blend, fill, null); t.globalAlpha = 1; }
-    else { t.globalCompositeOperation = blend; t.globalAlpha = op; fill(t); t.globalAlpha = 1; t.globalCompositeOperation = 'source-over'; }
-    g.globalCompositeOperation = 'source-atop'; g.drawImage(T, 0, 0); g.globalCompositeOperation = 'source-over';
-  }
-  return G;
-}
+export function bakeStack(src, layers) { return bakeColours(src, layers); }
 
 // what the stack applies to: the picked layers (if any) or the active layer
 function targets(app) {
@@ -88,8 +73,9 @@ function addAsLayers(app, preset) {
     const folder = anchor.type !== 'group' && !anchor.groupId ? new Layer(d.width, d.height, { type: 'group', name: `${preset.name} stack` }) : null;
     const gid = folder ? folder.id : anchor.type === 'group' ? null : anchor.groupId;
     const made = [...preset.layers].reverse().map(([color, blend, op]) => {
-      const l = new Layer(d.width, d.height, { name: `${preset.name} · ${modeName(blend)}`, blend, opacity: op, clip: true, groupId: gid });
+      const l = new Layer(d.width, d.height, { name: `${preset.name} · ${modeName(blend)}`, blend, opacity: op, clip: true, groupId: gid, fill: color.toLowerCase() });
       const x = l.canvas.getContext('2d'); x.fillStyle = color; x.fillRect(0, 0, d.width, d.height);
+      l._fillVer = l.canvas._ver || 0; l._fillOk = true; // just filled: no need to read it back
       return l;
     });
     if (folder) for (let k = base; k < at; k++) items[k].groupId = folder.id;
