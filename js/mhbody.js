@@ -346,6 +346,9 @@ export function humanSkeleton(AP) {
     const Ru = new T.Matrix4().makeBasis(u.clone().multiplyScalar(sx), new T.Vector3().crossVectors(bend, u.clone().multiplyScalar(sx)), bend);
     // forearm / hand: back of the hand is +Y (palm down in the T-pose reference)
     let back = new T.Vector3().crossVectors(Ib.clone().sub(Wr), Pb.clone().sub(Wr)).normalize().multiplyScalar(sx);
+    // no fingers to read the hand's turn from: the forearm keeps the upper arm's turn (no twist
+    // hidden at the elbow, which a pose's elbow bend would undo and wring the forearm round)
+    if (!AP['index' + s + 1] || !AP['pinky' + s + 1]) back = new T.Vector3().setFromMatrixColumn(Ru, 1);
     const Rf = frame(f.clone().multiplyScalar(sx), back);
     const Rh = frame(Mb.clone().sub(Wr).multiplyScalar(sx), back);
     const q = (M4) => new T.Quaternion().setFromRotationMatrix(M4);
@@ -687,6 +690,7 @@ export function autoRigHumanoid(node, opt = {}) {
   J.pelvis = torso(0.53); J.spine = torso(0.6); J.chest = torso(0.7); J.neck = torso(0.84); J.head = torso(0.875);
   J.headTop = [J.head[0], Math.max(maxY, Y(1)), J.head[2]];
   const lerp = (p, q, t) => p.map((x, i) => x + (q[i] - x) * t);
+  const torsoGuess = H * 0.06;
   for (const [s, S] of [[1, 'L'], [-1, 'R']]) {
     const sh = [J.chest[0] + s * L * H * 0.1, Y(0.81), J.chest[2]];
     const t = tip(s);
@@ -715,6 +719,23 @@ export function autoRigHumanoid(node, opt = {}) {
         }
       }
     }
+    // arms held out (T- / A-pose): the shoulder pivot goes in the middle of the top of the arm,
+    // right above the armpit, so the shoulder cap goes with the arm instead of staying on the chest
+    const hz = Math.abs(reach[0] - sh[0]);
+    if (!(opt.armHints && opt.armHints['elbow' + S]) && hz > H * 0.12 && Math.abs(reach[1] - sh[1]) < hz * 0.6) {
+      const inWin = (x0, w, fn) => { for (const [pi, { a }] of parts.entries()) for (let i = 0; i < a.length; i += 3) if (Math.abs(a[i] - x0) < w && !detached[pi][i / 3]) fn(a, i); };
+      const probe = (x0) => { let lo = Infinity, hi = -Infinity, z = 0, k = 0; const yc = sh[1] + (reach[1] - sh[1]) * ((x0 - sh[0]) / (reach[0] - sh[0])); inWin(x0, H * 0.006, (a, i) => { if (Math.abs(a[i + 1] - yc) > H * 0.08) return; lo = Math.min(lo, a[i + 1]); hi = Math.max(hi, a[i + 1]); z += a[i + 2]; k++; }); return k > 4 ? { lo, hi, z: z / k } : null; };
+      const out = probe(sh[0] + s * L * H * 0.1);
+      if (out) {
+        // the torso's side just under the arm
+        const yb = out.lo - H * 0.03; let xe = 0;
+        for (const [pi, { a }] of parts.entries()) for (let i = 0; i < a.length; i += 3) { if (Math.abs(a[i + 1] - yb) > H * 0.006 || detached[pi][i / 3]) continue; const d = s * L * (a[i] - cx); if (d > 0 && d < H * 0.16) xe = Math.max(xe, d); }
+        if (xe > H * 0.05) {
+          const x0 = cx + s * L * (xe + H * 0.01), pr = probe(x0);
+          if (pr && pr.hi - pr.lo < H * 0.12) { const P = [x0, (pr.lo + pr.hi) / 2, pr.z]; if (Math.hypot(P[0] - sh[0], P[1] - sh[1]) < H * 0.08) { J['shoulder' + S] = P; sh[0] = P[0]; sh[1] = P[1]; sh[2] = P[2]; } }
+        }
+      }
+    }
     J['elbow' + S] = lerp(sh, reach, 0.44);
     J['hand' + S] = lerp(sh, reach, 0.83);
     J['handTip' + S] = reach;
@@ -722,6 +743,33 @@ export function autoRigHumanoid(node, opt = {}) {
     const hE = opt.armHints && opt.armHints['elbow' + S], hW = opt.armHints && opt.armHints['hand' + S];
     if (hE) J['elbow' + S] = hE.slice();
     if (hW) { J['hand' + S] = hW.slice(); const from = J['elbow' + S]; J['handTip' + S] = hW.map((v, i) => v + (v - from[i]) * 0.35); }
+    // front to back the bones go through the middle of the arm itself (arms that hang a little
+    // behind or in front of the body would otherwise give their skin to the hips and thighs)
+    if (!hE && !hW) {
+      const across = (p) => { let z = 0, k = 0; for (const [pi, { a }] of parts.entries()) for (let i = 0; i < a.length; i += 3) { if (Math.abs(a[i + 1] - p[1]) > H * 0.012 || Math.abs(a[i] - p[0]) > H * 0.03 || detached[pi][i / 3]) continue; z += a[i + 2]; k++; } return k >= 6 ? z / k : null; };
+      const ze = across(J['elbow' + S]), zh = across(J['hand' + S]);
+      if (ze != null) {
+        const dz = ze - J['elbow' + S][2]; J['elbow' + S] = [J['elbow' + S][0], J['elbow' + S][1], ze];
+        J['shoulder' + S] = [J['shoulder' + S][0], J['shoulder' + S][1], J['shoulder' + S][2] + dz * 0.6];
+      }
+      // a hanging arm: the shoulder pivot sits on the arm's own line (through the middle of the
+      // upper arm and the elbow), up at shoulder height — inside the top of the arm, so raising
+      // it lifts the whole shoulder cap instead of leaving it behind on the chest
+      const e0 = J['elbow' + S], s0 = J['shoulder' + S];
+      if (e0[1] < s0[1] - H * 0.1) {
+        const m0 = lerp(s0, e0, 0.45);
+        let x = 0, z = 0, k = 0;
+        for (const [pi, { a }] of parts.entries()) for (let i = 0; i < a.length; i += 3) { if (Math.abs(a[i + 1] - m0[1]) > H * 0.01 || Math.abs(a[i] - m0[0]) > H * 0.035 || s * L * (a[i] - cx) < torsoGuess || detached[pi][i / 3]) continue; x += a[i]; z += a[i + 2]; k++; }
+        if (k >= 6) {
+          const M = [x / k, m0[1], z / k], d = [M[0] - e0[0], M[1] - e0[1], M[2] - e0[2]];
+          const ty = s0[1] - H * 0.015, t = (ty - e0[1]) / (d[1] || 1e-9);
+          const P = [e0[0] + d[0] * t, ty, e0[2] + d[2] * t];
+          // only a modest move (a bad reading must not throw the shoulder off the body)
+          if (Math.hypot(P[0] - s0[0], P[2] - s0[2]) < H * 0.06) J['shoulder' + S] = P;
+        }
+      }
+      if (zh != null) { const dz = zh - J['hand' + S][2]; J['hand' + S] = [J['hand' + S][0], J['hand' + S][1], zh]; J['handTip' + S] = [J['handTip' + S][0], J['handTip' + S][1], J['handTip' + S][2] + dz]; }
+    }
     const [fx, fz] = foot(s);
     J['hip' + S] = [J.pelvis[0] + s * L * H * 0.055, Y(0.5), J.pelvis[2]];
     J['foot' + S] = [fx, Y(0.045), fz - L * 0 ];
@@ -823,6 +871,22 @@ export function autoRigHumanoid(node, opt = {}) {
   for (const { a } of parts) for (let i = 0; i < a.length; i += 3) { const y = a[i + 1]; if (y > Y(0.6) && y < Y(0.72)) { const dx = Math.abs(a[i] - cx); if (dx < H * 0.14) xs.push(dx); } }
   xs.sort((p, q) => p - q);
   let torsoHalf = xs.length ? Math.min(H * 0.11, xs[Math.floor(xs.length * 0.9)] * 1.02) : H * 0.085;
+  // arms hanging close beside the body: the torso ends at the gap between it and the arm (in a
+  // slice across the chest / waist the points run out, then start again on the arm)
+  {
+    const edges = [];
+    for (let k = 0; k < 6; k++) {
+      const y0 = Y(0.6 + k * 0.02), BW = H * 0.004, NBk = Math.ceil(H * 0.16 / BW), hit = [new Uint8Array(NBk), new Uint8Array(NBk)];
+      for (const [pi, { a }] of parts.entries()) for (let i = 0; i < a.length; i += 3) { if (Math.abs(a[i + 1] - y0) > H * 0.008 || detached[pi][i / 3]) continue; const d = a[i] - cx, b = Math.floor(Math.abs(d) / BW); if (b < NBk) hit[d > 0 ? 0 : 1][b] = 1; }
+      for (const hs of hit) {
+        let b = 0; while (b < NBk && !hs[b]) b++; // (a hollow middle)
+        while (b < NBk && hs[b]) b++;
+        const edge = b; let gap = 0; while (b < NBk && !hs[b]) { b++; gap++; }
+        if (gap >= 2 && b < NBk && edge * BW > H * 0.04) edges.push(edge * BW);
+      }
+    }
+    if (edges.length >= 4) { edges.sort((p, q) => p - q); torsoHalf = Math.min(torsoHalf, edges[Math.floor(edges.length / 2)] * 1.05); }
+  }
   // arms tapped in by hand (Fix the arms): the torso stops short of them, so a hanging arm close
   // to the body (or behind hair) is the arm's, not the chest's
   if (opt.armHints) for (const S of ['L', 'R']) if (opt.armHints['elbow' + S]) {
@@ -854,10 +918,11 @@ export function autoRigHumanoid(node, opt = {}) {
     const dx = P.x - cp.x, dy = P.y - cp.y, dz = P.z - cp.z;
     return sg.torso ? Math.sqrt((dx / sg.r) ** 2 + (dy / sg.r) ** 2 + (dz / sg.rz) ** 2) : Math.sqrt(dx * dx + dy * dy + dz * dz) / sg.r;
   };
+  let armCap = 0; // once the arms' real thickness is known: skin well away from an arm (a cape or a skirt beside it) isn't the arm's
   const nearest = (out) => {
     const side = L * (P.x - cx) > H * 0.02 ? 'L' : L * (P.x - cx) < -H * 0.02 ? 'R' : '';
     let best = 0, bd = Infinity;
-    for (let i = 0; i < segs.length; i++) { let x = ndist(segs[i]); if (segs[i].side && side && segs[i].side !== side) x *= 4; if (segs[i].hinted && x > 2) x = 50 + x; if (out) out[i] = x; if (x < bd) { bd = x; best = i; } }
+    for (let i = 0; i < segs.length; i++) { let x = ndist(segs[i]); if (segs[i].side && side && segs[i].side !== side) x *= 4; if (segs[i].hinted && x > 2) x = 50 + x; if (segs[i].limb === 'arm' && armCap && x > armCap && !/^hand/.test(segs[i].k)) x = 20 + x; if (out) out[i] = x; if (x < bd) { bd = x; best = i; } }
     return best;
   };
   // the limbs' real thickness (armour, sleeves, a thin or heavy build): the usual distance of
@@ -866,6 +931,9 @@ export function autoRigHumanoid(node, opt = {}) {
     const acc = segs.map(() => []);
     for (const { a } of parts) { const step = Math.max(1, Math.floor(a.length / 3 / 60000)); for (let i = 0; i < a.length; i += 3 * step) { P.set(a[i], a[i + 1], a[i + 2]); const bst = nearest(null); if (!segs[bst].torso) acc[bst].push(ndist(segs[bst]) * segs[bst].r); } }
     segs.forEach((sg, i) => { if (sg.torso || sg.hinted || acc[i].length < 12) return; acc[i].sort((p, q) => p - q); const med = acc[i][Math.floor(acc[i].length * 0.75)]; sg.r = sg.rz = Math.max(sg.r * 0.6, Math.min(sg.r * 1.8, med)); });
+    // the arm's own thickness: its median distance (a cape or sleeve hanging by it reads farther out)
+    segs.forEach((sg, i) => { if (sg.limb !== 'arm' || /^hand/.test(sg.k) || sg.hinted || acc[i].length < 12) return; const med = acc[i][Math.floor(acc[i].length * 0.5)]; sg.r = sg.rz = Math.max(sg.r * 0.6, Math.min(sg.r, med * 1.25)); });
+    armCap = 2.2;
     // left and right alike
     for (const sg of segs) if (sg.side === 'L') { const o = segs.find((x) => x.k === sg.k.replace(/L$/, 'R')); if (o) { const m = (sg.r + o.r) / 2; sg.r = sg.rz = o.r = o.rz = m; } }
   }
@@ -936,7 +1004,21 @@ export function autoRigHumanoid(node, opt = {}) {
         // valid: reached from a body patch through related bones; whole separate pieces (no
         // neighbours at all: a strap, an earring) keep their bone
         const ok = new Uint8Array(comps.length), queue = [];
-        for (let c = 0; c < comps.length; c++) if (segs[lab[comps[c][0]]].torso || !adj[c].size) { ok[c] = 1; queue.push(c); }
+        // each separate piece (a bracer, a boot, a body) starts from its own biggest part, and from
+        // its torso parts only when the torso is a real share of it — a bracer whose inner side
+        // brushes the hip must not be pulled onto the hips
+        const piece = new Int32Array(comps.length).fill(-1), pieces = [];
+        for (let c0 = 0; c0 < comps.length; c0++) {
+          if (piece[c0] >= 0) continue;
+          const pc = pieces.length, list = [c0]; piece[c0] = pc;
+          for (let q = 0; q < list.length; q++) for (const [d] of adj[list[q]]) if (piece[d] < 0) { piece[d] = pc; list.push(d); }
+          pieces.push(list);
+        }
+        for (const list of pieces) {
+          let big = list[0], all = 0, tor = 0;
+          for (const c of list) { all += comps[c].length; if (segs[lab[comps[c][0]]].torso) tor += comps[c].length; if (comps[c].length > comps[big].length) big = c; }
+          for (const c of list) if (c === big || !adj[c].size || (segs[lab[comps[c][0]]].torso && tor >= all * 0.3)) { ok[c] = 1; queue.push(c); }
+        }
         for (let q = 0; q < queue.length; q++) { const c = queue[q]; for (const [d] of adj[c]) if (!ok[d] && related(lab[comps[c][0]], lab[comps[d][0]])) { ok[d] = 1; queue.push(d); } }
         let moved = 0;
         for (let c = 0; c < comps.length; c++) {
@@ -947,6 +1029,29 @@ export function autoRigHumanoid(node, opt = {}) {
           moved++;
         }
         if (!moved) break;
+      }
+      // cloth hanging beside an arm (a cape's edge, a cloak behind it) got the arm's label: it
+      // doesn't wrap round the arm the way a sleeve or the arm's own skin does — it covers one
+      // side only. Such a patch goes with the body part it hangs from
+      {
+        const posOf = new Float32Array(G * 3); for (let v = 0; v < cnt; v++) { const gi = grp[v]; posOf[gi * 3] = a[v * 3]; posOf[gi * 3 + 1] = a[v * 3 + 1]; posOf[gi * 3 + 2] = a[v * 3 + 2]; }
+        const comp = new Int32Array(G).fill(-1), comps = [];
+        for (let g0 = 0; g0 < G; g0++) { if (comp[g0] >= 0) continue; const c = comps.length, list = [g0]; comp[g0] = c; for (let q = 0; q < list.length; q++) for (const n of nbr[list[q]]) if (comp[n] < 0 && lab[n] === lab[g0]) { comp[n] = c; list.push(n); } comps.push(list); }
+        const ref = new T.Vector3(), r1 = new T.Vector3(), r2 = new T.Vector3(), d = new T.Vector3();
+        for (let c = 0; c < comps.length; c++) {
+          const sg = segs[lab[comps[c][0]]]; if (sg.limb !== 'arm' || !/^(shoulder|elbow|hand)/.test(sg.k) || comps[c].length < 8) continue;
+          // torso neighbours?
+          const tn = new Map(); for (const g1 of comps[c]) for (const n of nbr[g1]) if (comp[n] !== c && segs[lab[n]].limb !== 'arm') tn.set(lab[n], (tn.get(lab[n]) || 0) + 1);
+          if (!tn.size) continue;
+          ref.set(0, 1, 0); if (Math.abs(ref.dot(sg.dir)) > 0.9) ref.set(0, 0, 1);
+          r1.crossVectors(sg.dir, ref).normalize(); r2.crossVectors(sg.dir, r1);
+          const bins = new Uint8Array(12);
+          for (const g1 of comps[c]) { d.set(posOf[g1 * 3] - sg.a.x, posOf[g1 * 3 + 1] - sg.a.y, posOf[g1 * 3 + 2] - sg.a.z); const ang = Math.atan2(d.dot(r2), d.dot(r1)); bins[Math.min(11, Math.floor((ang + Math.PI) / (2 * Math.PI) * 12))] = 1; }
+          let occ = 0; for (const b of bins) occ += b;
+          if (occ > 6) continue; // wraps round: the arm itself or a sleeve
+          let to = -1, bk = -1; for (const [l, k] of tn) if (k > bk) { bk = k; to = l; }
+          for (const g1 of comps[c]) { lab[g1] = to; GW.fill(0, g1 * NB, g1 * NB + NB); GW[g1 * NB + to] = 1; }
+        }
       }
     }
     // a model built from separate pieces (a jointed mannequin, a base mesh split into body parts):
@@ -980,7 +1085,12 @@ export function autoRigHumanoid(node, opt = {}) {
     for (let v = 0; v < cnt; v++) {
       const base = grp[v] * NB, top = [];
       for (let i = 0; i < NB; i++) { const w = cur[base + i]; if (w > 0.01) top.push([w, i]); }
-      top.sort((x, y) => y[0] - x[0]); top.length = Math.min(4, top.length);
+      top.sort((x, y) => y[0] - x[0]);
+      // only bones next to each other in the skeleton share a point: smoothing across where a hand
+      // rests on a hip (or a sleeve on a skirt) mustn't tie the two together, or raising the
+      // arm drags long strips out of the body
+      if (top.length > 1) { const b0 = top[0][1], near1 = (x, y) => x === y || segs[x].par === y || segs[y].par === x || (segs[x].par >= 0 && segs[x].par === segs[y].par); for (let j = top.length - 1; j > 0; j--) { const bj = top[j][1]; if (!near1(b0, bj) && !(segs[bj].par >= 0 && near1(b0, segs[bj].par)) && !(segs[b0].par >= 0 && near1(segs[b0].par, bj))) top.splice(j, 1); } }
+      top.length = Math.min(4, top.length);
       const t = top.reduce((x, y) => x + y[0], 0) || 1;
       top.forEach(([w, i], k) => { si[v * 4 + k] = i; sw[v * 4 + k] = w / t; });
       if (!top.length) { si[v * 4] = 0; sw[v * 4] = 1; }

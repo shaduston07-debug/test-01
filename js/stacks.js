@@ -20,6 +20,24 @@ export const STACK_PRESETS = [
   { name: 'Lavender', layers: [['#ffffff', 'soft-light', 1], ['#8aa6ff', 'saturation', 0.8], ['#c8bcd6', 'color-burn', 0.7], ['#808080', 'x-vivid-light', 0.4], ['#f3ead2', 'lighten', 0.55]] },
   { name: 'Warm tutorial', layers: [['#6b4a3e', 'x-lighter-color', 0.47], ['#ff8c1a', 'color-burn', 0.22], ['#ff9fb5', 'color-burn', 0.39], ['#a58cd6', 'color-burn', 0.47]] },
   { name: 'Neon', layers: [['#7fe6f0', 'saturation', 0.4], ['#f07a6e', 'difference', 0.4], ['#d6f07a', 'x-darker-color', 0.3], ['#ff7ab4', 'color', 0.4], ['#8a96ff', 'x-lighter-color', 0.4]] },
+  { name: 'Golden hour', layers: [['#ffd27a', 'soft-light', 0.7], ['#ff9a3c', 'overlay', 0.35], ['#5a3a8a', 'x-linear-burn', 0.18], ['#fff1d6', 'screen', 0.12]] },
+  { name: 'Sunset', layers: [['#ff6f61', 'soft-light', 0.75], ['#ffb347', 'color-dodge', 0.25], ['#6a2c70', 'multiply', 0.3], ['#f8c8a0', 'overlay', 0.4]] },
+  { name: 'Moonlight', layers: [['#bcd6ff', 'screen', 0.18], ['#2b3a67', 'multiply', 0.45], ['#5f7fbf', 'color', 0.35], ['#000000', 'soft-light', 0.3]] },
+  { name: 'Cyberpunk', layers: [['#00f0ff', 'x-linear-dodge', 0.15], ['#ff2bd6', 'overlay', 0.55], ['#3a0ca3', 'x-linear-burn', 0.3]] },
+  { name: 'Vintage film', layers: [['#f4e1c1', 'x-lighter-color', 0.25], ['#3b6e6e', 'soft-light', 0.45], ['#d9a066', 'color', 0.25], ['#7a6a5a', 'saturation', 0.4]] },
+  { name: 'Sepia', note: 'for a grayscale base', layers: [['#704214', 'color', 0.85], ['#f3e0c0', 'screen', 0.15], ['#2a1a0a', 'soft-light', 0.4]] },
+  { name: 'Pastel', layers: [['#ffffff', 'screen', 0.25], ['#ffc8dd', 'soft-light', 0.6], ['#bde0fe', 'color', 0.3], ['#808080', 'saturation', 0.35]] },
+  { name: 'Forest', layers: [['#e9f5db', 'screen', 0.1], ['#2d6a4f', 'soft-light', 0.65], ['#95d5b2', 'color', 0.25], ['#1b4332', 'multiply', 0.2]] },
+  { name: 'Ocean', layers: [['#caf0f8', 'screen', 0.15], ['#0077b6', 'soft-light', 0.7], ['#00b4d8', 'color', 0.25], ['#03045e', 'multiply', 0.2]] },
+  { name: 'Autumn', layers: [['#ffe5b4', 'screen', 0.1], ['#bc4b0b', 'soft-light', 0.65], ['#e09f3e', 'color', 0.25], ['#540b0e', 'multiply', 0.18]] },
+  { name: 'Rose gold', layers: [['#f7d1cd', 'screen', 0.18], ['#b76e79', 'soft-light', 0.65], ['#e8b4a0', 'color', 0.3]] },
+  { name: 'Cold steel', layers: [['#dfe7ef', 'screen', 0.1], ['#4a6274', 'soft-light', 0.6], ['#708090', 'color', 0.35], ['#808080', 'saturation', 0.4]] },
+  { name: 'Candy', layers: [['#ff99c8', 'overlay', 0.45], ['#a9def9', 'soft-light', 0.5], ['#fcf6bd', 'x-lighter-color', 0.15], ['#e4c1f9', 'color', 0.2]] },
+  { name: 'Noir', note: 'black & white, deep shadows', layers: [['#000000', 'soft-light', 0.5], ['#808080', 'saturation', 1], ['#ffffff', 'overlay', 0.15]] },
+  { name: 'Toxic', layers: [['#ccff00', 'overlay', 0.45], ['#00ff9f', 'soft-light', 0.4], ['#1a0033', 'x-linear-burn', 0.25]] },
+  { name: 'Infernal', layers: [['#ff4500', 'overlay', 0.6], ['#ffd000', 'color-dodge', 0.2], ['#2b0000', 'multiply', 0.35], ['#000000', 'soft-light', 0.3]] },
+  { name: 'Dreamy', layers: [['#ffffff', 'soft-light', 0.5], ['#c77dff', 'screen', 0.2], ['#ffafcc', 'color', 0.25], ['#a2d2ff', 'overlay', 0.25]] },
+  { name: 'Duotone', note: 'two-colour poster look', layers: [['#ffa64d', 'multiply', 1], ['#3c096c', 'screen', 1], ['#808080', 'saturation', 1]] },
 ];
 const modeName = (m) => (BLEND_MODES.find((b) => b[0] === m) || [m, m])[1];
 const userPresets = () => store.prefs.get('stacks.user', []);
@@ -62,18 +80,25 @@ function addAsLayers(app, preset) {
   if (tg.multi) { groupPicked(app, tg.picked); clearPicked(); }
   const anchor = tg.multi ? d.activeItem : tg.group || tg.list[0];
   structCmd(app, 'Colouring stack: ' + preset.name, () => {
-    const items = d.items;
-    let at = items.indexOf(anchor) + 1;
+    const items = d.items, base = items.indexOf(anchor);
+    let at = base + 1;
     while (at < items.length && items[at].clip) at++; // above the base's existing clipping layers
+    // a single loose layer: it and its stack go into their own folder, so the stack stays
+    // tidy (fold it, hide it or move it as one)
+    const folder = anchor.type !== 'group' && !anchor.groupId ? new Layer(d.width, d.height, { type: 'group', name: `${preset.name} stack` }) : null;
+    const gid = folder ? folder.id : anchor.type === 'group' ? null : anchor.groupId;
     const made = [...preset.layers].reverse().map(([color, blend, op]) => {
-      const l = new Layer(d.width, d.height, { name: `${preset.name} · ${modeName(blend)}`, blend, opacity: op, clip: true, groupId: anchor.type === 'group' ? null : anchor.groupId });
+      const l = new Layer(d.width, d.height, { name: `${preset.name} · ${modeName(blend)}`, blend, opacity: op, clip: true, groupId: gid });
       const x = l.canvas.getContext('2d'); x.fillStyle = color; x.fillRect(0, 0, d.width, d.height);
       return l;
     });
+    if (folder) for (let k = base; k < at; k++) items[k].groupId = folder.id;
     items.splice(at, 0, ...made);
+    if (folder) items.splice(at + made.length, 0, folder);
     d.active = at + made.length - 1;
   });
-  toast(`${preset.name}: ${n} clipped colour layers added${tg.multi || tg.group ? ' above the folder' : ''}`);
+  if (tg.multi && /^New Group/.test(anchor.name)) anchor.name = `${preset.name} stack`;
+  toast(`${preset.name}: ${n} clipped colour layers added${tg.multi || tg.group ? ' above the folder' : anchor.groupId ? ' in the folder' : ''}`);
 }
 
 function bakeInto(app, preset) {

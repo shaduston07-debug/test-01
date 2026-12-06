@@ -262,7 +262,29 @@
     "uid": "7296ba09174a467aaafde6aa04b375ee",
     "like": "Posed post-apocalyptic character",
     "thumb": "thumbs/7296ba09174a467aaafde6aa04b375ee.jpg",
-    "autorig": true
+    "autorig": true,
+    "armHints": {
+      "elbowL": [
+        0.075,
+        1.1,
+        -0.09
+      ],
+      "handL": [
+        0.035,
+        0.81,
+        -0.16
+      ],
+      "elbowR": [
+        -0.095,
+        1.1,
+        -0.01
+      ],
+      "handR": [
+        -0.105,
+        0.81,
+        -0.06
+      ]
+    }
   },
   {
     "file": "Nullsaint-The-Crimson-Ascendant.glb",
