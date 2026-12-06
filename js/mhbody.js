@@ -1012,6 +1012,9 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
   planarBuf ||= fetch(new URL('../vendor/models/planar-humans.glb', import.meta.url)).then((r) => { if (!r.ok) throw new Error('figure model missing'); return r.arrayBuffer(); });
   const gltf = await new Promise(async (res, rej) => new T.GLTFLoader().parse((await planarBuf).slice(0), '', res, rej));
   const male = body.sex === 'male';
+  // the original model: its own mesh, skin and skeleton only (no refitted hands, re-weighting, reshaping
+  // or pose corrections)
+  const raw = !!body.raw;
   const skinned = []; gltf.scene.traverse((o) => { if (o.isSkinnedMesh) skinned.push(o); });
   gltf.scene.updateMatrixWorld(true);
   // the male stands at the origin, the female beside it
@@ -1027,7 +1030,7 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
   // posing still bends in the right places
   const nsk = (x) => ((x ?? 0.5) - 0.5) * 2; // lengths can go shorter too
   const armK = 1 + 0.3 * nsk(body.armLen), legK = 1 + 0.3 * nsk(body.legLen);
-  if (armK !== 1 || legK !== 1) { gltf.scene.updateMatrixWorld(true); try { lengthenLimbs(mesh, armK, legK); } catch (e) { console.warn("limb length", e); } mesh.boundingBox = null; mesh.boundingSphere = null; gltf.scene.updateMatrixWorld(true); }
+  if (!raw && (armK !== 1 || legK !== 1)) { gltf.scene.updateMatrixWorld(true); try { lengthenLimbs(mesh, armK, legK); } catch (e) { console.warn("limb length", e); } mesh.boundingBox = null; mesh.boundingSphere = null; gltf.scene.updateMatrixWorld(true); }
   // centred on the floor, at the body's height
   const box = new T.Box3().setFromObject(mesh), H0 = box.max.y - box.min.y, cxm = (box.min.x + box.max.x) / 2;
   const height = body.height || (male ? 1.75 : 1.62), k = height / H0;
@@ -1039,17 +1042,17 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
   const mat = new T.MeshStandardMaterial({ color, roughness: 0.75, metalness: 0 });
   mesh.material = mat; mesh.castShadow = true; mesh.frustumCulled = false;
   // new hands (with their finger joints); the old finger finder only if they can't be fitted
-  const hRef = body.oldHands ? null : await handRef();
+  const hRef = body.oldHands || raw ? null : await handRef();
   let fitted = false;
   if (hRef) { const g0 = mesh.geometry, sk0 = mesh.skeleton; try { fitted = fitPlanarHands(mesh, hRef); } catch (e) { console.warn('hands', e); mesh.geometry = g0; mesh.bind(sk0, mesh.bindMatrix.clone()); } }
-  if (!fitted) try { addPlanarFingers(mesh); } catch (e) { console.warn('finger joints', e); }
-  try { planarNeckWeights(mesh); } catch (e) { console.warn('neck weights', e); }
-  try { refineChest(mesh); } catch (e) { console.warn('chest detail', e); }
+  if (!fitted && !raw) try { addPlanarFingers(mesh); } catch (e) { console.warn('finger joints', e); }
+  if (!raw) try { planarNeckWeights(mesh); } catch (e) { console.warn('neck weights', e); }
+  if (!raw) try { refineChest(mesh); } catch (e) { console.warn('chest detail', e); }
   mesh.geometry = mesh.geometry.clone();
   const basePos = mesh.geometry.attributes.position.array.slice(), baseNrm = mesh.geometry.attributes.normal.array.slice();
   mesh.geometry.userData.basePos = basePos;
   mesh.geometry.userData.adj = pointGraph(mesh.geometry);
-  shapePlanar(mesh, { ...PLANAR_DEFAULT, ...body }, H0, true);
+  if (!raw) shapePlanar(mesh, { ...PLANAR_DEFAULT, ...body }, H0, true);
   outlineNormals(mesh.geometry);
   const base = (n) => (n || '').replace(/_\d+$/, '');
   const mapNames = (list) => {
@@ -1279,6 +1282,7 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
   };
   fig.drive = () => {
     drive0();
+    if (raw) { for (const f of feet) { tmp.copy(f.bone.parent.matrixWorld).invert().multiply(f.joint.matrixWorld).multiply(f.off); tmp.decompose(f.bone.position, f.bone.quaternion, sc); } node.updateMatrixWorld(true); return; }
     bendNeck();
     for (const a of twists) {
       a.fr.quaternion.copy(a.frRest); a.fr.updateMatrixWorld(true);
@@ -1319,10 +1323,10 @@ export async function buildPlanar(body = {}, color = '#c9c6c1') {
   fig.mat = mat; fig.planar = true; fig.H = height;
   // live body edits: the shape is worked out again on this same mesh (no reload of the model),
   // height scales the whole figure; only a change of sex needs a new build
-  fig.sex = male ? 'male' : 'female'; fig.limbs = (body.armLen ?? 0.5) + '|' + (body.legLen ?? 0.5) + '|' + !!body.noShrink; fig.builtHeight = height; fig.hk = 1;
+  fig.sex = male ? 'male' : 'female'; fig.limbs = (body.armLen ?? 0.5) + '|' + (body.legLen ?? 0.5) + '|' + !!body.noShrink + (raw ? '|raw' : ''); fig.builtHeight = height; fig.hk = 1;
   fig.reshape = (b) => {
     const g = mesh.geometry; g.attributes.position.array.set(basePos); g.attributes.normal.array.set(baseNrm);
-    shapePlanar(mesh, { ...PLANAR_DEFAULT, ...b }, H0, true);
+    if (!raw) shapePlanar(mesh, { ...PLANAR_DEFAULT, ...b }, H0, true);
     outlineNormals(g);
     fig.hk = (b.height || height) / height;
   };

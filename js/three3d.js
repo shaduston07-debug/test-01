@@ -532,7 +532,7 @@ let APP = null; // the app, once the 3D tool is made
 const noShrink = () => !APP || APP.settings.bodyNoShrink !== false;
 const bodyOf = (o) => ({ ...o.body, noShrink: noShrink() });
 // arm / leg length change the skeleton: those need the figure built again, the rest reshapes live
-const limbsOf = (b) => (b.armLen ?? 0.5) + '|' + (b.legLen ?? 0.5) + '|' + noShrink();
+const limbsOf = (b) => (b.armLen ?? 0.5) + '|' + (b.legLen ?? 0.5) + '|' + noShrink() + (b.raw ? '|raw' : '');
 const liveOK = (e, b) => e && e.fig && e.fig.reshape && b && b.sex === e.fig.sex && limbsOf(b) === e.fig.limbs;
 // after the switch changes: every planar figure on every 3D layer takes the new rule
 export function refreshBodies() {
@@ -2271,6 +2271,8 @@ export function tool3d(app) {
         const sl = (label, key) => { const b0 = BASE0.has(key) || (noShrink() && MH.CAVE_IN.includes(key)); return field(label, { min: b0 ? 50 : 0, max: BIG.has(key) ? 150 : 100, step: 1, value: Math.max(b0 ? 50 : 0, Math.round((b[key] ?? 0.5) * 100)), fmt: (v) => (v === 50 ? (b0 ? 'base' : 'standard') : (v > 50 ? '+' : '−') + Math.abs(v - 50) * 2 + '%'), onInput: (v) => re(() => { b[key] = v / 100; }) }); };
         out.push(sec('Body',
           h('div', { class: 'stack' }, seg([['female', 'Female'], ['male', 'Male']], b.sex, (v) => re(() => { b.sex = v; b.height = v === 'male' ? 1.75 : 1.62; o.name = o.name.replace(/\((fe)?male\)/, '(' + v + ')'); }))),
+          switchRow('Original planar model (as its author made it: no reshaping, refitted hands or pose corrections)', !!b.raw, (v) => { const bf = this.snapshot(); b.raw = v; this.rebuild(e).then(() => { this.commit(v ? 'Original model' : 'Shaped model', bf); this.redraw(1); this.panelRefresh(); }); }),
+          b.raw ? h('p', { class: 'hint' }, 'The body sliders don’t act on the original model. Turn this off to shape it.') : null,
           h('div', { class: 'p3d-lab' }, 'Physique — tap or drag'), this.shapePad(o),
           field('Height', { min: 1.2, max: 2.1, step: 0.01, value: b.height, fmt: (v) => v.toFixed(2) + ' m', onInput: (v) => re(() => { b.height = v; }) }),
           switchRow('Nothing caves in (breasts, butt, chest, traps, muscles start at the model\'s shape)', noShrink(), (v) => { app.settings.bodyNoShrink = v; app.applySettings(); refreshBodies(); this.panelRefresh(); }),
