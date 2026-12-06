@@ -729,6 +729,73 @@ export function autoRigHumanoid(node, opt = {}) {
     J['toe' + S] = [fx, Y(0.012), fz + (flip ? -1 : 1) * H * 0.06];
     J['toeTip' + S] = [fx, Y(0.01), fz + (flip ? -1 : 1) * H * 0.1];
   }
+  // a model made of separate, named body parts (a jointed mannequin, a base mesh split into
+  // "forearm", "shin", "hand" …): the joints are where those parts meet, and each part moves with
+  // its own bone as one solid piece — far better than guessing from the body's proportions
+  const fixedBone = parts.map(() => null);
+  try {
+    const PIECE = { head: 'head', jaw: 'head', eye: 'head', eyes: 'head', ear: 'head', ears: 'head', skull: 'head', face: 'head', neck: 'neck', chest: 'chest', breasts: 'chest', breast: 'chest', torso: 'chest', ribs: 'chest', clavicle: 'clav', clavicles: 'clav', abs: 'spine', belly: 'spine', stomach: 'spine', waist: 'spine', hips: 'pelvis', pelvis: 'pelvis', glutes: 'pelvis', butt: 'pelvis', thigh: 'hip', thighs: 'hip', upperleg: 'hip', shin: 'knee', shins: 'knee', calf: 'knee', lowerleg: 'knee', ankle: 'foot', heel: 'foot', foot: 'foot', feet: 'foot', toes: 'foot', shoulder: 'shoulder', deltoid: 'shoulder', arm: 'shoulder', upperarm: 'shoulder', forearm: 'elbow', lowerarm: 'elbow', hand: 'hand', hands: 'hand', palm: 'hand', thumb: 'hand', index: 'hand', middle: 'hand', ring: 'hand', pinky: 'hand', finger: 'hand', fingers: 'hand' };
+    const clean = (t) => t.toLowerCase().replace(/[_.\- ]?\d+$/, '').replace(/^(left|right|l|r)[_.\- ]|[_.\- ](left|right|l|r)$/, '').replace(/[_.\- ]/g, '');
+    // a model whose parts have no names: the manifest names them ("a/b": its pieces from the top down)
+    const nameOf = (o) => { if (opt.parts) { for (let x = o; x && x !== node; x = x.parent) if (opt.parts[x.name]) return opt.parts[x.name].split('/').map(clean); return null; } for (let x = o; x && x !== node; x = x.parent) { const k = (x.name || '').toLowerCase().replace(/[_.\- ]?\d+$/, '').replace(/^(left|right|l|r)[_.\- ]|[_.\- ](left|right|l|r)$/, '').replace(/[_.\- ]/g, ''); if (PIECE[k]) return [k]; } return null; };
+    const SIDED = /^(clav|shoulder|elbow|hand|hip|knee|foot)$/;
+    const groups = new Map(); let named = 0;
+    for (const [pi, { m, a }] of parts.entries()) {
+      const nms = nameOf(m); if (!nms || !nms.every((k) => PIECE[k])) continue;
+      const cnt = a.length / 3, key = new Map(), gid = new Int32Array(cnt);
+      for (let i = 0; i < cnt; i++) { const k = Math.round(a[i * 3] / H * 3000) + ',' + Math.round(a[i * 3 + 1] / H * 3000) + ',' + Math.round(a[i * 3 + 2] / H * 3000); let v = key.get(k); if (v === undefined) { v = key.size; key.set(k, v); } gid[i] = v; }
+      const up = new Int32Array(key.size).map((_, i) => i), find = (x) => { while (up[x] !== x) x = up[x] = up[up[x]]; return x; };
+      const ix = m.geometry.index ? m.geometry.index.array : null, nT = ix ? ix.length : cnt;
+      for (let t = 0; t + 2 < nT; t += 3) { const p0 = find(gid[ix ? ix[t] : t]), p1 = find(gid[ix ? ix[t + 1] : t + 1]), p2 = find(gid[ix ? ix[t + 2] : t + 2]); up[p1] = p0; up[find(p2)] = p0; }
+      const comps = new Map();
+      for (let i = 0; i < cnt; i++) { const r = find(gid[i]); let c = comps.get(r); if (!c) comps.set(r, c = { vs: [], x: 0, y: 0 }); c.vs.push(i); c.x += a[i * 3]; c.y += a[i * 3 + 1]; }
+      const fb = fixedBone[pi] = new Array(cnt).fill(null);
+      const order = [...comps.values()].sort((p, q) => q.y / q.vs.length - p.y / p.vs.length);
+      for (const [ci, c] of order.entries()) {
+        const nm = nms[Math.min(ci, nms.length - 1)], base = PIECE[nm], off = L * (c.x / c.vs.length - cx);
+        const side = off > H * 0.015 ? 'L' : off < -H * 0.015 ? 'R' : '';
+        if (SIDED.test(base) && !side) continue;
+        const bone = SIDED.test(base) ? base + side : base, gk = nm + (SIDED.test(base) ? side : '');
+        let g = groups.get(gk); if (!g) groups.set(gk, g = []);
+        for (const i of c.vs) { fb[i] = bone; g.push(a[i * 3], a[i * 3 + 1], a[i * 3 + 2]); named++; }
+      }
+    }
+    const has = (k) => groups.has(k) && groups.get(k).length >= 9;
+    const ok = ['L', 'R'].every((S) => has('forearm' + S) && has('hand' + S) && has('thigh' + S) && has('shin' + S)) && named > n * 0.7;
+    if (!ok) fixedBone.fill(null);
+    else {
+      const merged = (...ks) => { const out = []; for (const k of ks) if (groups.has(k)) out.push(...groups.get(k)); return out; };
+      const sample = (arr, mx) => { const k = arr.length / 3, st = Math.max(1, Math.floor(k / mx)), o = []; for (let i = 0; i < k; i += st) o.push([arr[i * 3], arr[i * 3 + 1], arr[i * 3 + 2]]); return o; };
+      const mid = (arr) => { const o = [0, 0, 0], k = arr.length / 3; for (let i = 0; i < arr.length; i++) o[i % 3] += arr[i] / k; return o; };
+      // where two parts meet: the middle of the band where they are closest
+      const meet = (A, B) => {
+        if (!A.length || !B.length) return null;
+        const a2 = sample(A, 700), b2 = sample(B, 700), dA = a2.map((p) => { let d = Infinity; for (const q of b2) d = Math.min(d, (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2); return Math.sqrt(d); });
+        const dmin = Math.min(...dA), lim = dmin + H * 0.012, o = [0, 0, 0]; let k = 0;
+        a2.forEach((p, i) => { if (dA[i] <= lim) { o[0] += p[0]; o[1] += p[1]; o[2] += p[2]; k++; } });
+        return dmin < H * 0.06 && k ? o.map((v) => v / k) : null;
+      };
+      const set = (j, p) => { if (p) J[j] = p; };
+      set('spine', meet(merged('abs'), merged('hips', 'glutes')));
+      set('chest', meet(merged('chest', 'breasts'), merged('abs')));
+      set('neck', meet(merged('neck'), merged('chest', 'clavicle')));
+      set('head', meet(merged('head', 'jaw'), merged('neck')));
+      if (has('hips')) { const c = mid(merged('hips')); J.pelvis = [c[0], c[1], c[2]]; }
+      for (const S of ['L', 'R']) {
+        const hint = (k) => opt.armHints && opt.armHints[k + S];
+        if (has('shoulder' + S)) J['shoulder' + S] = mid(groups.get('shoulder' + S));
+        else set('shoulder' + S, meet(merged('arm' + S), merged('chest', 'clavicle' + S)));
+        if (!hint('elbow')) set('elbow' + S, meet(merged('arm' + S, 'upperarm' + S), merged('forearm' + S, 'lowerarm' + S)));
+        if (!hint('hand')) set('hand' + S, meet(merged('forearm' + S, 'lowerarm' + S), merged('hand' + S, 'palm' + S)));
+        { const w = J['hand' + S], hs = merged('hand' + S, 'middle' + S, 'index' + S, 'ring' + S, 'pinky' + S); let far = null, fd = -1; for (let i = 0; i < hs.length; i += 3) { const d = (hs[i] - w[0]) ** 2 + (hs[i + 1] - w[1]) ** 2 + (hs[i + 2] - w[2]) ** 2; if (d > fd) { fd = d; far = [hs[i], hs[i + 1], hs[i + 2]]; } } if (far) J['handTip' + S] = far; }
+        set('hip' + S, meet(merged('thigh' + S), merged('hips', 'glutes')));
+        set('knee' + S, meet(merged('thigh' + S), merged('shin' + S)));
+        if (has('ankle' + S)) J['foot' + S] = mid(groups.get('ankle' + S)); else set('foot' + S, meet(merged('shin' + S), merged('foot' + S)));
+        const ft = merged('foot' + S, 'toes' + S);
+        if (ft.length) { const f = J['foot' + S]; let far = null, fd = -1; for (let i = 0; i < ft.length; i += 3) { const d = (ft[i] - f[0]) ** 2 + (ft[i + 2] - f[2]) ** 2; if (d > fd) { fd = d; far = [ft[i], ft[i + 1], ft[i + 2]]; } } if (far) { J['toeTip' + S] = far; J['toe' + S] = lerp(f, far, 0.6).map((v, i) => i === 1 ? Math.min(v, f[1] - (f[1] - far[1]) * 0.6) : v); } }
+      }
+    }
+  } catch (e) { console.warn('auto-rig parts', e); fixedBone.fill(null); }
   if (opt.landmarksOnly) return { J, L, H, cx, minY };
   // skeleton (Mixamo names, so rigImported maps it)
   const SPEC = [['pelvis', 'Hips', null], ['spine', 'Spine', 'pelvis'], ['chest', 'Spine2', 'spine'], ['neck', 'Neck', 'chest'], ['head', 'Head', 'neck']];
@@ -807,6 +874,7 @@ export function autoRigHumanoid(node, opt = {}) {
   const holder = new T.Group(); holder.name = 'autorig';
   holder.add(bones[0]);
   const headSeg = segs.findIndex((x) => x.k === 'head');
+  const segIx = Object.fromEntries(segs.map((x, i) => [x.k, i]));
   for (const [pi, { m, a }] of parts.entries()) {
     const g = m.geometry.clone(), cnt = g.attributes.position.count;
     // geometry baked into the node's space (the skinned mesh sits at the node's origin)
@@ -816,6 +884,7 @@ export function autoRigHumanoid(node, opt = {}) {
     for (let v = 0; v < cnt; v++) {
       P.set(a[v * 3], a[v * 3 + 1], a[v * 3 + 2]);
       if (detached[pi][v] && headSeg >= 0) { W[v * NB + headSeg] = 1; continue; } // hair: with the head
+      if (fixedBone[pi] && fixedBone[pi][v] && segIx[fixedBone[pi][v]] >= 0) { W[v * NB + segIx[fixedBone[pi][v]]] = 1; continue; }
       const best = nearest(dn);
       // rigid on its own bone; shared with the bone across a joint only in a band around that joint
       const B = segs[best], zb = B.r;
@@ -880,9 +949,28 @@ export function autoRigHumanoid(node, opt = {}) {
         if (!moved) break;
       }
     }
+    // a model built from separate pieces (a jointed mannequin, a base mesh split into body parts):
+    // a piece that clearly belongs to one joint moves with it as one solid part, instead of being
+    // smeared across the joints near it (that bent and stretched the pieces like rubber)
+    const solid = new Uint8Array(G);
+    {
+      const seen = new Uint8Array(G);
+      for (let g0 = 0; g0 < G; g0++) {
+        if (seen[g0]) continue;
+        const list = [g0]; seen[g0] = 1;
+        for (let q = 0; q < list.length; q++) for (const n of nbr[list[q]]) if (!seen[n]) { seen[n] = 1; list.push(n); }
+        if (list.length === G && G > 50) continue; // the whole mesh is one piece: a body skinned as usual
+        const tot = new Float32Array(NB); let all = 0;
+        for (const g1 of list) for (let i = 0; i < NB; i++) { tot[i] += GW[g1 * NB + i] * gc[g1]; all += GW[g1 * NB + i] * gc[g1]; }
+        let bi = 0; for (let i = 1; i < NB; i++) if (tot[i] > tot[bi]) bi = i;
+        if (!(all > 0) || (!fixedBone[pi] && tot[bi] / all < 0.72)) continue; // a piece that spans a joint (a whole arm) still bends
+        for (const g1 of list) { GW.fill(0, g1 * NB, g1 * NB + NB); GW[g1 * NB + bi] = 1; solid[g1] = 1; }
+      }
+    }
     let cur = GW, nxt = new Float32Array(G * NB);
     for (let it = 0; it < 2; it++) {
       for (let gi = 0; gi < G; gi++) {
+        if (solid[gi]) { for (let i = 0; i < NB; i++) nxt[gi * NB + i] = cur[gi * NB + i]; continue; }
         const ns = nbr[gi], k = 1 / (ns.size + 1);
         for (let i = 0; i < NB; i++) { let t = cur[gi * NB + i]; for (const n of ns) t += cur[n * NB + i]; nxt[gi * NB + i] = t * k; }
       }

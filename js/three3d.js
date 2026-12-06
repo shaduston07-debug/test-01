@@ -467,7 +467,7 @@ async function buildObject(layer, rt, o) {
       try {
         // turned by hand (Pose › Turn to face the front) when the automatic facing guessed wrong
         if (o.faceTurn) { const inner = node.children[0] || node, Yax = new T.Vector3(0, 1, 0), a = o.faceTurn * Math.PI / 180; inner.quaternion.premultiply(new T.Quaternion().setFromAxisAngle(Yax, a)); inner.position.applyAxisAngle(Yax, a); node.updateMatrixWorld(true); }
-        if (MH.autoRigHumanoid(node, { faced: !!o.faceTurn, armHints: o.armHints })) hf = MH.rigImported(node, M.mapRigNames);
+        if (MH.autoRigHumanoid(node, { faced: !!o.faceTurn, armHints: o.armHints, parts: o.parts })) hf = MH.rigImported(node, M.mapRigNames);
       } catch (e) { console.warn('auto-rig', e); }
     }
     if (hf) { fig = hf; joints = hf.joints; rig = 'human'; o.pose ||= {}; }
@@ -1276,7 +1276,7 @@ function importBundledCsp() {
 // a model pack built into a personal copy of the app (vendor/models-bundled.zip: manifest.json +
 // .glb files + thumbnails) goes into the downloaded-models library once
 let bundledModels = null;
-const BUNDLED_N = 34; // models in vendor/lookalikes/manifest.json (raise it when adding more)
+const BUNDLED_N = 35; // models in vendor/lookalikes/manifest.json (raise it when adding more)
 function importBundledModels() {
   return (bundledModels ||= (async () => {
     // models shipped with the app (vendor/lookalikes: manifest + .glb + thumbnails), added once
@@ -1290,10 +1290,10 @@ function importBundledModels() {
           for (const m of man) {
             if (have.has('sf:model:' + m.uid)) {
               // already there: newer settings (tapped arms) still reach it
-              if (m.armHints || m.autorig) {
+              if (m.armHints || m.autorig || m.parts) {
                 const a = await store.getAsset('sf:model:' + m.uid);
                 // (a model you downloaded yourself that now ships posable: it becomes posable too)
-                if (a && ((m.armHints && !a.armHints) || (m.autorig && !a.autorig))) { if (m.armHints) a.armHints ||= m.armHints; if (m.autorig) a.autorig = true; await store.putAsset(a); }
+                if (a && ((m.armHints && !a.armHints) || (m.autorig && !a.autorig) || (m.parts && !a.parts))) { if (m.armHints) a.armHints ||= m.armHints; if (m.autorig) a.autorig = true; if (m.parts) a.parts = m.parts; await store.putAsset(a); }
               }
               continue;
             }
@@ -1301,7 +1301,7 @@ function importBundledModels() {
             const bytes = await g.arrayBuffer();
             let thumb = null; try { const t = await fetch(new URL(m.thumb, base)); if (t.ok) thumb = await t.arrayBuffer(); } catch { /* none */ }
             await store.putAsset({ id: 'sf:model:' + m.uid, kind: 'model', src: 'Sketchfab', name: m.name, author: m.author, license: m.license, page: m.page,
-              ext: 'glb', bytes, thumb, added: Date.now() + n, size: bytes.byteLength, like: m.like || null, builtin: true, autorig: m.autorig || undefined, faceTurn: m.faceTurn || undefined, fit: m.fit || undefined, armHints: m.armHints || undefined });
+              ext: 'glb', bytes, thumb, added: Date.now() + n, size: bytes.byteLength, like: m.like || null, builtin: true, autorig: m.autorig || undefined, parts: m.parts || undefined, faceTurn: m.faceTurn || undefined, fit: m.fit || undefined, armHints: m.armHints || undefined });
             n++;
           }
           store.prefs.set('lookalikesDone', true); store.prefs.set('lookalikesN', man.length);
@@ -3444,7 +3444,7 @@ export function tool3d(app) {
       const oid = uid();
       try {
         // bundled characters known to need it come rigged (and turned to face the front) straight away
-        await this.addObject({ id: oid, kind: 'model', modelId: id, name: rec.name, pos: [0, 0, 0], quat: [0, 0, 0, 1], scale: 1, ...(rec.autorig ? { autorig: true } : {}), ...(rec.faceTurn ? { faceTurn: rec.faceTurn } : {}), ...(rec.armHints ? { armHints: rec.armHints } : {}) }, 'Add asset');
+        await this.addObject({ id: oid, kind: 'model', modelId: id, name: rec.name, pos: [0, 0, 0], quat: [0, 0, 0, 1], scale: 1, ...(rec.autorig ? { autorig: true } : {}), ...(rec.parts ? { parts: rec.parts } : {}), ...(rec.faceTurn ? { faceTurn: rec.faceTurn } : {}), ...(rec.armHints ? { armHints: rec.armHints } : {}) }, 'Add asset');
         this.fitImported(oid);
         toast(rec.name + ' added' + (rec.author ? ` · by ${rec.author}` : '') + ' — use Move / Rotate / Scale', 3500);
       }

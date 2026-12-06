@@ -141,7 +141,7 @@
   },
   {
     "file": "Ichijoushi-Street.glb",
-    "name": "Ichijoushi (一戸建て ) - 005 - Street",
+    "name": "Ichijoushi (\u4e00\u6238\u5efa\u3066 ) - 005 - Street",
     "author": "MrdT",
     "license": "CC Attribution",
     "page": "https://sketchfab.com/3d-models/none-ee82c35609d74d4d81658b1031a7e23a",
@@ -150,13 +150,13 @@
     "thumb": "thumbs/ee82c35609d74d4d81658b1031a7e23a.jpg"
   },
   {
-    "file": "Zweihänder-Great-SwordDoppelhänder.glb",
-    "name": "Zweihänder (Great Sword/Doppelhänder)",
+    "file": "Zweih\u00e4nder-Great-SwordDoppelh\u00e4nder.glb",
+    "name": "Zweih\u00e4nder (Great Sword/Doppelh\u00e4nder)",
     "author": "leeeck",
     "license": "CC Attribution",
     "page": "https://sketchfab.com/3d-models/none-26ed92ffd2104a95b865529a67404d56",
     "uid": "26ed92ffd2104a95b865529a67404d56",
-    "like": "Zweihänder",
+    "like": "Zweih\u00e4nder",
     "thumb": "thumbs/26ed92ffd2104a95b865529a67404d56.jpg"
   },
   {
@@ -412,5 +412,40 @@
     "like": "Toon female base, jointed parts",
     "thumb": "thumbs/155415df28d14191aca2be1abf65c9ac.jpg",
     "autorig": true
+  },
+  {
+    "file": "Male-Base-Mesh.glb",
+    "name": "Male Base Mesh",
+    "author": "3Dimentional",
+    "license": "CC Attribution",
+    "page": "https://sketchfab.com/3d-models/da411df13bb0439ea6fd174691216c6a",
+    "uid": "da411df13bb0439ea6fd174691216c6a",
+    "like": "Toon male base, jointed parts",
+    "thumb": "thumbs/da411df13bb0439ea6fd174691216c6a.jpg",
+    "autorig": true,
+    "parts": {
+      "Object_2": "eye",
+      "Object_3": "index",
+      "Object_4": "head",
+      "Object_5": "shin",
+      "Object_6": "chest",
+      "Object_7": "middle",
+      "Object_8": "chest",
+      "Object_9": "ring",
+      "Object_10": "shoulder",
+      "Object_11": "arm",
+      "Object_12": "thumb",
+      "Object_13": "head",
+      "Object_14": "abs",
+      "Object_15": "pinky",
+      "Object_16": "breasts",
+      "Object_17": "foot",
+      "Object_18": "hips",
+      "Object_19": "hand",
+      "Object_20": "thigh",
+      "Object_21": "neck/glutes",
+      "Object_22": "forearm",
+      "Object_23": "jaw"
+    }
   }
 ]
