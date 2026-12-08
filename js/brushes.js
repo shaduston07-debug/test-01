@@ -316,8 +316,8 @@ export function strokePreviewPoints(w, h, n = 60) {
 
 // ───────── steady ink ─────────
 // Pens should give clean, solid lineart at any pressure (Procreate / CSP style): with
-// "Steady ink" on (the default) an ink brush never fades with pressure or speed, keeps a
-// minimum width on a light touch, follows a soft pressure curve, and keeps crisp edges.
+// "Steady ink" on (the default) an ink brush never fades with pressure or speed,
+// follows a soft pressure curve unless the brush has its own, and keeps crisp edges.
 // Pencils, chalk, airbrushes and paint brushes keep their own pressure behaviour.
 const INK_CATEGORIES = new Set(['Inking', 'ibis Paint', 'ibis Paint style']);
 export function isInkBrush(b) {
@@ -332,19 +332,17 @@ export function steadyInk(b) {
   if (s && s._srcV === (b._v || 0)) return s;
   // never fade: pressure / speed / tilt only ever change the width
   const solid = { opacityPressure: 0, speedOpacity: 0, flowPressure: 0, tiltOpacity: 0 };
-  // Expressive pens (fast-flick thinning or a long built-in taper, e.g. Pluma falcon, fude,
-  // dip pens) keep their full thick-thin range, softness and tapers: they only get solid ink
-  // and a hairline minimum so a light touch never vanishes.
+  // Width stays the brush's own: Pressure → size, Minimum size and the pressure response you set
+  // always apply (Steady ink used to cap them, so raising Pressure → size did nothing on pens).
+  // Pens without their own response get a slightly soft one so a normal touch gives a full line.
   const expressive = (b.speedSize || 0) >= 0.2 || (b.taperAlways && (b.taper || 0) >= 0.3);
   s = expressive
-    ? { ...b, ...solid, _srcV: b._v || 0, minSize: Math.max(b.minSize || 0, 0.1), pressureCurve: 0.85 }
+    ? { ...b, ...solid, _srcV: b._v || 0, minSize: Math.max(b.minSize || 0, 0.1), pressureCurve: b.pressureCurve ?? 0.85 }
     : {
       ...b, ...solid, _srcV: b._v || 0,
-      sizePressure: Math.min(b.sizePressure || 0, 0.6),
-      minSize: Math.max(b.minSize || 0, (b.sizePressure || 0) > 0.7 ? 0.3 : 0.45),
       speedSize: Math.min(b.speedSize || 0, 0.25),
       hardness: Math.max(b.hardness ?? 1, 0.92),
-      pressureCurve: 0.6,
+      pressureCurve: b.pressureCurve ?? 0.75,
     };
   steadyCache.set(b, s);
   return s;
