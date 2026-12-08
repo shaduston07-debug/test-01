@@ -655,23 +655,21 @@ class App {
   }
   pressureSource() {
     const s = this.settings.pressureSource || 'auto';
-    return s !== 'auto' ? s : this.penHasPressure ? 'pressure' : 'off';
+    if (s !== 'auto') return s;
+    const st = this.penStat;
+    return this.penHasPressure || (st && st.max - st.min >= 0.01) ? 'pressure' : 'off';
   }
-  // per stroke, note whether the pen's pressure ever changes; two flat strokes = no pressure sensor
+  // per stroke, note whether the pen's pressure ever changes. Once a Pencil has shown real
+  // pressure, Auto keeps using it (a few light, even strokes used to switch it off for good)
   notePenPressure(v) {
-    const st = this.penStat || (this.penStat = { n: 0, min: 1, max: 0 });
-    if (v > 0) { st.n++; st.min = Math.min(st.min, v); st.max = Math.max(st.max, v); }
+    const st = this.penStat || (this.penStat = { n: 0, min: 1, max: 0, zero: 0 });
+    if (v > 0) { st.n++; st.min = Math.min(st.min, v); st.max = Math.max(st.max, v); } else st.zero++;
   }
   endPenStat() {
     const st = this.penStat; this.penStat = null;
-    if (!st || st.n < 12) return;
-    if (st.max - st.min >= 0.01) {
-      this.flatStrokes = 0;
-      if (!this.penHasPressure) { this.penHasPressure = true; store.prefs.set('penHasPressure', true); }
-    } else if (++this.flatStrokes >= 3 && this.penHasPressure) {
-      // a different pen without a pressure sensor: back to full strength
-      this.penHasPressure = false; store.prefs.set('penHasPressure', false);
-    }
+    if (!st) return;
+    this.lastPenStat = st; // shown in Settings › Pencil
+    if (st.n >= 6 && st.max - st.min >= 0.01 && !this.penHasPressure) { this.penHasPressure = true; store.prefs.set('penHasPressure', true); }
   }
   // simulated pressure from pen speed: slow = heavy, fast = light (screen px per ms)
   speedPressure(sx, sy, t) {

@@ -487,7 +487,36 @@ export function rigImported(node, mapNames) {
     m.userData.boneOf = (v) => { let b = 0, w = -1; for (let k = 0; k < 4; k++) { const x = sw.getComponent(v, k); if (x > w) { w = x; b = si.getComponent(v, k); } } return jointOfBone.get(m.skeleton.bones[b]); };
     m.frustumCulled = false;
   }
+  // auto-rigged models: a raised arm lifts its collarbone (like a real shoulder), so the shoulder
+  // cap rides up with the arm instead of staying behind as a lump under the armpit. The arm's
+  // own direction is kept; the joints are put back afterwards (only the mesh shows the lift)
+  const autoShrug = !!node.getObjectByName('autorig') && joints.clavL && joints.clavR && joints.chest;
+  const shrug = () => {
+    const saved = [];
+    node.updateMatrixWorld(true);
+    const up = new T.Vector3(0, 1, 0).applyQuaternion(joints.chest.getWorldQuaternion(new T.Quaternion()));
+    for (const S of ['L', 'R']) {
+      const cj = joints['clav' + S], sj = joints['shoulder' + S], ej = joints['elbow' + S]; if (!cj || !sj || !ej) continue;
+      const ps = sj.getWorldPosition(new T.Vector3()), arm = ej.getWorldPosition(new T.Vector3()).sub(ps).normalize();
+      const el = arm.dot(up), amt = sstep(-0.15, 0.95, el) * 0.42; // up to ~24°
+      if (amt < 0.01) continue;
+      const c = ps.clone().sub(cj.getWorldPosition(new T.Vector3())), ax = c.clone().cross(up);
+      if (ax.lengthSq() < 1e-10) continue; ax.normalize();
+      const qw = new T.Quaternion().setFromAxisAngle(ax, amt);
+      const cW = cj.getWorldQuaternion(new T.Quaternion()), sW = sj.getWorldQuaternion(new T.Quaternion()), pW = cj.parent.getWorldQuaternion(new T.Quaternion());
+      saved.push([cj, cj.quaternion.clone()], [sj, sj.quaternion.clone()]);
+      const cW2 = qw.multiply(cW);
+      cj.quaternion.copy(pW.invert().multiply(cW2));
+      sj.quaternion.copy(cW2.clone().invert().multiply(sW)); // the arm keeps its direction
+    }
+    if (saved.length) node.updateMatrixWorld(true);
+    return saved;
+  };
   const drive = () => {
+    const saved = autoShrug ? shrug() : [];
+    try { driveBones(); } finally { for (const [j, q] of saved) j.quaternion.copy(q); if (saved.length) node.updateMatrixWorld(true); }
+  };
+  const driveBones = () => {
     node.updateMatrixWorld(true);
     const cur = node.getWorldQuaternion(new T.Quaternion()).invert();
     // in hierarchy order: a bone's parent is final before the bone itself
@@ -516,7 +545,9 @@ export function rigImported(node, mapNames) {
   // the relaxed rest pose (theirs is often a T-pose)
   const R2D = 180 / Math.PI, rest = { ...MH_REST };
   if (node.getObjectByName('autorig')) for (const [n, q] of Object.entries(bindQ)) { const e = new T.Euler().setFromQuaternion(q); rest[n] = [e.x * R2D, e.y * R2D, e.z * R2D]; }
-  return { root: node, joints, world, H: H || 1.7, rest, drive, imported: true, mapped: Object.keys(map).length, bindQ, jointOfBone };
+  // the head bone and its own scale (the Head size slider scales it from the neck)
+  const headBone = map.head.bone, headScale0 = headBone.scale.clone();
+  return { root: node, joints, world, H: H || 1.7, rest, drive, imported: true, mapped: Object.keys(map).length, bindQ, jointOfBone, headBone, headScale0 };
 }
 
 // rest pose: arms relaxed down, fingers as sculpted (no extra curl)
@@ -781,6 +812,10 @@ export function autoRigHumanoid(node, opt = {}) {
   // "forearm", "shin", "hand" …): the joints are where those parts meet, and each part moves with
   // its own bone as one solid piece — far better than guessing from the body's proportions
   const fixedBone = parts.map(() => null);
+  // shoulder-cap pieces (deltoids, ball caps) of jointed models: per vertex its side ('L' / 'R')
+  const capV = parts.map(() => null);
+  // finger pieces: per vertex its finger ('indexL'…), and each finger's axis (joints fitted along it)
+  const fingV = parts.map(() => null), fingInfo = {};
   try {
     const PIECE = { head: 'head', jaw: 'head', eye: 'head', eyes: 'head', ear: 'head', ears: 'head', skull: 'head', face: 'head', neck: 'neck', chest: 'chest', breasts: 'chest', breast: 'chest', torso: 'chest', ribs: 'chest', clavicle: 'clav', clavicles: 'clav', abs: 'spine', belly: 'spine', stomach: 'spine', waist: 'spine', hips: 'pelvis', pelvis: 'pelvis', glutes: 'pelvis', butt: 'pelvis', thigh: 'hip', thighs: 'hip', upperleg: 'hip', shin: 'knee', shins: 'knee', calf: 'knee', lowerleg: 'knee', ankle: 'foot', heel: 'foot', foot: 'foot', feet: 'foot', toes: 'foot', shoulder: 'shoulder', deltoid: 'shoulder', arm: 'shoulder', upperarm: 'shoulder', forearm: 'elbow', lowerarm: 'elbow', hand: 'hand', hands: 'hand', palm: 'hand', thumb: 'hand', index: 'hand', middle: 'hand', ring: 'hand', pinky: 'hand', finger: 'hand', fingers: 'hand' };
     const clean = (t) => t.toLowerCase().replace(/[_.\- ]?\d+$/, '').replace(/^(left|right|l|r)[_.\- ]|[_.\- ](left|right|l|r)$/, '').replace(/[_.\- ]/g, '');
@@ -806,11 +841,13 @@ export function autoRigHumanoid(node, opt = {}) {
         const bone = SIDED.test(base) ? base + side : base, gk = nm + (SIDED.test(base) ? side : '');
         let g = groups.get(gk); if (!g) groups.set(gk, g = []);
         for (const i of c.vs) { fb[i] = bone; g.push(a[i * 3], a[i * 3 + 1], a[i * 3 + 2]); named++; }
+        if (/^(thumb|index|middle|ring|pinky)$/.test(nm) && side) { const fv = fingV[pi] ||= new Array(cnt).fill(''); for (const i of c.vs) fv[i] = nm + side; }
+        if (/^(shoulder|deltoid|clavicle|clavicles)$/.test(nm) && side) { const cv = capV[pi] ||= new Array(cnt).fill(''); for (const i of c.vs) cv[i] = (/^clav/.test(nm) ? 'c' : '') + side; }
       }
     }
     const has = (k) => groups.has(k) && groups.get(k).length >= 9;
     const ok = ['L', 'R'].every((S) => has('forearm' + S) && has('hand' + S) && has('thigh' + S) && has('shin' + S)) && named > n * 0.7;
-    if (!ok) fixedBone.fill(null);
+    if (!ok) { fixedBone.fill(null); capV.fill(null); }
     else {
       const merged = (...ks) => { const out = []; for (const k of ks) if (groups.has(k)) out.push(...groups.get(k)); return out; };
       const sample = (arr, mx) => { const k = arr.length / 3, st = Math.max(1, Math.floor(k / mx)), o = []; for (let i = 0; i < k; i += st) o.push([arr[i * 3], arr[i * 3 + 1], arr[i * 3 + 2]]); return o; };
@@ -836,6 +873,28 @@ export function autoRigHumanoid(node, opt = {}) {
         if (!hint('elbow')) set('elbow' + S, meet(merged('arm' + S, 'upperarm' + S), merged('forearm' + S, 'lowerarm' + S)));
         if (!hint('hand')) set('hand' + S, meet(merged('forearm' + S, 'lowerarm' + S), merged('hand' + S, 'palm' + S)));
         { const w = J['hand' + S], hs = merged('hand' + S, 'middle' + S, 'index' + S, 'ring' + S, 'pinky' + S); let far = null, fd = -1; for (let i = 0; i < hs.length; i += 3) { const d = (hs[i] - w[0]) ** 2 + (hs[i + 1] - w[1]) ** 2 + (hs[i + 2] - w[2]) ** 2; if (d > fd) { fd = d; far = [hs[i], hs[i + 1], hs[i + 2]]; } } if (far) J['handTip' + S] = far; }
+        // fingers modelled as their own pieces (thumb / index / middle / ring / pinky): three joints
+        // each along the piece, so hand poses (Clip Studio's included) bend them
+        if (['thumb', 'index', 'middle', 'ring', 'pinky'].every((f) => has(f + S)) && J['hand' + S]) {
+          const W0 = new T.Vector3(...J['hand' + S]);
+          for (const fn of ['thumb', 'index', 'middle', 'ring', 'pinky']) {
+            const arr = groups.get(fn + S), k = arr.length / 3, mu = mid(arr), C = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+            for (let i = 0; i < arr.length; i += 3) { const d = [arr[i] - mu[0], arr[i + 1] - mu[1], arr[i + 2] - mu[2]]; for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) C[r * 3 + c] += d[r] * d[c] / k; }
+            let ax = new T.Vector3(1, 1, 1).normalize();
+            for (let it = 0; it < 40; it++) ax = new T.Vector3(C[0] * ax.x + C[1] * ax.y + C[2] * ax.z, C[3] * ax.x + C[4] * ax.y + C[5] * ax.z, C[6] * ax.x + C[7] * ax.y + C[8] * ax.z).normalize();
+            const M0 = new T.Vector3(...mu); let lo = Infinity, hi = -Infinity;
+            for (let i = 0; i < arr.length; i += 3) { const t = (arr[i] - mu[0]) * ax.x + (arr[i + 1] - mu[1]) * ax.y + (arr[i + 2] - mu[2]) * ax.z; lo = Math.min(lo, t); hi = Math.max(hi, t); }
+            // the end nearer the wrist is the knuckle
+            if (M0.clone().addScaledVector(ax, hi).distanceTo(W0) < M0.clone().addScaledVector(ax, lo).distanceTo(W0)) { ax.negate(); [lo, hi] = [-hi, -lo]; }
+            const len = hi - lo; if (!(len > H * 0.004)) continue;
+            // a joint sits in the middle of the finger's cross-section at that point along it
+            const at = (f) => { const t0 = lo + len * f, band = len * 0.07, o = [0, 0, 0]; let n = 0; for (let i = 0; i < arr.length; i += 3) { const t = (arr[i] - mu[0]) * ax.x + (arr[i + 1] - mu[1]) * ax.y + (arr[i + 2] - mu[2]) * ax.z; if (Math.abs(t - t0) <= band) { o[0] += arr[i]; o[1] += arr[i + 1]; o[2] += arr[i + 2]; n++; } } return n ? o.map((v) => v / n) : M0.clone().addScaledVector(ax, t0).toArray(); };
+            const fr = fn === 'thumb' ? [0.08, 0.45, 0.74] : [0.06, 0.47, 0.75];
+            fr.forEach((f, i) => { J[fn + S + (i + 1)] = at(f); });
+            J[fn + S + 'Tip'] = M0.clone().addScaledVector(ax, hi).toArray();
+            fingInfo[fn + S] = { o: new T.Vector3(...J[fn + S + '1']), ax, s2: new T.Vector3(...J[fn + S + '2']).sub(new T.Vector3(...J[fn + S + '1'])).dot(ax), s3: new T.Vector3(...J[fn + S + '3']).sub(new T.Vector3(...J[fn + S + '1'])).dot(ax), len };
+          }
+        }
         set('hip' + S, meet(merged('thigh' + S), merged('hips', 'glutes')));
         set('knee' + S, meet(merged('thigh' + S), merged('shin' + S)));
         if (has('ankle' + S)) J['foot' + S] = mid(groups.get('ankle' + S)); else set('foot' + S, meet(merged('shin' + S), merged('foot' + S)));
@@ -843,12 +902,16 @@ export function autoRigHumanoid(node, opt = {}) {
         if (ft.length) { const f = J['foot' + S]; let far = null, fd = -1; for (let i = 0; i < ft.length; i += 3) { const d = (ft[i] - f[0]) ** 2 + (ft[i + 2] - f[2]) ** 2; if (d > fd) { fd = d; far = [ft[i], ft[i + 1], ft[i + 2]]; } } if (far) { J['toeTip' + S] = far; J['toe' + S] = lerp(f, far, 0.6).map((v, i) => i === 1 ? Math.min(v, f[1] - (f[1] - far[1]) * 0.6) : v); } }
       }
     }
-  } catch (e) { console.warn('auto-rig parts', e); fixedBone.fill(null); }
+  } catch (e) { console.warn('auto-rig parts', e); fixedBone.fill(null); capV.fill(null); }
   if (opt.landmarksOnly) return { J, L, H, cx, minY };
   // skeleton (Mixamo names, so rigImported maps it)
   const SPEC = [['pelvis', 'Hips', null], ['spine', 'Spine', 'pelvis'], ['chest', 'Spine2', 'spine'], ['neck', 'Neck', 'chest'], ['head', 'Head', 'neck']];
   for (const [S, side] of [['L', 'Left'], ['R', 'Right']]) SPEC.push(['clav' + S, side + 'Shoulder', 'chest'], ['shoulder' + S, side + 'Arm', 'clav' + S], ['elbow' + S, side + 'ForeArm', 'shoulder' + S], ['hand' + S, side + 'Hand', 'elbow' + S],
     ['hip' + S, side + 'UpLeg', 'pelvis'], ['knee' + S, side + 'Leg', 'hip' + S], ['foot' + S, side + 'Foot', 'knee' + S], ['toe' + S, side + 'ToeBase', 'foot' + S]);
+  for (const [S, side] of [['L', 'Left'], ['R', 'Right']]) for (const fn of ['thumb', 'index', 'middle', 'ring', 'pinky']) {
+    if (!fingInfo[fn + S]) continue;
+    for (let k = 1; k <= 3; k++) SPEC.push([fn + S + k, side + 'Hand' + fn[0].toUpperCase() + fn.slice(1) + k, k === 1 ? 'hand' + S : fn + S + (k - 1)]);
+  }
   const bones = [], bi = {};
   for (const [k, name, par] of SPEC) {
     const b = new T.Bone(); b.name = name;
@@ -859,7 +922,8 @@ export function autoRigHumanoid(node, opt = {}) {
   }
   const TAIL = { pelvis: 'spine', spine: 'chest', chest: 'neck', neck: 'head', head: 'headTop' };
   for (const S of ['L', 'R']) Object.assign(TAIL, { ['clav' + S]: 'shoulder' + S, ['shoulder' + S]: 'elbow' + S, ['elbow' + S]: 'hand' + S, ['hand' + S]: 'handTip' + S, ['hip' + S]: 'knee' + S, ['knee' + S]: 'foot' + S, ['foot' + S]: 'toe' + S, ['toe' + S]: 'toeTip' + S });
-  const segs = SPEC.map(([k]) => ({ k, a: new T.Vector3(...J[k]), b: new T.Vector3(...J[TAIL[k]]), side: /L$/.test(k) ? 'L' : /R$/.test(k) ? 'R' : '', limb: /^(clav|shoulder|elbow|hand)/.test(k) ? 'arm' : /^(hip|knee|foot|toe)/.test(k) ? 'leg' : 'body' }));
+  for (const fk of Object.keys(fingInfo)) for (let k = 1; k <= 3; k++) TAIL[fk + k] = k < 3 ? fk + (k + 1) : fk + 'Tip';
+  const segs = SPEC.map(([k]) => ({ k, a: new T.Vector3(...J[k]), b: new T.Vector3(...J[TAIL[k]]), side: /L\d?$/.test(k) ? 'L' : /R\d?$/.test(k) ? 'R' : '', limb: /^(clav|shoulder|elbow|hand|thumb|index|middle|ring|pinky)/.test(k) ? 'arm' : /^(hip|knee|foot|toe)/.test(k) ? 'leg' : 'body' }));
   const parentOf = Object.fromEntries(SPEC.map(([k, , p]) => [k, p]));
   const near = (i, j) => { const a = segs[i].k, b = segs[j].k; return parentOf[a] === b || parentOf[b] === a || parentOf[a] === parentOf[b]; };
   const P = new T.Vector3(), ab = new T.Vector3(), ap = new T.Vector3();
@@ -1094,6 +1158,41 @@ export function autoRigHumanoid(node, opt = {}) {
       const t = top.reduce((x, y) => x + y[0], 0) || 1;
       top.forEach(([w, i], k) => { si[v * 4 + k] = i; sw[v * 4 + k] = w / t; });
       if (!top.length) { si[v * 4] = 0; sw[v * 4] = 1; }
+    }
+    // finger pieces: each phalanx on its own bone, blended over a short band at each knuckle
+    if (fingV[pi]) for (let v = 0; v < cnt; v++) {
+      const fk = fingV[pi][v], F = fk && fingInfo[fk]; if (!F) continue;
+      const hI = segIx['hand' + fk.slice(-1)], i1 = segIx[fk + 1], i2 = segIx[fk + 2], i3 = segIx[fk + 3]; if (!(i1 >= 0 && i2 >= 0 && i3 >= 0)) continue;
+      const t = (a[v * 3] - F.o.x) * F.ax.x + (a[v * 3 + 1] - F.o.y) * F.ax.y + (a[v * 3 + 2] - F.o.z) * F.ax.z, bw = F.len * 0.06;
+      const cuts = [[0, hI, i1], [F.s2, i1, i2], [F.s3, i2, i3]];
+      let lo = hI, hi = -1, w = 1;
+      for (const [c, A, B] of cuts) { if (t >= c + bw) { lo = B; continue; } if (t > c - bw) { lo = A; hi = B; w = (t - (c - bw)) / (2 * bw); } break; }
+      si[v * 4 + 2] = si[v * 4 + 3] = 0; sw[v * 4 + 2] = sw[v * 4 + 3] = 0;
+      if (hi < 0 || !(lo >= 0)) { si[v * 4] = lo >= 0 ? lo : i1; sw[v * 4] = 1; si[v * 4 + 1] = 0; sw[v * 4 + 1] = 0; }
+      else { si[v * 4] = hi; sw[v * 4] = w; si[v * 4 + 1] = lo; sw[v * 4 + 1] = 1 - w; }
+    }
+    // A shoulder cap turning rigidly with the arm swings out from the chest (its inner edge lifts
+    // off the body as soon as the arm moves): like a deltoid, its top / inner part stays with the
+    // collarbone and only the part over the arm follows the arm fully
+    if (capV[pi]) for (const S of ['L', 'R']) {
+      const ci = segIx['clav' + S], ai = segIx['shoulder' + S]; if (!(ci >= 0 && ai >= 0)) continue;
+      const c0 = new T.Vector3(...J['shoulder' + S]), d = new T.Vector3(...J['elbow' + S]).sub(c0).normalize();
+      // a collarbone ridge: its middle stays on the chest, its outer end goes with the shoulder
+      const chI = segIx.chest, sx = J['shoulder' + S][0] - cx;
+      if (chI >= 0 && Math.abs(sx) > 1e-4) for (let v = 0; v < cnt; v++) {
+        if (capV[pi][v] !== 'c' + S) continue;
+        const wc = 0.45 * sst(0.3, 1.0, (a[v * 3] - cx) / sx);
+        si[v * 4] = ci; sw[v * 4] = wc; si[v * 4 + 1] = chI; sw[v * 4 + 1] = 1 - wc; si[v * 4 + 2] = si[v * 4 + 3] = 0; sw[v * 4 + 2] = sw[v * 4 + 3] = 0;
+      }
+      const ds = []; for (let v = 0; v < cnt; v++) if (capV[pi][v] === S) ds.push(Math.hypot(a[v * 3] - c0.x, a[v * 3 + 1] - c0.y, a[v * 3 + 2] - c0.z));
+      if (ds.length < 8) continue;
+      ds.sort((x, y) => x - y); const r = Math.max(1e-4, ds[Math.floor(ds.length * 0.9)]);
+      for (let v = 0; v < cnt; v++) {
+        if (capV[pi][v] !== S) continue;
+        const sdot = ((a[v * 3] - c0.x) * d.x + (a[v * 3 + 1] - c0.y) * d.y + (a[v * 3 + 2] - c0.z) * d.z) / r;
+        const wa = 0.3 + 0.7 * sst(-0.7, 0.8, sdot);
+        si[v * 4] = ai; sw[v * 4] = wa; si[v * 4 + 1] = ci; sw[v * 4 + 1] = 1 - wa; si[v * 4 + 2] = si[v * 4 + 3] = 0; sw[v * 4 + 2] = sw[v * 4 + 3] = 0;
+      }
     }
     g.setAttribute('skinIndex', new T.Uint16BufferAttribute(si, 4));
     g.setAttribute('skinWeight', new T.Float32BufferAttribute(sw, 4));

@@ -1136,6 +1136,11 @@ function reNormal(g, moved) {
 function applyObjLook(rt) {
   for (const e of rt.objs.values()) {
     if (e.fig && e.fig.jointOfBone) { try { shapeModel(e); } catch (err) { console.warn('shape', err); } }
+    // Head size (Shape tab of a rigged / auto-rigged model): the head bone scaled from the neck
+    if (e.fig && e.fig.headBone && e.fig.headScale0) {
+      const k = Math.max(0.5, Math.min(2, e.data.headSize ?? 1)), hb = e.fig.headBone;
+      if (hb.userData._hs !== k) { hb.userData._hs = k; hb.scale.copy(e.fig.headScale0).multiplyScalar(k); e.node.updateMatrixWorld(true); }
+    }
     const d = e.data, op = Math.max(0, Math.min(1, d.opacity ?? 1));
     e.node.visible = !d.hidden;
     if (e.node.userData._op === op) continue;
@@ -1780,7 +1785,15 @@ export function tool3d(app) {
           const k = unit(cam.position.distanceTo(e.node.position)), dv = right.clone().multiplyScalar(dx * k).add(up.clone().multiplyScalar(-dy * k));
           for (const x of grp) { x.data.pos = x.node.position.clone().add(dv).toArray(); if (x !== e) syncObject(x); }
         } else if (this.mode === 'rotate') {
-          for (const x of grp) { x.data.quat = qd.clone().multiply(x.node.quaternion).toArray(); if (x !== e) syncObject(x); }
+          // turns about the model's middle (its hips; a group: their common centre), like the
+          // rings — turning about the feet swung a model that was moved up off the floor away
+          if (!this.rotC) this.rotC = grp.reduce((a, x) => a.add(gizmoCenter(x, null)), new T.Vector3()).divideScalar(grp.length);
+          for (const x of grp) {
+            const nd = x.node, pq = nd.parent.getWorldQuaternion(new T.Quaternion());
+            x.data.quat = pq.clone().invert().multiply(qd).multiply(pq).multiply(nd.quaternion).toArray();
+            x.data.pos = nd.parent.worldToLocal(nd.getWorldPosition(new T.Vector3()).sub(this.rotC).applyQuaternion(qd).add(this.rotC)).toArray();
+            if (x !== e) syncObject(x);
+          }
         } else if (this.mode === 'scale') {
           for (const x of grp) { x.data.scale = clamp((x.data.scale || 1) * Math.exp(-dy * 0.005), 0.05, 50); if (x !== e) syncObject(x); }
         } else if ((this.mode === 'pose' || this.dragIK) && this.joint && e.joints && e.rig === 'human' && this.ik && M.IK_CHAINS[this.joint]) {
@@ -1819,6 +1832,7 @@ export function tool3d(app) {
       this.redraw(this.previewScale());
     },
     up() {
+      this.rotC = null;
       if (!this.dragging) return;
       this.dragging = false;
       if (this.drawing) { this.drawing = null; this.commit(this.drawErase ? 'Erase on model' : 'Draw on model', this.before); this.redraw(1); return; }
@@ -1889,6 +1903,8 @@ export function tool3d(app) {
     },
     startGizmo(handle, p) {
       const rt = runtimes.get(this.layer()), e = this.selEntry(); if (!e || !rt.gizmoTarget) return false;
+      // where the model is now (the manipulator drawn last frame can lag a move): its rings turn about that
+      e.node.updateMatrixWorld(true); placeGizmo(rt);
       const ax = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }[handle[1]];
       const axis = handle !== 'sc' && ax && new T.Vector3(...ax).applyQuaternion(handle[0] === 'r' ? rt.gizmo.quaternion : new T.Quaternion());
       this.gz = { handle, e, rt, c: rt.gizmo.position.clone(), axis, joint: rt.gizmoTarget.joint, total: 0 };
@@ -2314,8 +2330,9 @@ export function tool3d(app) {
         // a rigged model from a file: its own body reshaped (planar figures have the full Body tab)
         const shp = (label, key) => field(label, { min: 0, max: 100, step: 1, value: Math.round(((o.shape || {})[key] ?? 0.5) * 100), fmt: (v) => (v === 50 ? 'as modelled' : (v > 50 ? '+' : '−') + Math.abs(v - 50) * 2 + '%'), onInput: (v) => this.edit('Body shape', () => { (o.shape ||= {})[key] = v / 100; }) });
         out.push(sec('Shape', h('p', { class: 'hint' }, 'Reshapes this model’s own body (50 = as it was modelled). Poses keep the new shape.'),
+          e.fig.headBone && field('Head size', { min: 0.6, max: 1.8, step: 0.01, value: o.headSize ?? 1, fmt: (v) => (Math.abs(v - 1) < 0.005 ? 'as modelled' : Math.round(v * 100) + '%'), onInput: (v) => this.edit('Head size', () => { o.headSize = Math.abs(v - 1) < 0.005 ? undefined : v; }) }),
           ...MODEL_SHAPE.map(([k, label]) => shp(label, k)),
-          grid(btn('Reset shape', () => { const b = this.snapshot(); delete o.shape; this.commit('Reset body shape', b); this.redraw(1); this.panelRefresh(); }))));
+          grid(btn('Reset shape', () => { const b = this.snapshot(); delete o.shape; delete o.headSize; this.commit('Reset body shape', b); this.redraw(1); this.panelRefresh(); }))));
       }
       if (o.kind === 'model' && !e.joints) {
         out.push(sec('Pose', h('p', { class: 'hint' }, o.autorig ? 'Auto-rig couldn’t fit a skeleton to this model.' : 'This model has no skeleton. If it’s one standing person (arms out or down, like a base mesh), Inkwell can fit one so it poses like the drawing figure: poses, Clip Studio poses, IK. Works best on plain bodies; capes and very wide clothes may stretch in big poses.'),

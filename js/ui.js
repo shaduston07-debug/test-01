@@ -1488,7 +1488,14 @@ export function openSettings(app) {
     head('Pressure'),
     h('div', { class: 'stack' }, h('label', {}, 'Line weight from'),
       seg([['auto', app.penHasPressure ? 'Auto ✓' : 'Auto'], ['pressure', 'Pressure'], ['tilt', 'Tilt'], ['speed', 'Speed'], ['off', 'Off']], s.pressureSource || 'auto', (v) => { s.pressureSource = v; save(); }),
-      h('p', { class: 'hint' }, 'Auto uses pressure once your pen shows it really senses it; brushes look right at full strength either way.')),
+      h('p', { class: 'hint' }, 'Auto uses pressure once your pen shows it really senses it; brushes look right at full strength either way.'),
+      h('p', { class: 'hint' }, (() => {
+        const st = app.lastPenStat;
+        if (!st) return 'Pencil check: draw a stroke on the canvas, then open this again.';
+        if (st.n === 0) return `Pencil check: your last stroke sent no pressure at all (${st.zero} samples at 0). This Pencil may not sense pressure (Apple Pencil USB-C doesn’t) — pick Tilt or Speed above.`;
+        const lo = Math.round(st.min * 100), hi = Math.round(st.max * 100);
+        return hi - lo < 1 ? `Pencil check: your last stroke sent the same pressure throughout (${lo}%). Press lighter and harder in one stroke to test.` : `Pencil check ✓ your last stroke sent pressure from ${lo}% to ${hi}%. Line weight uses: ${app.pressureSource()}.`;
+      })())),
     pressureCurveEditor(app, save),
     field('Lightest touch draws at', { min: 0, max: 0.8, step: 0.01, value: s.pressureFloor ?? 0.35, fmt: (v) => Math.round(v * 100) + '% of the size', onInput: (v) => { s.pressureFloor = v; save(); } }),
     h('p', { class: 'hint' }, 'Lower it for hairline tapers and very thin lines on a light touch; brushes with their own Minimum size keep it.'),
