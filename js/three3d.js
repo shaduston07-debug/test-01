@@ -1683,7 +1683,7 @@ export function tool3d(app) {
     down(p, ev) {
       const L = this.layer(); if (!L) { toast('Select a 3D layer'); return false; }
       if (!runtimes.get(L)) { this.enter(); return false; }
-      this.p0 = p; this.last = p; this.moved = false; this.before = this.snapshot(); this.jointBefore = this.joint; this.selBefore = this.sel; this.dragIK = false; this.dragPose = false; this.dragTurn = false;
+      this.p0 = p; this.last = p; this.moved = false; this.ptype = ev && ev.pointerType; this.before = this.snapshot(); this.jointBefore = this.joint; this.selBefore = this.sel; this.dragIK = false; this.dragPose = false; this.dragTurn = false;
       // Draw on the model: the pencil (or mouse; a finger too when fingers draw) puts lines on the
       // model's surface; other fingers still turn the camera
       const ptp = ev && ev.pointerType;
@@ -1740,8 +1740,15 @@ export function tool3d(app) {
       if (!this.dragging) return;
       if (this.drawing) { this.drawAt(p); return; }
       const L = this.layer(), rt = runtimes.get(L); if (!rt) return;
+      // a tap wobbles a few pixels (more with a finger): nothing moves until the pencil has really
+      // travelled, so picking a body part doesn't turn the model or pull the limb along; the drag
+      // then starts from where the pencil is (no jump)
+      if (!this.moved) {
+        const z = (app.view && app.view.zoom) || 1, slop = this.ptype === 'touch' ? 14 : 9;
+        if (Math.hypot(p.x - this.p0.x, p.y - this.p0.y) * z <= slop) { this.last = p; if (this.gz) { this.gz.last = this.gizmoParam(p); if (this.gz.pp) this.gz.pp = new T.Vector2(p.x, p.y); } return; }
+        this.moved = true;
+      }
       const dx = p.x - this.last.x, dy = p.y - this.last.y; this.last = p;
-      if (Math.hypot(p.x - this.p0.x, p.y - this.p0.y) > 3) this.moved = true;
       if (this.gz) { this.gizmoMove(p, dx, dy); this.redraw(this.previewScale()); return; }
       const s = L.scene3d, cam = rt.camera;
       if (this.camDrag) {
