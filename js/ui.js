@@ -915,7 +915,7 @@ export function openBrushStudio(app, base, asNew = false) {
     section('Stroke path', num('spacing', 'Spacing', 0.01, 2, 0.01), num('streamline', 'StreamLine (stabilizer)', 0, 0.95, 0.01), num('scatter', 'Scatter', 0, 3, 0.01), num('taper', 'Taper (finger/mouse)', 0, 1, 0.01)),
     section('Shape', h('div', { class: 'field' }, h('label', {}, 'Tip source'), h('span'), tipSel), num('hardness', 'Hardness (round tip)', 0, 1, 0.01), num('roundness', 'Roundness', 0.05, 1, 0.01), num('rotation', 'Rotation°', -180, 180, 1, (v) => Math.round(v) + '°'), num('angleJitter', 'Rotation jitter', 0, 1, 0.01), num('sizeJitter', 'Size jitter', 0, 1, 0.01), sw('follow', 'Follow stroke direction'), sw('invertTip', 'Invert shape')),
     section('Grain', h('div', { class: 'field' }, h('label', {}, 'Texture'), h('span'), grainSel), num('grainScale', 'Scale', 0.2, 5, 0.05), num('grainDepth', 'Depth', 0, 1, 0.01)),
-    section('Dynamics (Apple Pencil)', num('sizePressure', 'Pressure → size', 0, 1, 0.01), num('minSize', 'Minimum size', 0, 1, 0.01), num('opacityPressure', 'Pressure → opacity', 0, 1, 0.01), num('flowPressure', 'Pressure → flow', 0, 1, 0.01), num('tiltSize', 'Tilt → size (shading)', 0, 4, 0.05), num('tiltOpacity', 'Tilt → opacity', 0, 1, 0.01),
+    section('Dynamics (Apple Pencil)', num('sizePressure', 'Pressure → size', 0, 1, 0.01), field('Pressure response (this brush)', { min: 0.3, max: 3, step: 0.05, value: b.pressureCurve ?? 1, fmt: (v) => (Math.abs(v - 1) < 0.03 ? 'Even' : v < 1 ? 'Softer ' : 'Firmer ') + (+v).toFixed(2), onInput: (v) => { b.pressureCurve = Math.abs(v - 1) < 0.03 ? undefined : v; bump(); } }), num('minSize', 'Minimum size', 0, 1, 0.01), num('opacityPressure', 'Pressure → opacity', 0, 1, 0.01), num('flowPressure', 'Pressure → flow', 0, 1, 0.01), num('tiltSize', 'Tilt → size (shading)', 0, 4, 0.05), num('tiltOpacity', 'Tilt → opacity', 0, 1, 0.01),
       num('speedSize', 'Speed → thinner', 0, 1, 0.01), num('speedOpacity', 'Speed → lighter', 0, 1, 0.01), sw('taperAlways', 'Taper also with Apple Pencil')),
     section('Colour mixing (painterly)', sw('mixOn', 'Mix with the paint on the layer'), num('mixPaint', 'Amount of paint', 0, 1, 0.01), num('mixDensity', 'Density of paint', 0, 1, 0.01), num('mixStretch', 'Colour stretch', 0, 1, 0.01)),
     section('Properties', h('div', { class: 'field' }, h('label', {}, 'Name'), h('span'), name), h('div', { class: 'field' }, h('label', {}, 'Category'), h('span'), catIn), num('flow', 'Flow (build-up)', 0.01, 1, 0.01), num('opacity', 'Default opacity', 0.01, 1, 0.01), num('maxSize', 'Max size (px)', 2, 1000, 1, (v) => Math.round(v)), num('size', 'Default size (px)', 1, 1000, 1, (v) => Math.round(v)), num('smudgeStrength', 'Smudge strength', 0, 1, 0.01)),
@@ -934,14 +934,14 @@ export function openBrushStudio(app, base, asNew = false) {
     const r = pad.getBoundingClientRect();
     if (pad.width !== Math.round(r.width * 2)) { pad.width = r.width * 2; pad.height = r.height * 2; clearPad(); }
     padTarget = { canvas: pad, layer: { alphaLock: false }, scale: 1, matrix: null, toLocal: (x, y) => ({ x, y }) };
-    padEngine.begin(padTarget, b, { kind: 'paint', color: app.color === '#ffffff' ? '#000000' : app.color, size: Math.min(b.size, 120), opacity: b.opacity, noUndo: true, noFast: true, simTaper: e.pointerType !== 'pen' });
+    padEngine.begin(padTarget, b, { kind: 'paint', color: app.color === '#ffffff' ? '#000000' : app.color, size: Math.min(b.size, 120), opacity: b.opacity, noUndo: true, noFast: true, solidColor: app.settings.solidColor !== false, pressureFloor: app.settings.pressureFloor ?? 0.35, simTaper: e.pointerType !== 'pen' });
     padEngine.add(padPoint(e));
     drawPadPreview();
   });
   const padPoint = (e) => {
     const r = pad.getBoundingClientRect();
     let pressure = 1, tilt = 0;
-    if (e.pointerType === 'pen') { pressure = e.pressure || 0.01; if (typeof e.altitudeAngle === 'number') tilt = clamp((1 - e.altitudeAngle / (Math.PI / 2) - 0.4) / 0.6, 0, 1); }
+    if (e.pointerType === 'pen') { pressure = app.pressureMap(clamp(e.pressure || 0.01, 0.01, 1)); if (typeof e.altitudeAngle === 'number') tilt = clamp((1 - e.altitudeAngle / (Math.PI / 2) - 0.4) / 0.6, 0, 1); }
     return { x: (e.clientX - r.left) * 2, y: (e.clientY - r.top) * 2, pressure, tilt };
   };
   let rafId = 0;
@@ -1368,6 +1368,101 @@ function accentRow(s, save) {
   draw();
   return row;
 }
+// Pressure curve editor (Settings › Pencil): drag the two handles to shape how pressing harder
+// changes the line, scribble in the strip below to try it; the dot shows your Pencil live.
+const PC_PRESETS = [['Soft', [0.15, 0.55, 0.45, 0.95]], ['Even', [0.33, 0.33, 0.67, 0.67]], ['Firm', [0.55, 0.05, 0.85, 0.45]], ['Light hand', [0.05, 0.75, 0.3, 1]], ['Heavy hand', [0.6, 0.05, 0.9, 0.5]]];
+function pressureCurveEditor(app, save) {
+  const s = app.settings;
+  const fromGamma = (g) => [1 / 3, Math.pow(1 / 3, g), 2 / 3, Math.pow(2 / 3, g)];
+  let pts = Array.isArray(s.pressureCurve) && s.pressureCurve.length === 4 ? s.pressureCurve.slice() : fromGamma(s.pressureGamma || 1);
+  const cv = h('canvas', { class: 'pc-graph', style: 'width:100%;max-width:300px;aspect-ratio:1;display:block;margin:6px auto;touch-action:none;border-radius:10px;background:var(--panel-2, rgba(127,127,127,.12))' });
+  const strip = h('canvas', { style: 'width:100%;height:70px;display:block;touch-action:none;border-radius:10px;background:#fff' });
+  const readout = h('span', { class: 'hint' }, 'Press with your Pencil in the strip below');
+  const presets = h('div', { class: 'seg' });
+  const commit = () => { s.pressureCurve = pts.map((v) => +v.toFixed(3)); s.pressureGamma = 1; save(); draw(); };
+  for (const [name, p] of PC_PRESETS) {
+    const b = h('button', {}, name);
+    b.onclick = () => { pts = p.slice(); commit(); };
+    presets.append(b);
+  }
+  let live = null; // {i: raw, o: mapped}
+  const M = 14;
+  const toPx = (x, y, W) => [M + x * (W - 2 * M), W - M - y * (W - 2 * M)];
+  const draw = () => {
+    const r = cv.getBoundingClientRect(), W = Math.round((r.width || 260) * 2);
+    if (cv.width !== W) { cv.width = W; cv.height = W; }
+    const x = cv.getContext('2d'), cs = getComputedStyle(cv), fg = cs.color || '#888';
+    x.clearRect(0, 0, W, W);
+    x.lineWidth = 1; x.strokeStyle = 'rgba(127,127,127,.3)';
+    for (let i = 0; i <= 4; i++) { const [a] = toPx(i / 4, 0, W), [, b] = toPx(0, i / 4, W); x.beginPath(); x.moveTo(a, M); x.lineTo(a, W - M); x.moveTo(M, b); x.lineTo(W - M, b); x.stroke(); }
+    // handles' lines
+    const P0 = toPx(0, 0, W), P1 = toPx(pts[0], pts[1], W), P2 = toPx(pts[2], pts[3], W), P3 = toPx(1, 1, W);
+    x.strokeStyle = 'rgba(127,127,127,.6)'; x.setLineDash([6, 6]);
+    x.beginPath(); x.moveTo(...P0); x.lineTo(...P1); x.moveTo(...P3); x.lineTo(...P2); x.stroke(); x.setLineDash([]);
+    // the curve as actually applied
+    x.strokeStyle = getComputedStyle(document.body).getPropertyValue('--accent').trim() || '#2f7dff'; x.lineWidth = 5;
+    x.beginPath();
+    for (let i = 0; i <= 100; i++) { const [a, b] = toPx(i / 100, app.pressureMap(Math.max(0.01, i / 100)), W); i ? x.lineTo(a, b) : x.moveTo(a, b); }
+    x.stroke();
+    x.fillStyle = '#fff'; x.strokeStyle = x.strokeStyle; x.lineWidth = 4;
+    for (const P of [P1, P2]) { x.beginPath(); x.arc(P[0], P[1], 13, 0, 7); x.fill(); x.stroke(); }
+    if (live) { const [a, b] = toPx(live.i, live.o, W); x.fillStyle = '#ff3b30'; x.beginPath(); x.arc(a, b, 11, 0, 7); x.fill(); }
+    x.fillStyle = 'rgba(127,127,127,.9)'; x.font = '22px system-ui'; x.fillText('pressure in →', W / 2 - 60, W - 18);
+  };
+  let drag = -1;
+  cv.addEventListener('pointerdown', (e) => {
+    const r = cv.getBoundingClientRect(), W = r.width, mx = e.clientX - r.left, my = e.clientY - r.top;
+    let best = -1, bd = 40;
+    for (let i = 0; i < 2; i++) { const [a, b] = toPx(pts[i * 2], pts[i * 2 + 1], W); const d = Math.hypot(a - mx, b - my); if (d < bd) { bd = d; best = i; } }
+    if (best < 0) return;
+    drag = best; cv.setPointerCapture(e.pointerId); e.preventDefault();
+  });
+  cv.addEventListener('pointermove', (e) => {
+    if (drag < 0) return;
+    const r = cv.getBoundingClientRect(), W = r.width, k = W - 2 * M;
+    pts[drag * 2] = clamp((e.clientX - r.left - M) / k, 0, 1);
+    pts[drag * 2 + 1] = clamp((W - M - (e.clientY - r.top)) / k, 0, 1);
+    s.pressureCurve = pts.slice(); s.pressureGamma = 1; draw();
+  });
+  const up = () => { if (drag >= 0) { drag = -1; commit(); } };
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+  // test strip: line width follows the curve, like a pen brush at full pressure → size
+  let last = null;
+  const clearStrip = () => { const r = strip.getBoundingClientRect(); strip.width = Math.round(r.width * 2); strip.height = Math.round(r.height * 2); };
+  const stripPt = (e) => {
+    const r = strip.getBoundingClientRect();
+    const raw = e.pointerType === 'pen' ? clamp(e.pressure || 0.01, 0.01, 1) : 1;
+    const o = e.pointerType === 'pen' ? app.pressureMap(raw) : 1;
+    return { x: (e.clientX - r.left) * 2, y: (e.clientY - r.top) * 2, raw, o };
+  };
+  const show = (p) => { live = { i: p.raw, o: p.o }; readout.textContent = `Pencil ${Math.round(p.raw * 100)}% → line ${Math.round(p.o * 100)}%`; draw(); };
+  strip.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); try { strip.setPointerCapture(e.pointerId); } catch {}
+    if (strip.width !== Math.round(strip.getBoundingClientRect().width * 2)) clearStrip();
+    last = stripPt(e); show(last);
+  });
+  strip.addEventListener('pointermove', (e) => {
+    if (!last) return;
+    const x = strip.getContext('2d'); x.fillStyle = '#111';
+    const floor = s.pressureFloor ?? 0.35, R = 14;
+    for (const ce of e.getCoalescedEvents ? e.getCoalescedEvents() : [e]) {
+      const p = stripPt(ce), n = Math.max(1, Math.ceil(Math.hypot(p.x - last.x, p.y - last.y) / 1.5));
+      for (let i = 1; i <= n; i++) {
+        const t = i / n, w = R * Math.max(floor, last.o + (p.o - last.o) * t);
+        x.beginPath(); x.arc(last.x + (p.x - last.x) * t, last.y + (p.y - last.y) * t, w, 0, 7); x.fill();
+      }
+      last = p;
+    }
+    show(last);
+  });
+  const end = () => { last = null; live = null; draw(); };
+  strip.addEventListener('pointerup', end); strip.addEventListener('pointercancel', end);
+  const wrap = h('div', { class: 'stack' }, h('label', {}, 'Pressure curve'), presets, cv,
+    h('div', { class: 'row-btns' }, readout, h('button', { class: 'small-btn', onclick: () => clearStrip() }, 'Clear')), strip,
+    h('p', { class: 'hint' }, 'Drag the handles: curve above the diagonal = a light touch already gives a full line; below = you have to press harder.'));
+  requestAnimationFrame(() => { draw(); clearStrip(); });
+  return wrap;
+}
 export function openSettings(app) {
   const s = app.settings;
   const save = () => app.applySettings();
@@ -1394,7 +1489,9 @@ export function openSettings(app) {
     h('div', { class: 'stack' }, h('label', {}, 'Line weight from'),
       seg([['auto', app.penHasPressure ? 'Auto ✓' : 'Auto'], ['pressure', 'Pressure'], ['tilt', 'Tilt'], ['speed', 'Speed'], ['off', 'Off']], s.pressureSource || 'auto', (v) => { s.pressureSource = v; save(); }),
       h('p', { class: 'hint' }, 'Auto uses pressure once your pen shows it really senses it; brushes look right at full strength either way.')),
-    field('Pressure curve (lower = softer)', { min: 0.3, max: 2.5, step: 0.05, value: s.pressureGamma, fmt: (v) => v.toFixed(2), onInput: (v) => { s.pressureGamma = v; save(); } }),
+    pressureCurveEditor(app, save),
+    field('Lightest touch draws at', { min: 0, max: 0.8, step: 0.01, value: s.pressureFloor ?? 0.35, fmt: (v) => Math.round(v * 100) + '% of the size', onInput: (v) => { s.pressureFloor = v; save(); } }),
+    h('p', { class: 'hint' }, 'Lower it for hairline tapers and very thin lines on a light touch; brushes with their own Minimum size keep it.'),
     switchRow('Solid colour (pressure changes size only)', s.solidColor !== false, (v) => { s.solidColor = v; save(); }),
     switchRow('Steady ink (pens stay solid black)', s.steadyInk !== false, (v) => { s.steadyInk = v; save(); }),
     head('Strokes'),

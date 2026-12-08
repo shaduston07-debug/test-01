@@ -314,3 +314,24 @@ if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') 
   const start = () => { mo.observe(document.body, { childList: true, subtree: true }); enhanceAllRanges(); };
   if (document.body) start(); else document.addEventListener('DOMContentLoaded', start);
 }
+
+// Pressure curve: a cubic Bézier from (0,0) to (1,1) with two control points
+// [x1, y1, x2, y2] (like Procreate's). Returns a 257-entry lookup table, input → output.
+export function pressureCurveLUT(c) {
+  const [x1, y1, x2, y2] = c.map((v) => clamp(v, 0, 1));
+  const N = 256, out = new Float32Array(N + 1), S = 2048;
+  let j = 0, px = 0, py = 0;
+  for (let i = 1; i <= S; i++) {
+    const t = i / S, u = 1 - t;
+    const x = 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t;
+    const y = 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t;
+    while (j <= N && j / N <= x) { const k = x > px ? (j / N - px) / (x - px) : 1; out[j] = py + (y - py) * k; j++; }
+    px = x; py = y;
+  }
+  for (; j <= N; j++) out[j] = 1;
+  return out;
+}
+export function lookupCurve(lut, v) {
+  const f = clamp(v, 0, 1) * 256, i = Math.min(255, Math.floor(f));
+  return clamp(lut[i] + (lut[i + 1] - lut[i]) * (f - i), 0, 1);
+}

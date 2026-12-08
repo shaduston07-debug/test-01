@@ -222,8 +222,9 @@ export class StrokeEngine {
   sizeAt(pt) {
     const b = this.brush;
     const pr = b.pressureCurve ? Math.pow(pt.p, b.pressureCurve) : pt.p;
-    // pressure can thin a stroke but never make it vanish (≥ 35 % of the size, ≥ 50 % opacity)
-    let s = this.size * Math.max(0.35, 1 - b.sizePressure * (1 - pr));
+    // pressure can thin a stroke but never make it vanish: the lightest touch still draws at
+    // "Lightest touch" (Settings › Pencil, default 35 %) of the size; opacity stays ≥ 50 %
+    let s = this.size * Math.max(this.o.pressureFloor ?? 0.35, 1 - b.sizePressure * (1 - pr));
     s = Math.max(s, this.size * (b.minSize || 0));
     s *= 1 + (b.tiltSize || 0) * pt.t;
     // speed can thin a line a little (≤ 35 %), never make long fast lines vanish

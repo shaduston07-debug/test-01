@@ -1,5 +1,5 @@
 // Inkwell Studio — app core: view, input & gestures, tools, rendering, persistence.
-import { $, $$, h, clamp, emptyRect, growRect, toast, makeCanvas, rgbToHex, hexToRgb, canvasToBlob, dist, confirmDialog } from './util.js';
+import { $, $$, h, clamp, pressureCurveLUT, lookupCurve, emptyRect, growRect, toast, makeCanvas, rgbToHex, hexToRgb, canvasToBlob, dist, confirmDialog } from './util.js';
 import { ICONS } from './icons.js';
 import { Doc, Layer } from './doc.js';
 import { History, snapshot, pixelCmd, withUndo, setOwnerResolver } from './history.js';
@@ -33,7 +33,7 @@ function defaultMemoryMB() {
 const SETTINGS_VERSION = 3;
 
 const DEFAULT_SETTINGS = {
-  rightHanded: false, penOnly: 'auto', pressureGamma: 1, quickShape: true, quickShapeDelay: 800,
+  rightHanded: false, penOnly: 'auto', pressureGamma: 1, pressureCurve: null, pressureFloor: 0.35, quickShape: true, quickShapeDelay: 800,
   fillTolerance: 0.12, fillGap: 2, fillExpand: 2, fillRef: 'all', memoryMB: defaultMemoryMB(), fingerSmudge: false,
   gestures: true, pinchFit: false, pinchFitAmount: 0.5, pinchFitTime: 0.35, rotateSnap: true, rotateSnapDeg: 4, autosave: true, cursor: true, cursorPaint: true, steadyInk: true, holdRepeat: true, rapidUndoDelay: 0.35, pressureSource: 'auto', liftAmount: 0, blobAmount: 0,
 };
@@ -633,7 +633,9 @@ class App {
       if (src === 'tilt') pr = hasTilt ? 0.25 + 0.75 * clamp((t - 0.17) / 0.55, 0, 1) : 0.6; // upright ≈ fine, leaning ≈ full
       else if (src === 'speed') pr = this.speedPressure(sx, sy, time);
       else if (src === 'off') pr = 1;
-      pressure = Math.pow(clamp(pr, 0.01, 1), this.settings.pressureGamma);
+      this.penRaw = clamp(pr, 0.01, 1);
+      pressure = this.pressureMap(this.penRaw);
+      this.penOut = pressure;
     }
     return { x: d.x, y: d.y, sx, sy, pressure, tilt, type: e.pointerType, time: raw && raw.time != null ? raw.time : e.timeStamp };
   }
@@ -641,6 +643,16 @@ class App {
   // 'pressure' | 'tilt' | 'speed' | 'off'. Auto: real pressure once the pen has shown it really
   // senses pressure; until then (and for pens without a sensor) every brush draws at full
   // strength — pressure is a bonus, never needed for a brush to look right.
+  // the user's pressure curve (Settings › Pencil): raw Pencil pressure → brush pressure
+  pressureMap(v) {
+    const c = this.settings.pressureCurve;
+    if (Array.isArray(c) && c.length === 4) {
+      const key = c.join(',');
+      if (this._pcKey !== key) { this._pcKey = key; this._pcLut = pressureCurveLUT(c); }
+      return Math.max(0.01, lookupCurve(this._pcLut, v));
+    }
+    return Math.pow(v, this.settings.pressureGamma || 1);
+  }
   pressureSource() {
     const s = this.settings.pressureSource || 'auto';
     return s !== 'auto' ? s : this.penHasPressure ? 'pressure' : 'off';
@@ -1464,7 +1476,7 @@ class App {
         app.engine.begin(target, app.brushFor(toolName), {
           kind, color: app.color, size: app.getSize(), opacity: app.getOpacity(), symmetry: app.symmetry,
           selection: kind === 'paint' ? app.clipTrimMask(target.layer) : app.selection.active ? app.selection.mask : null, simTaper: p.type !== 'pen', viewZoom: app.view.zoom,
-          steadyInk: kind === 'paint' && app.settings.steadyInk !== false, solidColor: app.settings.solidColor !== false, liftAmount: app.settings.liftAmount ?? (app.settings.liftEffects ? 1 : 0), blobAmount: app.settings.blobAmount ?? 0,
+          steadyInk: kind === 'paint' && app.settings.steadyInk !== false, solidColor: app.settings.solidColor !== false, pressureFloor: clamp(app.settings.pressureFloor ?? 0.35, 0, 1), liftAmount: app.settings.liftAmount ?? (app.settings.liftEffects ? 1 : 0), blobAmount: app.settings.blobAmount ?? 0,
           onChange: () => app.changed(),
         });
         this.target = target; this.raw = [p]; this.shape = null; this.anchor = p;
