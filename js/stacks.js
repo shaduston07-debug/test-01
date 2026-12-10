@@ -6,7 +6,7 @@
 import { h, toast, promptDialog, makeCanvas } from './util.js';
 import { touch } from './history.js';
 import { Layer, BLEND_MODES } from './doc.js';
-import { bakeColours } from './blendgl.js';
+import { bakeColours, applyStack } from './blendgl.js';
 import { structCmd, pickedLayers, membersOf, groupPicked, clearPicked } from './layers.js';
 import { openPopover, closePopover } from './ui.js';
 import * as store from './storage.js';
@@ -44,7 +44,22 @@ const userPresets = () => store.prefs.get('stacks.user', []);
 
 // draws a stack over a copy of src the same way clipped layers composite (doc.js): each colour
 // is blended with what is below, kept only where the base has paint, laid source-atop
-export function bakeStack(src, layers) { return bakeColours(src, layers); }
+// It goes through the same colour lookup the canvas uses for clipped colour layers, so "Onto layer"
+// looks exactly like "As layers" (baking straight onto see-through pixels used to mix the stack's
+// colours into soft edges and light shading, so the two looked different).
+export function bakeStack(src, layers) {
+  const c = makeCanvas(src.width, src.height), x = c.getContext('2d'); x.drawImage(src, 0, 0);
+  if (applyStack(c, layers)) return c;
+  // no WebGL: colour an opaque copy, then give it back the layer's own transparency
+  const o = makeCanvas(src.width, src.height), ox = o.getContext('2d');
+  ox.fillStyle = '#000'; ox.fillRect(0, 0, o.width, o.height);
+  const id = x.getImageData(0, 0, c.width, c.height), od = ox.getImageData(0, 0, o.width, o.height);
+  for (let k = 0; k < id.data.length; k += 4) { od.data[k] = id.data[k]; od.data[k + 1] = id.data[k + 1]; od.data[k + 2] = id.data[k + 2]; }
+  ox.putImageData(od, 0, 0);
+  const b = bakeColours(o, layers), bx = b.getContext('2d');
+  bx.globalCompositeOperation = 'destination-in'; bx.drawImage(src, 0, 0);
+  return b;
+}
 
 // what the stack applies to: the picked layers (if any) or the active layer
 function targets(app) {
@@ -81,7 +96,7 @@ function thumbBase(app, tg, max = 112) {
 function thumbOf(base, layers, bg) {
   const c = makeCanvas(base.width, base.height), x = c.getContext('2d');
   x.fillStyle = bg; x.fillRect(0, 0, c.width, c.height);
-  x.drawImage(layers ? bakeColours(base, layers) : base, 0, 0);
+  x.drawImage(layers ? bakeStack(base, layers) : base, 0, 0);
   return c;
 }
 // the clipped colour layers for a preset, and where they go above the target
