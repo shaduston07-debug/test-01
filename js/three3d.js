@@ -954,28 +954,53 @@ function surfPoint(mesh, f, u, v) {
   return { p: A.multiplyScalar(1 - u - v).add(B.multiplyScalar(u)).add(C.multiplyScalar(v)), n: n.normalize() };
 }
 // the marks of every model, as flat ink ribbons lying on the surface (hidden where the model turns away)
+// Each finished line keeps its ribbon until the model moves, turns, is posed or reshaped, so a model
+// with many lines on it doesn't rebuild all of them for every pencil movement (that made drawing
+// grind to a halt). A point may carry a width factor from the pencil's pressure (5th value).
+const markCache = new WeakMap();
+function markRibbon(mk, meshes, ws, c) {
+  const w0 = (mk.w || 0.003) * ws, pts = [];
+  for (const [mi, f, u, v, k] of mk.p) { const ms = meshes[mi]; const sp = ms && surfPoint(ms, f, u, v); if (sp) { sp.k = k ?? 1; pts.push(sp); } }
+  const pos = [], col = [], ind = [];
+  if (pts.length < 2) return { pos, col, ind };
+  c.set(mk.c || '#111111');
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[Math.max(0, i - 1)].p, b = pts[Math.min(pts.length - 1, i + 1)].p, t = b.clone().sub(a);
+    // pressure width, smoothed over the neighbours; the ends taper a little like an ink line
+    const k = (pts[Math.max(0, i - 1)].k + pts[i].k * 2 + pts[Math.min(pts.length - 1, i + 1)].k) / 4;
+    const end = Math.min(1, 0.45 + 0.55 * Math.min(i, pts.length - 1 - i) / 2), w = w0 * k * end;
+    let side = t.cross(pts[i].n); if (side.lengthSq() < 1e-14) side = new T.Vector3(0, 1, 0); side.normalize().multiplyScalar(w / 2);
+    const q = pts[i].p.clone().add(pts[i].n.clone().multiplyScalar(w0 * 0.35 + 0.0004));
+    const base = pos.length / 3;
+    pos.push(...q.clone().add(side).toArray(), ...q.clone().sub(side).toArray()); col.push(c.r, c.g, c.b, c.r, c.g, c.b);
+    if (i > 0) ind.push(base - 2, base - 1, base, base - 1, base + 1, base);
+  }
+  return { pos, col, ind };
+}
 function updateMarks(rt) {
   rt.markMeshes ||= new Map();
   for (const [id, m] of rt.markMeshes) if (!rt.objs.has(id) || !(rt.objs.get(id).data.marks || []).length) { rt.scene.remove(m); m.geometry.dispose(); rt.markMeshes.delete(id); }
   for (const [id, e] of rt.objs) {
-    const marks = e.data.marks; if (!marks || !marks.length || !e.node.visible) continue;
-    e.node.updateMatrixWorld(true);
-    const meshes = markMeshes(e), ws = e.node.getWorldScale(new T.Vector3()).x, pos = [], col = [], ind = [], c = new T.Color();
-    for (const mk of marks) {
-      const w = (mk.w || 0.003) * ws, pts = [];
-      for (const [mi, f, u, v] of mk.p) { const ms = meshes[mi]; const sp = ms && surfPoint(ms, f, u, v); if (sp) pts.push(sp); }
-      if (pts.length < 2) continue;
-      c.set(mk.c || '#111111');
-      for (let i = 0; i < pts.length; i++) {
-        const a = pts[Math.max(0, i - 1)].p, b = pts[Math.min(pts.length - 1, i + 1)].p, t = b.clone().sub(a);
-        let side = t.cross(pts[i].n); if (side.lengthSq() < 1e-14) side = new T.Vector3(0, 1, 0); side.normalize().multiplyScalar(w / 2);
-        const q = pts[i].p.clone().add(pts[i].n.clone().multiplyScalar(w * 0.35 + 0.0004));
-        const base = pos.length / 3;
-        pos.push(...q.clone().add(side).toArray(), ...q.clone().sub(side).toArray()); col.push(c.r, c.g, c.b, c.r, c.g, c.b);
-        if (i > 0) ind.push(base - 2, base - 1, base, base - 1, base + 1, base);
-      }
-    }
+    const d = e.data, marks = d.marks; if (!marks || !marks.length) continue;
     let m = rt.markMeshes.get(id);
+    if (m) m.visible = e.node.visible;
+    if (!e.node.visible) continue;
+    // where the model is and how it's posed: a line's ribbon is reused while this stays the same
+    const st = JSON.stringify([d.pose, d.quat, d.pos, d.scale, d.shape, d.headSize, d.attach]);
+    let meshes = null, ws = 1;
+    const c = new T.Color(), pos = [], col = [], ind = [];
+    for (const mk of marks) {
+      let r = markCache.get(mk);
+      if (!r || r.st !== st || r.n !== mk.p.length || r.c !== mk.c || r.w !== mk.w) {
+        if (!meshes) { e.node.updateMatrixWorld(true); meshes = markMeshes(e); ws = e.node.getWorldScale(new T.Vector3()).x; }
+        r = { st, n: mk.p.length, c: mk.c, w: mk.w, ...markRibbon(mk, meshes, ws, c) };
+        markCache.set(mk, r);
+      }
+      const base = pos.length / 3;
+      for (const v of r.pos) pos.push(v);
+      for (const v of r.col) col.push(v);
+      for (const v of r.ind) ind.push(v + base);
+    }
     if (!m) {
       m = new T.Mesh(new T.BufferGeometry(), new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
       m.userData.overlay = true; m.raycast = () => {}; m.frustumCulled = false; m.renderOrder = 2;
@@ -1669,7 +1694,8 @@ export function tool3d(app) {
           if (jointName && e.data.id === this.sel) {
             hlMat ||= new T.MeshStandardMaterial({ color: '#4d93ff', roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
             e.hl = SC.boneOverlay(body, jointName, hlMat);
-            if (e.hl) body.parent.add(e.hl);
+            // (an overlay: lines drawn on the model are stored per mesh, so it mustn't count as one)
+            if (e.hl) { e.hl.userData.overlay = true; body.parent.add(e.hl); }
           }
         }
         e.node.traverse((m) => {
@@ -2322,7 +2348,7 @@ export function tool3d(app) {
           switchRow('Guide lines (face & body centre, eye line)', b.guides !== false, (v) => { const m = e.fig && e.fig.mesh; this.edit('Guide lines', () => { b.guides = v; if (m && m.userData.setGuides) m.userData.setGuides(v); }); })));
       }
       if (e.joints) {
-        out.push(sec('Pose', grid(btn('Poses…', () => this.poseMenu()), human && btn('Hands…', () => this.handMenu()), human && btn('Mirror', () => this.mirrorPose()), human && btn('BVH…', () => this.bvhMenu()), btn('Reset pose', () => this.resetPose()),
+        out.push(sec('Pose', grid(btn('Poses…', () => this.poseMenu()), btn('Save pose…', () => this.savePose()), human && btn('Hands…', () => this.handMenu()), human && btn('Mirror', () => this.mirrorPose()), human && btn('BVH…', () => this.bvhMenu()), btn('Reset pose', () => this.resetPose()),
             // an auto-rigged model whose facing was guessed wrong: turn it a quarter and rig it again
             o.kind === 'model' && o.autorig && btn('Fix the arms…', () => this.armFixStart(e)),
             o.kind === 'model' && o.autorig && btn('Turn ¼ to face the front', async () => { const b = this.snapshot(); o.faceTurn = (o.faceTurn || 0) % 360 + 90; delete o.armHints; /* tapped arms belong to the old facing */ /* 360: as modelled, no automatic turn */ await this.rebuild(e); this.commit('Turn to face front', b); this.redraw(1); this.panelRefresh(); })),
@@ -2632,7 +2658,8 @@ export function tool3d(app) {
     pickSurface(p) {
       const L = this.layer(), rt = runtimes.get(L); if (!rt) return null;
       rt.scene.traverse((o) => { if (o.isSkinnedMesh && !o.userData.outline) { o.boundingSphere = null; o.boundingBox = null; } });
-      const hit = this.rayAt(p, rt.camera).intersectObjects(rt.scene.children, true).find((i) => i.object.visible && !i.object.userData.outline && !i.object.userData.handle && !i.object.userData.overlay && i.object.userData.objId != null);
+      const shown = (o) => { for (let x = o; x; x = x.parent) if (!x.visible) return false; return true; };
+      const hit = this.rayAt(p, rt.camera).intersectObjects(rt.scene.children, true).find((i) => !i.object.userData.outline && !i.object.userData.handle && !i.object.userData.overlay && i.object.userData.objId != null && shown(i.object));
       if (!hit || hit.faceIndex == null) return null;
       const e = rt.objs.get(hit.object.userData.objId); if (!e) return null;
       const mi = markMeshes(e).indexOf(hit.object); if (mi < 0) return null;
@@ -2655,7 +2682,9 @@ export function tool3d(app) {
       if (d.mark && d.last && Math.hypot(p.x - d.last.x, p.y - d.last.y) < 2 / ((app.view && app.view.zoom) || 1)) return;
       const o = h2.e.data;
       if (!d.mark) { d.objId = o.id; d.mark = { c: app.color || '#111111', w: this.markWidthAt(h2.dist) / h2.e.node.getWorldScale(new T.Vector3()).x, p: [] }; o.marks = [...(o.marks || []), d.mark]; }
-      d.mark.p.push([h2.mi, h2.f, h2.u, h2.v]); d.last = { x: p.x, y: p.y };
+      // the pencil's pressure sets the width along the line (a light touch: about a third)
+      const k = p.type === 'pen' && p.pressure > 0 ? +(0.3 + 0.7 * Math.min(1, p.pressure)).toFixed(2) : 1;
+      d.mark.p.push(k === 1 ? [h2.mi, h2.f, h2.u, h2.v] : [h2.mi, h2.f, h2.u, h2.v, k]); d.last = { x: p.x, y: p.y };
       if (d.mark.p.length > 1) this.redraw(this.previewScale());
     },
     // the line width in the world at that distance, for this.markPx pixels on the canvas
@@ -2945,7 +2974,7 @@ export function tool3d(app) {
         { label: 'Cancel', primary: true },
       ] });
     },
-    async poseMenu() {
+    async poseMenu(open) {
       const e = this.poseTarget();
       if (!e) { toast('Add a figure or a creature first'); return; }
       const cname = e.rig === 'creature' ? e.data.name : 'Dragon';
@@ -2957,7 +2986,7 @@ export function tool3d(app) {
       const keepHands = () => Object.fromEntries(Object.entries(e.data.pose || {}).filter(([k]) => /^(thumb|index|middle|ring|pinky)[LR]\d$/.test(k)));
       // each item knows how to make its pose; thumbnails show it on this very figure
       const make = (it) => (it.def ? { ...(e.rig === 'human' ? keepHands() : {}), ...M.poseFromDegrees(e.fig && e.fig.planarHands ? M.planarizeHands(it.def) : it.def) } : it.pose ? JSON.parse(JSON.stringify(it.pose)) : it.csp ? M.retargetCSP(it.csp, e.fig) : {});
-      const put = (it) => { try { const ps = make(it); e.data.pose = mirror && e.rig === 'human' ? M.mirrorStored(ps) : ps; syncObject(e); this.redraw(this.previewScale()); last = it; } catch (err) { console.error(err); toast('Could not apply that pose: ' + err.message, 4000); } };
+      const put = (it) => { try { const ps = make(it); if (it.sp && it.sp.hand) e.data.hand = JSON.parse(JSON.stringify(it.sp.hand)); e.data.pose = mirror && e.rig === 'human' ? M.mirrorStored(ps) : ps; syncObject(e); this.redraw(this.previewScale()); last = it; } catch (err) { console.error(err); toast('Could not apply that pose: ' + err.message, 4000); } };
       const thumbOf = (key, it) => () => {
         const k = 'pose:' + e.data.id + ':' + key; if (thumbMem.has(k)) return thumbMem.get(k);
         try { M.applyPose(e.joints, make(it), rest, H); if (e.fig && e.fig.drive) e.fig.drive(); const url = snapNode(e.node, { dir: [0.3, 0.12, 1] }); thumbMem.set(k, url); return url; }
@@ -2974,17 +3003,39 @@ export function tool3d(app) {
       }
       for (const f of folders) for (const it of f.items) if (!it.thumb) it.thumb = thumbOf(it.key, it);
       const extra = e.rig === 'human' ? [switchRow('Mirror (flip left ↔ right)', mirror, (v) => { mirror = v; store.prefs.set('cspMirror', v); if (last) put(last); })] : [];
-      const fb = folderBrowser({ title: 'Poses', folders, extra, remember: 'poseFolder:' + rigKey, startKey: folders[1] && folders[1].key, onPick: put,
-        hint: 'Tap a pose to put it on the figure. Hold one of your saved poses to delete it.',
-        onHold: (it, gone) => { if (!it.sp) return; store.prefs.set('savedPoses', store.prefs.get('savedPoses', []).filter((x) => !(x.name === it.sp.name && x.rig === it.sp.rig))); gone(); toast('Removed ' + it.sp.name); } });
-      dialog({ title: (e.rig === 'human' ? 'Figure' : cname) + ' poses', wide: true, body: fb.body, actions: [
-        { label: 'Save current pose…', onClick: async () => {
-          const name = await promptDialog('Name for this pose', 'My pose'); if (!name) return false;
-          store.prefs.set('savedPoses', [...store.prefs.get('savedPoses', []), { name, rig: rigKey, pose: JSON.parse(JSON.stringify(e.data.pose || {})) }]);
-          toast('Saved pose "' + name + '"'); return false;
-        } },
+      const fb = folderBrowser({ title: 'Poses', folders, extra, remember: open === 'mine' ? null : 'poseFolder:' + rigKey, startKey: open === 'mine' ? 'mine' : folders[1] && folders[1].key, onPick: put,
+        hint: 'Tap a pose to put it on the figure. Hold one of your saved poses to rename or delete it.',
+        onHold: (it, gone) => {
+          if (!it.sp) return;
+          const all = () => store.prefs.get('savedPoses', []), same = (x) => x.name === it.sp.name && x.rig === it.sp.rig;
+          dialog({ title: it.sp.name, body: h('div', { class: 'hint' }, 'One of your saved poses.'), actions: [
+            { label: 'Rename…', onClick: async () => {
+              const name = await promptDialog('New name', it.sp.name); if (!name || name === it.sp.name) return;
+              store.prefs.set('savedPoses', all().map((x) => (same(x) ? { ...x, name } : x))); toast('Renamed to "' + name + '"'); closeAll(); this.poseMenu('mine');
+            } },
+            { label: 'Update to current pose', onClick: () => { store.prefs.set('savedPoses', all().map((x) => (same(x) ? { ...x, pose: JSON.parse(JSON.stringify(e.data.pose || {})), hand: e.data.hand ? JSON.parse(JSON.stringify(e.data.hand)) : undefined } : x))); for (const k of [...thumbMem.keys()]) if (k.includes(it.key)) thumbMem.delete(k); toast('Updated "' + it.sp.name + '"'); } },
+            { label: 'Delete', onClick: () => { store.prefs.set('savedPoses', all().filter((x) => !same(x))); gone(); toast('Removed ' + it.sp.name); } },
+            { label: 'Cancel', primary: true }] });
+        } });
+      let closeAll = () => {};
+      const dlg = dialog({ title: (e.rig === 'human' ? 'Figure' : cname) + ' poses', wide: true, body: fb.body, actions: [
+        { label: 'Save current pose…', onClick: async () => { if (await this.savePose(e)) { closeAll(); this.poseMenu('mine'); } return false; } },
         ...(e.rig === 'human' ? [{ label: 'Import Clip Studio…', onClick: async () => { if (await this.importCsp()) { this.poseMenu(); } } }] : []),
         { label: 'Done', primary: true }], onClose: () => { fb.close(); this.commit('Pose preset', snap); this.redraw(1); } });
+      closeAll = () => { if (dlg && dlg.close) dlg.close(); };
+    },
+    // Save the selected figure's pose (fingers and hand settings too) under a name, into "My poses".
+    // The same name on the same kind of figure replaces the older one.
+    async savePose(e = this.poseTarget()) {
+      if (!e || !e.rig) { toast('Select a posable figure first'); return false; }
+      const rigKey = e.rig === 'creature' ? 'creature:' + e.data.gen : e.rig, all = store.prefs.get('savedPoses', []);
+      const n = all.filter((x) => x.rig === rigKey).length + 1;
+      const name = await promptDialog('Name for this pose', 'Pose ' + n); if (!name) return false;
+      const rec = { name, rig: rigKey, pose: JSON.parse(JSON.stringify(e.data.pose || {})), hand: e.data.hand ? JSON.parse(JSON.stringify(e.data.hand)) : undefined };
+      const had = all.some((x) => x.rig === rigKey && x.name === name);
+      store.prefs.set('savedPoses', had ? all.map((x) => (x.rig === rigKey && x.name === name ? rec : x)) : [...all, rec]);
+      toast((had ? 'Replaced' : 'Saved') + ' pose "' + name + '" — find it under Poses… › My poses');
+      return true;
     },
     // Hand window (like Clip Studio's hand setup): drag the dot in the triangle to blend open /
     // flat / fist, lock fingers so the dot leaves them alone, fine-tune each finger's curl and
