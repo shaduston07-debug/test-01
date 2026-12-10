@@ -14,7 +14,7 @@ export function pickedLayers(app) { const d = app.doc; return pickedRef ? [...pi
 export function clearPicked() { if (pickedRef) pickedRef.clear(); }
 
 // ───────── structural undo ─────────
-const PROPS = ['type', 'name', 'visible', 'opacity', 'blend', 'alphaLock', 'clip', 'reference', 'panelMask', 'locked', 'groupId', 'collapsed', 'private', 'tint', 'draft', 'express', 'border', 'borderWidth', 'borderColor'];
+const PROPS = ['type', 'name', 'visible', 'opacity', 'blend', 'alphaLock', 'clip', 'reference', 'panelMask', 'locked', 'groupId', 'collapsed', 'private', 'tint', 'tintShade', 'draft', 'express', 'border', 'borderWidth', 'borderColor'];
 function captureStruct(doc) {
   return { items: [...doc.items], props: doc.items.map((it) => Object.fromEntries(PROPS.map((k) => [k, it[k]]))), active: doc.active };
 }
@@ -510,11 +510,17 @@ export function openLayers(app, anchor) {
       grid.append(h('button', { class: 'tint-chip none' + (!it.tint ? ' on' : ''), onclick: () => set(null) }, 'Off'));
       for (const c of LAYER_TINTS) grid.append(h('button', { class: 'tint-chip' + (it.tint === c ? ' on' : ''), style: { background: c }, title: c, onclick: () => set(c) }));
       grid.append(h('button', { class: 'tint-chip cur' + (it.tint === app.color && !LAYER_TINTS.includes(app.color) ? ' on' : ''), style: { background: app.color }, title: 'Current colour', onclick: () => set(app.color) }, '＋'));
+      shadeSw.classList.toggle('on', !!it.tintShade);
     };
+    // keep the layer's light and dark instead of one flat colour
+    const shadeSw = h('span', { class: 'switch' + (it.tintShade ? ' on' : '') });
+    const shadeRow = h('button', { class: 'sheet-item', onclick: () => { structCmd(app, it.tintShade ? 'Layer colour: flat' : 'Layer colour: keep shading', () => { it.tintShade = !it.tintShade; }); fill(); render(); app.requestRender(); } },
+      h('span', {}, 'Keep shading'), shadeSw);
     fill();
     blendEl = h('div', { class: 'blend-pop glass' },
       h('div', { class: 'sheet-head' }, h('b', {}, 'Layer colour'), h('button', { class: 'float-close', onclick: closeBlend }, '×')),
-      h('div', { class: 'sheet-body' }, h('p', { class: 'hint' }, 'Shows this layer in one colour (like Clip Studio’s layer colour) — handy for blue sketch lines under line art. Your pixels aren’t changed; choose Off to see them again.'), grid));
+      h('div', { class: 'sheet-body' }, h('p', { class: 'hint' }, 'Shows this layer in one colour (like Clip Studio’s layer colour) — handy for blue sketch lines under line art. Your pixels aren’t changed; choose Off to see them again.'), grid, shadeRow,
+        h('p', { class: 'hint' }, 'Keep shading: coloured over instead of flat — light parts take the colour, darker parts stay darker.')));
     $('#overlay-ui').append(blendEl);
     const r = panel.getBoundingClientRect(), W = Math.min(250, innerWidth - 16);
     const left = r.left - W - 8 >= 8 ? r.left - W - 8 : Math.min(r.right + 8, innerWidth - W - 8);

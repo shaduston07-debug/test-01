@@ -27,25 +27,41 @@ export const BLEND_MODES = [
 ];
 export const blendShort = (b) => (BLEND_MODES.find((m) => m[0] === b) || BLEND_MODES[0])[2];
 
-const LAYER_PROPS = ['id', 'type', 'name', 'visible', 'opacity', 'blend', 'alphaLock', 'clip', 'reference', 'panelMask', 'locked', 'groupId', 'collapsed', 'private', 'tint', 'draft', 'express', 'border', 'borderWidth', 'borderColor', 'fill'];
+const LAYER_PROPS = ['id', 'type', 'name', 'visible', 'opacity', 'blend', 'alphaLock', 'clip', 'reference', 'panelMask', 'locked', 'groupId', 'collapsed', 'private', 'tint', 'tintShade', 'draft', 'express', 'border', 'borderWidth', 'borderColor', 'fill'];
 
 // Layer colour (display tint, like Clip Studio's layer colour): the layer's pixels shown in one
 // colour, keeping their alpha. Cached per canvas and redone only when the layer changes.
-function tintOf(src, color, holder, key) {
+// "Keep shading": instead of one flat colour, the layer is coloured over and keeps its light and
+// dark — its grey values times the colour (white → the colour, darker parts → a darker colour).
+let shadeTmp = null;
+function paintTint(x, w, h, color, shade) {
+  // x already holds the layer's pixels at (0, 0, w, h)
+  if (!shade) { x.globalCompositeOperation = 'source-in'; x.fillStyle = color; x.fillRect(0, 0, w, h); x.globalCompositeOperation = 'source-over'; return; }
+  if (!shadeTmp || shadeTmp.width < w || shadeTmp.height < h) shadeTmp = makeCanvas(Math.max(w, shadeTmp ? shadeTmp.width : 0), Math.max(h, shadeTmp ? shadeTmp.height : 0));
+  const t = shadeTmp.getContext('2d');
+  // an opaque copy (on white, so soft edges stay light): made grey, then multiplied by the colour
+  t.globalCompositeOperation = 'copy'; t.fillStyle = '#ffffff'; t.fillRect(0, 0, w, h);
+  t.globalCompositeOperation = 'source-over'; t.drawImage(x.canvas, 0, 0, w, h, 0, 0, w, h);
+  t.globalCompositeOperation = 'saturation'; t.fillStyle = '#808080'; t.fillRect(0, 0, w, h);
+  t.globalCompositeOperation = 'multiply'; t.fillStyle = color; t.fillRect(0, 0, w, h);
+  t.globalCompositeOperation = 'source-over';
+  // back onto the layer's own transparency
+  x.globalCompositeOperation = 'source-atop'; x.drawImage(shadeTmp, 0, 0, w, h, 0, 0, w, h); x.globalCompositeOperation = 'source-over';
+}
+function tintOf(src, color, holder, key, shade) {
   let t = holder._tintC;
   if (!t || t.width !== src.width || t.height !== src.height) { t = holder._tintC = makeCanvas(src.width, src.height); holder._tintKey = null; }
   if (key != null && holder._tintKey === key) return t;
   const x = t.getContext('2d');
-  x.globalCompositeOperation = 'copy'; x.drawImage(src, 0, 0);
-  x.globalCompositeOperation = 'source-in'; x.fillStyle = color; x.fillRect(0, 0, t.width, t.height);
-  x.globalCompositeOperation = 'source-over';
+  x.globalCompositeOperation = 'copy'; x.drawImage(src, 0, 0); x.globalCompositeOperation = 'source-over';
+  paintTint(x, t.width, t.height, color, shade);
   holder._tintKey = key;
   return t;
 }
 // Clip Studio-style layer effects: expression colour (gray / monochrome) and a border (outline).
 // Like the tint they only change how the layer is shown; the pixels stay as painted.
 const hasFx = (it) => !!(it.tint || it.express === 'gray' || it.express === 'mono' || (it.border && it.borderWidth > 0));
-const fxKey = (it) => [it.tint, it.express, it.border && it.borderWidth, it.border && it.borderColor].join('|');
+const fxKey = (it) => [it.tint, it.tintShade, it.express, it.border && it.borderWidth, it.border && it.borderColor].join('|');
 let FILTER_OK = null;
 function grayInPlace(x, w, h, mono) {
   if (!mono) {
@@ -75,7 +91,7 @@ function fxOf(src, it, holder, key) {
   if (key != null && holder._fxKey === key) return t;
   const x = t.getContext('2d', { willReadFrequently: it.express === 'mono' || undefined });
   x.globalCompositeOperation = 'copy'; x.drawImage(src, 0, 0); x.globalCompositeOperation = 'source-over';
-  if (it.tint) { x.globalCompositeOperation = 'source-in'; x.fillStyle = it.tint; x.fillRect(0, 0, t.width, t.height); x.globalCompositeOperation = 'source-over'; }
+  if (it.tint) paintTint(x, t.width, t.height, it.tint, it.tintShade);
   else if (it.express === 'gray' || it.express === 'mono') grayInPlace(x, t.width, t.height, it.express === 'mono');
   if (it.border && it.borderWidth > 0) {
     // outline: the shape grown by the border width (rings of offset copies), in one colour, under the layer
@@ -99,7 +115,7 @@ function fxRect(src, it, r) {
   if (!t || t.width < r.w || t.height < r.h) t = src._fxR = makeCanvas(Math.max(r.w, 64), Math.max(r.h, 64));
   const x = t.getContext('2d');
   x.globalCompositeOperation = 'copy'; x.drawImage(src, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h); x.globalCompositeOperation = 'source-over';
-  if (it.tint) { x.globalCompositeOperation = 'source-in'; x.fillStyle = it.tint; x.fillRect(0, 0, r.w, r.h); x.globalCompositeOperation = 'source-over'; }
+  if (it.tint) paintTint(x, r.w, r.h, it.tint, it.tintShade);
   else if (it.express === 'gray' || it.express === 'mono') { x.save(); x.beginPath(); x.rect(0, 0, r.w, r.h); x.clip(); grayRect(x, r.w, r.h, it.express === 'mono'); x.restore(); }
   return t;
 }
@@ -113,13 +129,12 @@ function grayRect(x, w, h, mono) {
   }
   x.putImageData(id, 0, 0);
 }
-function tintRect(src, color, r) {
+function tintRect(src, color, r, shade) {
   let t = src._tintR;
   if (!t || t.width < r.w || t.height < r.h) t = src._tintR = makeCanvas(Math.max(r.w, 64), Math.max(r.h, 64));
   const x = t.getContext('2d');
-  x.globalCompositeOperation = 'copy'; x.drawImage(src, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
-  x.globalCompositeOperation = 'source-in'; x.fillStyle = color; x.fillRect(0, 0, r.w, r.h);
-  x.globalCompositeOperation = 'source-over';
+  x.globalCompositeOperation = 'copy'; x.drawImage(src, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h); x.globalCompositeOperation = 'source-over';
+  paintTint(x, r.w, r.h, color, shade);
   return t;
 }
 
@@ -201,6 +216,7 @@ export class Layer {
     this.blend = o.blend || 'source-over';
     this.alphaLock = !!o.alphaLock;
     this.tint = o.tint || null;
+    this.tintShade = !!o.tintShade;
     this.clip = !!o.clip;
     this.fill = o.fill || null; // made as one solid colour (a colouring stack layer): drawn fast while it stays one
     this.reference = !!o.reference;
@@ -243,6 +259,7 @@ export class Track {
     this.blend = o.blend || 'source-over';
     this.alphaLock = !!o.alphaLock;
     this.tint = o.tint || null;
+    this.tintShade = !!o.tintShade;
     this.clip = !!o.clip;
     this.reference = !!o.reference;
     this.private = !!o.private;
@@ -409,8 +426,8 @@ export class Doc {
     const pv = preview && preview(c), ov = overlay ? overlay(c) : null;
     if (it.tint && !(it.border && it.borderWidth > 0)) {
       // live preview canvases change every frame; the layer itself only when its version does
-      const canvas = pv ? tintOf(pv, it.tint, pv, null) : tintOf(c, it.tint, c, (c._ver || 0) + ':' + it.tint);
-      return { canvas, matrix, alpha, overlay: ov ? { ...ov, tint: it.tint } : null };
+      const canvas = pv ? tintOf(pv, it.tint, pv, null, it.tintShade) : tintOf(c, it.tint, c, (c._ver || 0) + ':' + it.tint + ':' + !!it.tintShade, it.tintShade);
+      return { canvas, matrix, alpha, overlay: ov ? { ...ov, tint: it.tint, tintShade: it.tintShade } : null };
     }
     if (hasFx(it)) {
       const canvas = pv ? fxOf(pv, it, pv, null) : fxOf(c, it, c, (c._ver || 0) + ':' + fxKey(it));
@@ -429,7 +446,7 @@ export class Doc {
       const r = src.overlay.rect;
       if (src.overlay.tint || src.overlay.fx) {
         const rr = r || { x: 0, y: 0, w: src.overlay.canvas.width, h: src.overlay.canvas.height };
-        if (rr.w > 0 && rr.h > 0) ctx.drawImage(src.overlay.tint ? tintRect(src.overlay.canvas, src.overlay.tint, rr) : fxRect(src.overlay.canvas, src.overlay.fx, rr), 0, 0, rr.w, rr.h, rr.x, rr.y, rr.w, rr.h);
+        if (rr.w > 0 && rr.h > 0) ctx.drawImage(src.overlay.tint ? tintRect(src.overlay.canvas, src.overlay.tint, rr, src.overlay.tintShade) : fxRect(src.overlay.canvas, src.overlay.fx, rr), 0, 0, rr.w, rr.h, rr.x, rr.y, rr.w, rr.h);
       } else if (r) { if (r.w > 0 && r.h > 0) ctx.drawImage(src.overlay.canvas, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h); }
       else ctx.drawImage(src.overlay.canvas, 0, 0);
       ctx.globalAlpha = a;
@@ -667,7 +684,7 @@ export class Doc {
       out.layers.push(o);
     }
     for (const t of this.tracks) {
-      const o = { id: t.id, name: t.name, visible: t.visible, opacity: t.opacity, blend: t.blend, alphaLock: t.alphaLock, clip: t.clip, private: t.private, draft: t.draft, locked: t.locked, tint: t.tint || null, keys: t.keys, cels: [] };
+      const o = { id: t.id, name: t.name, visible: t.visible, opacity: t.opacity, blend: t.blend, alphaLock: t.alphaLock, clip: t.clip, private: t.private, draft: t.draft, locked: t.locked, tint: t.tint || null, tintShade: !!t.tintShade, keys: t.keys, cels: [] };
       for (const c of t.cels) o.cels.push({ start: c.start, dur: c.dur, png: blobFor(c.canvas) });
       out.tracks.push(o);
     }

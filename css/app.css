@@ -1088,3 +1088,11 @@ body.mode-animate.tl-collapsed #campad3d { bottom: calc(70px + var(--safe-b)); }
 .filters .filter-pic { aspect-ratio: 1; border-radius: 10px; overflow: hidden; display: grid; place-items: center; background: rgba(255,255,255,0.06); box-shadow: 0 0 0 1px rgba(255,255,255,0.14) inset; }
 .filters .filter-pic canvas { max-width: 100%; max-height: 100%; display: block; }
 .filters .filter-tile:active .filter-pic { box-shadow: 0 0 0 2px var(--accent, #4f8cff); }
+
+/* colouring stack editor */
+.stack-edit .stack-edit-row { padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.08); }
+.stack-edit .stack-edit-top { display: flex; gap: 8px; align-items: center; }
+.stack-edit .stack-edit-top input[type=color] { width: 40px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; }
+.stack-edit .stack-blend { flex: 1; min-width: 0; height: 32px; border-radius: 8px; background: rgba(255,255,255,0.08); color: inherit; border: 0; padding: 0 8px; }
+.stack-edit .stack-edit-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.stack-edit > .small-btn, .stack-edit div > .small-btn { margin-top: 8px; }

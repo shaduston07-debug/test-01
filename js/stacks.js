@@ -3,7 +3,7 @@
 // drawing. Apply them as real clipped layers (editable, re-orderable, hideable) or bake them
 // into the layer. With several layers picked in the Layers panel they are grouped and the
 // stack clips to the whole folder, so each layer stays separate and editable.
-import { h, toast, promptDialog, makeCanvas } from './util.js';
+import { h, toast, promptDialog, makeCanvas, field } from './util.js';
 import { touch } from './history.js';
 import { Layer, BLEND_MODES } from './doc.js';
 import { bakeColours, applyStack } from './blendgl.js';
@@ -131,6 +131,20 @@ function startPreview(app, preset) {
   app.requestRender();
   return true;
 }
+// change the preview's colours / blends / opacities without rebuilding its layers
+function updatePreview(app, preset, strength = 1) {
+  const pv = app.stackPreview; if (!pv) return false;
+  const per = preset.layers.length; if (!per || pv.made.length % per) return false;
+  const rev = [...preset.layers].reverse();
+  pv.made.forEach((l, k) => {
+    const [color, blend, op] = rev[k % per], col = color.toLowerCase();
+    l.blend = blend; l.opacity = Math.max(0, Math.min(1, op * strength)); l.name = `${preset.name} · ${modeName(blend)}`;
+    if (l.fill !== col) { const x = l.canvas.getContext('2d'); x.fillStyle = col; x.fillRect(0, 0, l.canvas.width, l.canvas.height); touch(l.canvas); l.fill = col; l._fillVer = l.canvas._ver || 0; l._fillOk = true; }
+  });
+  pv.preset = preset;
+  app.requestRender();
+  return true;
+}
 export function endPreview(app) {
   const pv = app.stackPreview; if (!pv) return;
   app.stackPreview = null;
@@ -204,6 +218,51 @@ async function saveFromLayers(app) {
   return true;
 }
 
+// Like the gradient map: the stack is shown on the canvas while you adjust it — each colour, its
+// blend mode and opacity, and the overall strength — and only applied when you choose how.
+function openStackEditor(app, preset, anchor) {
+  endPreview(app);
+  const work = { name: preset.name, note: preset.note, layers: preset.layers.map((l) => [...l]) };
+  let strength = 1, done = false;
+  const scaled = () => ({ ...work, layers: work.layers.map(([c, b, o]) => [c, b, Math.max(0, Math.min(1, o * strength))]) });
+  if (!startPreview(app, work)) return;
+  updatePreview(app, work, strength);
+  const refresh = (rebuild) => { if (done) return; if (rebuild || !updatePreview(app, work, strength)) { startPreview(app, work); updatePreview(app, work, strength); } };
+  const finish = (how) => {
+    if (done) return; done = true;
+    const pr = scaled();
+    if (how === 'layers') addAsLayers(app, pr); else if (how === 'onto') bakeInto(app, pr); else endPreview(app);
+  };
+  const body = h('div', { class: 'stacks stack-edit' });
+  const rows = h('div');
+  const build = () => {
+    rows.innerHTML = '';
+    work.layers.forEach((L, i) => {
+      const col = h('input', { type: 'color', value: L[0].toLowerCase() });
+      col.oninput = () => { L[0] = col.value; refresh(); };
+      const sel = h('select', { class: 'stack-blend' }, ...BLEND_MODES.map(([m, n]) => h('option', { value: m, selected: m === L[1] || undefined }, n)));
+      sel.onchange = () => { L[1] = sel.value; refresh(); };
+      const op = field('Opacity', { min: 0, max: 1, step: 0.01, value: L[2], fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => { L[2] = v; refresh(); } });
+      const del = h('button', { class: 'icon-btn', title: 'Remove this colour', onclick: () => { if (work.layers.length < 2) return; work.layers.splice(i, 1); build(); refresh(true); } }, '×');
+      rows.append(h('div', { class: 'stack-edit-row' }, h('div', { class: 'stack-edit-top' }, col, sel, del), op));
+    });
+    rows.append(h('button', { class: 'small-btn', onclick: () => { work.layers.unshift(['#ffffff', 'soft-light', 0.5]); build(); refresh(true); } }, '＋ Add a colour layer (on top)'));
+  };
+  build();
+  body.append(
+    h('p', { class: 'hint' }, 'Shown on the canvas — nothing is applied until you choose below. Colour layers are listed top to bottom.'),
+    field('Strength', { min: 0, max: 1, step: 0.01, value: 1, fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => { strength = v; refresh(); } }),
+    rows,
+    h('div', { class: 'stack-edit-acts' },
+      h('button', { class: 'small-btn on', onclick: () => { finish('layers'); closePopover(); } }, 'Apply as layers'),
+      h('button', { class: 'small-btn', onclick: () => { finish('onto'); closePopover(); } }, 'Apply onto layer'),
+      h('button', { class: 'small-btn', onclick: async () => { const name = await promptDialog('Name for this colouring stack', work.name + ' (mine)'); if (!name) return; store.prefs.set('stacks.user', [...userPresets().filter((u) => u.name !== name), { name, layers: scaled().layers, user: true }]); toast(`Saved “${name}”`); } }, 'Save as my stack…'),
+      h('button', { class: 'small-btn', onclick: () => { finish('cancel'); closePopover(); setTimeout(() => openStacks(app, anchor), 0); } }, '‹ Other stacks')));
+  const head = [h('button', { class: 'small-btn', onclick: () => { finish('cancel'); closePopover(); } }, 'Cancel'), h('button', { class: 'small-btn on', onclick: () => { finish('layers'); closePopover(); } }, 'Apply')];
+  // like the gradient map, closing it (tapping outside) keeps what you see, as layers
+  openPopover(anchor, { title: 'Stack: ' + preset.name, body, head, width: 360, key: 'stack-edit', sticky: true, onClose: () => finish('layers') });
+}
+
 export function openStacks(app, anchor) {
   const body = h('div', { class: 'stacks' });
   let jobs = [], raf = 0;
@@ -214,7 +273,7 @@ export function openStacks(app, anchor) {
     const base = thumbBase(app, tg);
     const pvBar = h('div', { class: 'stack-pv' });
     const head = h('div', { class: 'stack-head' }, base ? h('div', { class: 'stack-thumb orig', title: 'Without a stack' }, thumbOf(base, null)) : null,
-      h('p', { class: 'hint' }, 'Applies to: ' + who, base ? h('br') : null, base ? 'Tap a picture to try that stack on the canvas.' : null));
+      h('p', { class: 'hint' }, 'Applies to: ' + who, base ? h('br') : null, base ? 'Tap a picture to see that stack on the canvas and adjust it before applying.' : null));
     body.append(head, h('button', { class: 'small-btn', style: { margin: '6px 0' }, onclick: () => { closePopover(); setTimeout(() => openFilters(app, anchor), 0); } }, 'Filters (film, noir, bloom, halftone…) ›'), pvBar);
     const rows = [];
     const showBar = () => {
@@ -228,10 +287,7 @@ export function openStacks(app, anchor) {
     };
     for (const pr of [...STACK_PRESETS, ...userPresets()]) {
       const sw = h('div', { class: 'stack-sw' }, ...pr.layers.map(([c, b, o]) => h('span', { title: `${c} · ${modeName(b)} ${Math.round(o * 100)}%`, style: { background: c } })));
-      const th = base ? h('button', { class: 'stack-thumb', title: 'Preview on the canvas', onclick: () => {
-        if (app.stackPreview && app.stackPreview.preset === pr) endPreview(app); else startPreview(app, pr);
-        showBar();
-      } }) : null;
+      const th = base ? h('button', { class: 'stack-thumb', title: 'Open: see it on the canvas and adjust it', onclick: () => { closePopover(); setTimeout(() => openStackEditor(app, pr, anchor), 0); } }) : null;
       if (th) jobs.push(() => th.append(thumbOf(base, pr.layers)));
       const row = h('div', { class: 'stack-row' }, th,
         h('div', { class: 'stack-info' }, h('b', {}, pr.name), h('small', {}, pr.layers.map(([, b, o]) => `${modeName(b)} ${Math.round(o * 100)}%`).join(' · ') + (pr.note ? ' — ' + pr.note : '')), sw),
