@@ -119,16 +119,22 @@ function flattenGroup(app, idx) {
 // what's beneath it, so changing the background recolours it. This bakes the colours it shows right
 // now into a plain Normal layer (only its own paint: line art above and the rest of the picture are
 // left out), so the background can change without touching it. The original is hidden, not deleted.
+// With several layers picked, they become one copy of what they show together.
 export function copyAsSeen(app, idx) {
-  const d = app.doc, items = d.items, it = items[idx];
-  if (!it) return;
-  if (!app.canAddRaster(1)) return;
+  const d = app.doc, items = d.items;
+  const picks = (Array.isArray(idx) ? idx.map((x) => (typeof x === 'number' ? items[x] : x)) : [items[idx]]).filter((x) => x && items.includes(x));
+  if (!picks.length) return false;
+  if (!app.canAddRaster(1)) return false;
+  const it = picks[0];
   const byId = new Map(items.filter((x) => x.type === 'group').map((g) => [g.id, g]));
-  const ancestors = []; for (let g = byId.get(it.groupId); g; g = byId.get(g.groupId)) ancestors.push(g);
   const inside = (x, g) => { for (let p = byId.get(x.groupId); p; p = byId.get(p.groupId)) if (p === g) return true; return false; };
-  // what the copy is made of: the layer (or folder and everything in it) and its clipping layers
-  const own = new Set([it]);
-  if (it.type === 'group') for (const x of items) if (inside(x, it)) own.add(x);
+  // what the copy is made of: the layers (or folders and everything in them) and their clipping layers
+  const own = new Set(picks);
+  for (const pk of picks) if (pk.type === 'group') for (const x of items) if (inside(x, pk)) own.add(x);
+  // the folders around them (not ones that are themselves part of the copy)
+  const ancestors = [];
+  for (const pk of picks) for (let g = byId.get(pk.groupId); g; g = byId.get(g.groupId)) if (!own.has(g) && !ancestors.includes(g)) ancestors.push(g);
+  ancestors.sort((a, b) => items.indexOf(a) - items.indexOf(b)); // outermost (highest) last
   for (let j = 0; j < items.length; j++) { const x = items[j]; if (x.clip) { const b = d.clipBase(j); if (b >= 0 && own.has(items[b])) own.add(x); } }
   const ownIdx = [...own].map((x) => items.indexOf(x)), lo = Math.min(...ownIdx);
   // the folders around it still apply (their colouring stack, opacity, blend)
@@ -136,10 +142,18 @@ export function copyAsSeen(app, idx) {
   const fA = (x) => own.has(x) || around(x);
   // what you see there: also the other layers in the same folders that cover it (the copy goes on
   // top of the folder, so it has to show them where they overlap)
-  const outer = ancestors[ancestors.length - 1], inOuter = (x) => outer && (x === outer || inside(x, outer) || (x.clip && (() => { const bi = d.clipBase(items.indexOf(x)); return bi >= 0 && (items[bi] === outer || inside(items[bi], outer)); })()));
-  const fW = (x) => fA(x) || items.indexOf(x) < lo || inOuter(x);
+  const outers = ancestors.filter((g) => !ancestors.some((o) => inside(g, o)));
+  const inOne = (x, o) => x === o || inside(x, o);
+  const inOuter = (x) => outers.some((o) => inOne(x, o) || (x.clip && (() => { const bi = d.clipBase(items.indexOf(x)); return bi >= 0 && inOne(items[bi], o); })()));
+  // where the copy goes: above them (and above the folders around them, so their colouring doesn't
+  // apply twice). Anything else below that point that covers them (line art between two picked
+  // layers, say) is part of what you see there, so it goes into the copy too.
+  const tops = [...outers, ...picks.filter((pk) => !outers.some((o) => inside(pk, o)))];
+  const top = tops.reduce((m, x) => (items.indexOf(x) > items.indexOf(m) ? x : m), tops[0]);
+  let topEnd = items.indexOf(top); while (topEnd + 1 < items.length && items[topEnd + 1].clip) topEnd++;
+  const fW = (x) => fA(x) || items.indexOf(x) <= topEnd || inOuter(x);
   const fB = (x) => !own.has(x) && (items.indexOf(x) < lo || around(x));
-  const out = new Layer(d.width, d.height, { name: it.name + ' · as seen' });
+  const out = new Layer(d.width, d.height, { name: (picks.length > 1 ? picks.length + ' layers' : it.name) + ' · as seen' });
   const W = d.width, H = d.height, SH = 512, ox = out.canvas.getContext('2d');
   const strip = () => makeCanvas(W, SH);
   const cA = strip(), cW = strip(), cB = strip();
@@ -160,16 +174,15 @@ export function copyAsSeen(app, idx) {
     ox.putImageData(o, 0, y0);
   }
   for (const c of [cA, cW, cB]) c.width = c.height = 0;
-  if (!any) { toast('Nothing shows on this layer'); return; }
+  if (!any) { toast('Nothing shows on ' + (picks.length > 1 ? 'these layers' : 'this layer')); return false; }
   touch(out.canvas);
-  // above it (and above the folders around it, so their colouring doesn't apply twice)
-  const top = ancestors.length ? ancestors[ancestors.length - 1] : it;
   structCmd(app, 'Copy as seen', () => {
     let at = items.indexOf(top) + 1; while (at < items.length && items[at].clip) at++;
     out.groupId = top.groupId || null;
-    items.splice(at, 0, out); it.visible = false; d.active = at;
+    items.splice(at, 0, out); for (const pk of picks) pk.visible = false; d.active = at;
   });
-  toast(`Copied “${it.name}” as it looks now — the original is hidden`, 3500);
+  toast(picks.length > 1 ? `Copied ${picks.length} layers as they look now — the originals are hidden` : `Copied “${it.name}” as it looks now — the original is hidden`, 3500);
+  return true;
 }
 
 // ───────── moving ─────────
@@ -440,6 +453,7 @@ export function openLayers(app, anchor) {
         act('Merge', () => { if (mergePicked(app, [...picked])) { picked.clear(); render(); } }),
         act('Merge copy', () => { if (mergeCopyPicked(app, [...picked])) { picked.clear(); render(); } }),
         act('Duplicate', () => { duplicatePicked(app, [...picked]); render(); }),
+        act('Copy as seen', () => { if (copyAsSeen(app, [...picked])) { picked.clear(); render(); } }),
         act([...picked].some((x) => x.visible) ? 'Hide' : 'Show', () => { const v = ![...picked].some((x) => x.visible); structCmd(app, v ? 'Show layers' : 'Hide layers', () => { for (const x of picked) x.visible = v; }); render(); }),
         act('Reference', () => { const v = ![...picked].every((x) => x.reference); structCmd(app, 'Reference', () => { for (const x of picked) if (x.type !== 'group') x.reference = v; }); render(); }),
         act('Lock', () => { const v = ![...picked].every((x) => x.locked); structCmd(app, v ? 'Lock layers' : 'Unlock layers', () => { for (const x of picked) x.locked = v; }); render(); }),
