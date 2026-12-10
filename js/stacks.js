@@ -93,9 +93,13 @@ function thumbBase(app, tg, max = 112) {
   for (const l of list.sort((a, b) => d.items.indexOf(a) - d.items.indexOf(b))) { o.globalAlpha = l.opacity ?? 1; o.drawImage(l.canvas, x0 / k, y0 / k, cw, ch, 0, 0, out.width, out.height); }
   return out;
 }
-function thumbOf(base, layers, bg) {
+// The pictures sit on a neutral grey check, not the canvas background: a coloured background (or a
+// layer in Multiply over it) made the colours hard to judge. The stack's own colours show as they are.
+function thumbOf(base, layers) {
   const c = makeCanvas(base.width, base.height), x = c.getContext('2d');
-  x.fillStyle = bg; x.fillRect(0, 0, c.width, c.height);
+  const sq = Math.max(4, Math.round(Math.max(c.width, c.height) / 14));
+  x.fillStyle = '#d4d4d4'; x.fillRect(0, 0, c.width, c.height); x.fillStyle = '#bdbdbd';
+  for (let y = 0; y < c.height; y += sq) for (let i = ((y / sq) & 1) * sq; i < c.width; i += sq * 2) x.fillRect(i, y, sq, sq);
   x.drawImage(layers ? bakeStack(base, layers) : base, 0, 0);
   return c;
 }
@@ -207,9 +211,9 @@ export function openStacks(app, anchor) {
     body.innerHTML = ''; jobs = []; cancelAnimationFrame(raf);
     const tg = targets(app);
     const who = tg.multi ? `${tg.list.length} picked layers → grouped, stack clips to the folder` : tg.group ? `Folder “${tg.group.name}”` : tg.list[0] ? `Layer “${tg.list[0].name}”` : 'No paint layer selected';
-    const base = thumbBase(app, tg), bg = app.doc.bgVisible === false ? '#ffffff' : app.doc.bg || '#ffffff';
+    const base = thumbBase(app, tg);
     const pvBar = h('div', { class: 'stack-pv' });
-    const head = h('div', { class: 'stack-head' }, base ? h('div', { class: 'stack-thumb orig', title: 'Without a stack' }, thumbOf(base, null, bg)) : null,
+    const head = h('div', { class: 'stack-head' }, base ? h('div', { class: 'stack-thumb orig', title: 'Without a stack' }, thumbOf(base, null)) : null,
       h('p', { class: 'hint' }, 'Applies to: ' + who, base ? h('br') : null, base ? 'Tap a picture to try that stack on the canvas.' : null));
     body.append(head, pvBar);
     const rows = [];
@@ -228,7 +232,7 @@ export function openStacks(app, anchor) {
         if (app.stackPreview && app.stackPreview.preset === pr) endPreview(app); else startPreview(app, pr);
         showBar();
       } }) : null;
-      if (th) jobs.push(() => th.append(thumbOf(base, pr.layers, bg)));
+      if (th) jobs.push(() => th.append(thumbOf(base, pr.layers)));
       const row = h('div', { class: 'stack-row' }, th,
         h('div', { class: 'stack-info' }, h('b', {}, pr.name), h('small', {}, pr.layers.map(([, b, o]) => `${modeName(b)} ${Math.round(o * 100)}%`).join(' · ') + (pr.note ? ' — ' + pr.note : '')), sw),
         h('div', { class: 'stack-acts' },
