@@ -426,6 +426,8 @@ class App {
 
   async saveNow(force) {
     if (!this.doc || (!this.dirtySave && !force)) return;
+    // a colouring-stack preview is on the canvas: never save its temporary layers
+    if (this.stackPreview) { if (force) this.stackPreview.end(); else { clearTimeout(this.saveTimer); this.saveTimer = setTimeout(() => this.saveNow(), 4000); return; } }
     if (this.engine.active || (this.saving && !this.saveStuck())) return this.savePromise;
     this.saving = true; this.saveStarted = performance.now();
     return (this.savePromise = this.doSave(this.doc));

@@ -3,7 +3,7 @@
 // drawing. Apply them as real clipped layers (editable, re-orderable, hideable) or bake them
 // into the layer. With several layers picked in the Layers panel they are grouped and the
 // stack clips to the whole folder, so each layer stays separate and editable.
-import { h, toast, promptDialog } from './util.js';
+import { h, toast, promptDialog, makeCanvas } from './util.js';
 import { touch } from './history.js';
 import { Layer, BLEND_MODES } from './doc.js';
 import { bakeColours } from './blendgl.js';
@@ -56,7 +56,74 @@ function targets(app) {
   return { list: it.type === 'raster' ? [it] : [] };
 }
 
+// ── preview ──
+// A small picture of what the target looks like with each stack (cropped to the paint), and a live
+// preview on the canvas: tapping a picture puts the stack on as temporary clipped layers (not saved,
+// not in the history, not in the Layers panel) until you keep it, pick another or close.
+function thumbBase(app, tg, max = 112) {
+  const d = app.doc, list = tg.list.filter((l) => l.visible !== false);
+  if (!list.length) return null;
+  const k = Math.min(1, 256 / Math.max(d.width, d.height)), W = Math.max(1, Math.round(d.width * k)), H = Math.max(1, Math.round(d.height * k));
+  const lo = makeCanvas(W, H), x = lo.getContext('2d', { willReadFrequently: true });
+  for (const l of [...list].reverse().sort((a, b) => d.items.indexOf(a) - d.items.indexOf(b))) { x.globalAlpha = l.opacity ?? 1; x.drawImage(l.canvas, 0, 0, W, H); }
+  x.globalAlpha = 1;
+  // crop to where there is paint, so a small drawing still fills the picture
+  const px = x.getImageData(0, 0, W, H).data; let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let y = 0; y < H; y++) for (let i = 0; i < W; i++) if (px[(y * W + i) * 4 + 3] > 8) { if (i < x0) x0 = i; if (i > x1) x1 = i; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < 0) return null;
+  const pad = 2; x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(W - 1, x1 + pad); y1 = Math.min(H - 1, y1 + pad);
+  // crop again from the full-size layers for a sharp picture
+  const cw = (x1 - x0 + 1) / k, ch = (y1 - y0 + 1) / k, s2 = Math.min(max * 2 / cw, max * 2 / ch, 1);
+  const out = makeCanvas(Math.max(1, Math.round(cw * s2)), Math.max(1, Math.round(ch * s2))), o = out.getContext('2d');
+  for (const l of list.sort((a, b) => d.items.indexOf(a) - d.items.indexOf(b))) { o.globalAlpha = l.opacity ?? 1; o.drawImage(l.canvas, x0 / k, y0 / k, cw, ch, 0, 0, out.width, out.height); }
+  return out;
+}
+function thumbOf(base, layers, bg) {
+  const c = makeCanvas(base.width, base.height), x = c.getContext('2d');
+  x.fillStyle = bg; x.fillRect(0, 0, c.width, c.height);
+  x.drawImage(layers ? bakeColours(base, layers) : base, 0, 0);
+  return c;
+}
+// the clipped colour layers for a preset, and where they go above the target
+function stackLayers(d, preset, gid) {
+  return [...preset.layers].reverse().map(([color, blend, op]) => {
+    const l = new Layer(d.width, d.height, { name: `${preset.name} · ${modeName(blend)}`, blend, opacity: op, clip: true, groupId: gid, fill: color.toLowerCase() });
+    const x = l.canvas.getContext('2d'); x.fillStyle = color; x.fillRect(0, 0, d.width, d.height);
+    l._fillVer = l.canvas._ver || 0; l._fillOk = true; // just filled: no need to read it back
+    return l;
+  });
+}
+function clipSlot(d, anchor) { let at = d.items.indexOf(anchor) + 1; while (at < d.items.length && d.items[at].clip) at++; return at; }
+
+function startPreview(app, preset) {
+  endPreview(app);
+  const d = app.doc, tg = targets(app);
+  // previewing on several loose picked layers: show it on each (the real one groups them first)
+  const anchors = tg.multi ? tg.list : [tg.group || tg.list[0]].filter(Boolean);
+  if (!anchors.length) { toast('Pick a paint layer to preview on'); return false; }
+  const made = [], active = d.active, activeItem = d.activeItem;
+  for (const a of anchors) {
+    const ls = stackLayers(d, preset, a.type === 'group' ? null : a.groupId);
+    for (const l of ls) l._preview = true;
+    d.items.splice(clipSlot(d, a), 0, ...ls); made.push(...ls);
+  }
+  d.active = Math.max(0, d.items.indexOf(activeItem)); if (d.active < 0) d.active = active;
+  app.stackPreview = { preset, made, end: () => endPreview(app) };
+  app.requestRender();
+  return true;
+}
+export function endPreview(app) {
+  const pv = app.stackPreview; if (!pv) return;
+  app.stackPreview = null;
+  const d = app.doc, keep = d.activeItem;
+  for (let i = d.items.length - 1; i >= 0; i--) if (pv.made.includes(d.items[i])) d.items.splice(i, 1);
+  if (keep && !pv.made.includes(keep)) d.active = d.items.indexOf(keep);
+  d.active = Math.max(0, Math.min(d.active, d.items.length - 1));
+  app.requestRender();
+}
+
 function addAsLayers(app, preset) {
+  endPreview(app);
   const d = app.doc, tg = targets(app);
   if (!tg.list.length && !tg.group) { toast('Pick a paint layer (or several in the Layers panel)'); return; }
   const n = preset.layers.length;
@@ -72,12 +139,7 @@ function addAsLayers(app, preset) {
     // tidy (fold it, hide it or move it as one)
     const folder = anchor.type !== 'group' && !anchor.groupId ? new Layer(d.width, d.height, { type: 'group', name: `${preset.name} stack` }) : null;
     const gid = folder ? folder.id : anchor.type === 'group' ? null : anchor.groupId;
-    const made = [...preset.layers].reverse().map(([color, blend, op]) => {
-      const l = new Layer(d.width, d.height, { name: `${preset.name} · ${modeName(blend)}`, blend, opacity: op, clip: true, groupId: gid, fill: color.toLowerCase() });
-      const x = l.canvas.getContext('2d'); x.fillStyle = color; x.fillRect(0, 0, d.width, d.height);
-      l._fillVer = l.canvas._ver || 0; l._fillOk = true; // just filled: no need to read it back
-      return l;
-    });
+    const made = stackLayers(d, preset, gid);
     if (folder) for (let k = base; k < at; k++) items[k].groupId = folder.id;
     items.splice(at, 0, ...made);
     if (folder) items.splice(at + made.length, 0, folder);
@@ -88,6 +150,7 @@ function addAsLayers(app, preset) {
 }
 
 function bakeInto(app, preset) {
+  endPreview(app);
   const tg = targets(app);
   const list = tg.list.filter((x) => !app.doc.isLocked(x));
   if (!list.length) { toast('Pick an unlocked paint layer'); return; }
@@ -124,23 +187,47 @@ async function saveFromLayers(app) {
 
 export function openStacks(app, anchor) {
   const body = h('div', { class: 'stacks' });
+  let jobs = [], raf = 0;
   const build = () => {
-    body.innerHTML = '';
+    body.innerHTML = ''; jobs = []; cancelAnimationFrame(raf);
     const tg = targets(app);
     const who = tg.multi ? `${tg.list.length} picked layers → grouped, stack clips to the folder` : tg.group ? `Folder “${tg.group.name}”` : tg.list[0] ? `Layer “${tg.list[0].name}”` : 'No paint layer selected';
-    body.append(h('p', { class: 'hint' }, 'Applies to: ' + who));
+    const base = thumbBase(app, tg), bg = app.doc.bgVisible === false ? '#ffffff' : app.doc.bg || '#ffffff';
+    const pvBar = h('div', { class: 'stack-pv' });
+    const head = h('div', { class: 'stack-head' }, base ? h('div', { class: 'stack-thumb orig', title: 'Without a stack' }, thumbOf(base, null, bg)) : null,
+      h('p', { class: 'hint' }, 'Applies to: ' + who, base ? h('br') : null, base ? 'Tap a picture to try that stack on the canvas.' : null));
+    body.append(head, pvBar);
+    const rows = [];
+    const showBar = () => {
+      const pv = app.stackPreview; pvBar.innerHTML = '';
+      for (const r of rows) r.row.classList.toggle('previewing', !!pv && pv.preset === r.pr);
+      if (!pv) return;
+      pvBar.append(h('b', {}, 'Previewing ' + pv.preset.name),
+        h('button', { class: 'small-btn on', onclick: () => { const pr = pv.preset; addAsLayers(app, pr); closePopover(); } }, 'Keep as layers'),
+        h('button', { class: 'small-btn', onclick: () => { const pr = pv.preset; bakeInto(app, pr); closePopover(); } }, 'Onto layer'),
+        h('button', { class: 'small-btn', onclick: () => { endPreview(app); showBar(); } }, 'Cancel'));
+    };
     for (const pr of [...STACK_PRESETS, ...userPresets()]) {
       const sw = h('div', { class: 'stack-sw' }, ...pr.layers.map(([c, b, o]) => h('span', { title: `${c} · ${modeName(b)} ${Math.round(o * 100)}%`, style: { background: c } })));
-      const row = h('div', { class: 'stack-row' },
+      const th = base ? h('button', { class: 'stack-thumb', title: 'Preview on the canvas', onclick: () => {
+        if (app.stackPreview && app.stackPreview.preset === pr) endPreview(app); else startPreview(app, pr);
+        showBar();
+      } }) : null;
+      if (th) jobs.push(() => th.append(thumbOf(base, pr.layers, bg)));
+      const row = h('div', { class: 'stack-row' }, th,
         h('div', { class: 'stack-info' }, h('b', {}, pr.name), h('small', {}, pr.layers.map(([, b, o]) => `${modeName(b)} ${Math.round(o * 100)}%`).join(' · ') + (pr.note ? ' — ' + pr.note : '')), sw),
         h('div', { class: 'stack-acts' },
           h('button', { class: 'small-btn on', title: 'Add as separate clipped layers', onclick: () => { addAsLayers(app, pr); closePopover(); } }, 'As layers'),
           h('button', { class: 'small-btn', title: 'Bake into the selected layer(s)', onclick: () => { bakeInto(app, pr); closePopover(); } }, 'Onto layer'),
           pr.user ? h('button', { class: 'small-btn', title: 'Delete preset', onclick: () => { store.prefs.set('stacks.user', userPresets().filter((u) => u.name !== pr.name)); build(); } }, '×') : null));
-      body.append(row);
+      body.append(row); rows.push({ row, pr });
     }
+    // draw the pictures a few per frame so the list opens at once
+    const pump = () => { const t0 = performance.now(); while (jobs.length && performance.now() - t0 < 12) jobs.shift()(); if (jobs.length) raf = requestAnimationFrame(pump); };
+    raf = requestAnimationFrame(pump);
+    showBar();
     body.append(h('button', { class: 'small-btn', style: { marginTop: '8px' }, onclick: async () => { if (await saveFromLayers(app)) build(); } }, '＋ Save the clipping layers above this layer as a preset'));
   };
   build();
-  openPopover(anchor, { title: 'Colouring stacks', body, width: 380, key: 'stacks' });
+  openPopover(anchor, { title: 'Colouring stacks', body, width: 420, key: 'stacks', onClose: () => { cancelAnimationFrame(raf); endPreview(app); } });
 }
