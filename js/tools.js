@@ -1,5 +1,6 @@
 // Fill, selection, transform and pixel adjustments.
 import { makeCanvas, hexToRgb, clamp, emptyRect, growRect } from './util.js';
+import { runLook } from './looks.js';
 
 // ───────── flood fill ─────────
 // Square max-filter of radius r, limited to box (x0,y0,x1,y1 inclusive) grown by r.
@@ -482,6 +483,12 @@ function keystone(d, w, h, t, depth, side) {
   remap(d, w, h, (x, y) => { const r = inv((x - W2) / s / k, (y - H2) / s / k); return r ? [W2 + r[0] * s, H2 + r[1] * s] : [-9, -9]; });
 }
 export const ADJUSTMENTS = {
+  // a one-tap look from the Filters gallery (p.look names it)
+  look: {
+    name: 'Filter', hidden: true,
+    params: [['strength', 'Strength', 0, 100, 100, 1]],
+    run(d, p, w, h) { runLook(d, w, h, p.look, p.strength / 100, gaussian); },
+  },
   hsb: {
     name: 'Hue, Saturation, Brightness',
     params: [['hue', 'Hue', -180, 180, 0, 1], ['sat', 'Saturation', -100, 100, 0, 1], ['bri', 'Brightness', -100, 100, 0, 1]],

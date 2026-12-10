@@ -1080,3 +1080,11 @@ body.mode-animate.tl-collapsed #campad3d { bottom: calc(70px + var(--safe-b)); }
 #gal-selbar { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 16px; border-radius: 999px; max-width: calc(100vw - 32px); }
 #gal-selbar .gs-count { font-weight: 600; white-space: nowrap; margin-right: 6px; }
 #gal-selbar .pill[disabled] { opacity: 0.45; }
+
+/* Filters gallery */
+.filters .filters-group { margin: 10px 0 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.6; }
+.filters .filters-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.filters .filter-tile { display: flex; flex-direction: column; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font-size: 12px; font-weight: 500; text-align: center; cursor: pointer; }
+.filters .filter-pic { aspect-ratio: 1; border-radius: 10px; overflow: hidden; display: grid; place-items: center; background: rgba(255,255,255,0.06); box-shadow: 0 0 0 1px rgba(255,255,255,0.14) inset; }
+.filters .filter-pic canvas { max-width: 100%; max-height: 100%; display: block; }
+.filters .filter-tile:active .filter-pic { box-shadow: 0 0 0 2px var(--accent, #4f8cff); }

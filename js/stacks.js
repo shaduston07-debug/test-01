@@ -8,7 +8,7 @@ import { touch } from './history.js';
 import { Layer, BLEND_MODES } from './doc.js';
 import { bakeColours, applyStack } from './blendgl.js';
 import { structCmd, pickedLayers, membersOf, groupPicked, clearPicked } from './layers.js';
-import { openPopover, closePopover } from './ui.js';
+import { openPopover, closePopover, openFilters } from './ui.js';
 import * as store from './storage.js';
 
 // layers listed top → bottom, as in the Layers panel: [colour, blend, opacity]
@@ -215,7 +215,7 @@ export function openStacks(app, anchor) {
     const pvBar = h('div', { class: 'stack-pv' });
     const head = h('div', { class: 'stack-head' }, base ? h('div', { class: 'stack-thumb orig', title: 'Without a stack' }, thumbOf(base, null)) : null,
       h('p', { class: 'hint' }, 'Applies to: ' + who, base ? h('br') : null, base ? 'Tap a picture to try that stack on the canvas.' : null));
-    body.append(head, pvBar);
+    body.append(head, h('button', { class: 'small-btn', style: { margin: '6px 0' }, onclick: () => { closePopover(); setTimeout(() => openFilters(app, anchor), 0); } }, 'Filters (film, noir, bloom, halftone…) ›'), pvBar);
     const rows = [];
     const showBar = () => {
       const pv = app.stackPreview; pvBar.innerHTML = '';

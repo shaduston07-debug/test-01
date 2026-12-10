@@ -19,7 +19,8 @@ import * as Platform from './platform.js';
 import * as X from './exporters.js';
 import { encodeVideo, hevcSupported } from './video.js';
 import { QUALITIES as TL_QUALITIES } from './timelapse.js';
-import { ADJUSTMENTS, FloatingTransform, alphaBounds, wandMask, wandRegion, regionToCanvas, GRADIENT_PRESETS } from './tools.js';
+import { ADJUSTMENTS, FloatingTransform, alphaBounds, wandMask, wandRegion, regionToCanvas, GRADIENT_PRESETS, gaussian } from './tools.js';
+import { FILTER_LOOKS, runLook } from './looks.js';
 import { parallelAdjust, wandRegionAsync } from './pool.js';
 import * as store from './storage.js';
 import { VERSION } from './version.js';
@@ -1610,10 +1611,11 @@ export function refreshPalettes() { refreshProj && refreshProj(); }
 export function openAdjustments(app, anchor) {
   app.finishTransient();
   const body = h('div');
+  body.append(menuItem('adjust', 'Filters (one-tap looks)…', () => { closePopover(); setTimeout(() => openFilters(app, anchor), 0); }));
   body.append(menuItem('adjust', 'Liquify', () => { closePopover(); app.setTool('liquify'); }));
   body.append(menuItem('adjust', 'Outline', () => { closePopover(); setTimeout(() => openOutline(app, anchor), 0); }));
   body.append(menuItem('adjust', 'Colouring stacks (layer presets)', () => { closePopover(); setTimeout(() => openStacks(app, anchor), 0); }));
-  for (const [k, a] of Object.entries(ADJUSTMENTS)) body.append(menuItem('adjust', a.name, () => openAdjust(app, k, anchor)));
+  for (const [k, a] of Object.entries(ADJUSTMENTS)) if (!a.hidden) body.append(menuItem('adjust', a.name, () => openAdjust(app, k, anchor)));
   openPopover(anchor, { title: 'Adjustments', body, width: 330 });
 }
 
@@ -1648,7 +1650,38 @@ function gradientEditor(params, run) {
   return box;
 }
 
-function openAdjust(app, key, anchor) {
+// Filters gallery: every look as a small picture of your own layer (on a neutral grey check, so
+// the colours read as they are). Tap one to see it on the canvas with a strength slider.
+export function openFilters(app, anchor) {
+  app.finishTransient();
+  const target = app.doc.getTarget(false), c = target && target.canvas, bb = c && alphaBounds(c);
+  if (!bb) { toast(c ? 'This layer is empty' : 'Select a paint layer'); return; }
+  const max = 220, k = Math.min(1, max / Math.max(bb.w, bb.h));
+  const base = makeCanvas(Math.max(1, Math.round(bb.w * k)), Math.max(1, Math.round(bb.h * k)));
+  base.getContext('2d').drawImage(c, bb.x, bb.y, bb.w, bb.h, 0, 0, base.width, base.height);
+  const baseData = base.getContext('2d').getImageData(0, 0, base.width, base.height);
+  const tile = (img) => {
+    const t = makeCanvas(base.width, base.height), x = t.getContext('2d'), sq = Math.max(4, Math.round(Math.max(t.width, t.height) / 14));
+    x.fillStyle = '#d4d4d4'; x.fillRect(0, 0, t.width, t.height); x.fillStyle = '#bdbdbd';
+    for (let y = 0; y < t.height; y += sq) for (let i = ((y / sq) & 1) * sq; i < t.width; i += sq * 2) x.fillRect(i, y, sq, sq);
+    const tmp = makeCanvas(base.width, base.height); tmp.getContext('2d').putImageData(img, 0, 0); x.drawImage(tmp, 0, 0);
+    return t;
+  };
+  const body = h('div', { class: 'filters' });
+  body.append(h('p', { class: 'hint' }, `On “${(app.doc.activeItem && app.doc.activeItem.name) || 'this layer'}”${pickedLayers(app).length > 1 ? ' (and the other picked layers)' : ''} · tap a look to try it on the canvas`));
+  const jobs = []; let raf = 0, group = null, grid = null;
+  for (const [name, g] of FILTER_LOOKS) {
+    if (g !== group) { group = g; body.append(h('div', { class: 'filters-group' }, g)); grid = h('div', { class: 'filters-grid' }); body.append(grid); }
+    const pic = h('div', { class: 'filter-pic' });
+    jobs.push(() => { const d = new ImageData(new Uint8ClampedArray(baseData.data), base.width, base.height); runLook(d.data, base.width, base.height, name, 1, gaussian); pic.append(tile(d)); });
+    grid.append(h('button', { class: 'filter-tile', onclick: () => { cancelAnimationFrame(raf); closePopover(); setTimeout(() => openAdjust(app, 'look', anchor, { look: name, title: 'Filter: ' + name, back: () => openFilters(app, anchor) }), 0); } }, pic, h('span', {}, name)));
+  }
+  const pump = () => { const t0 = performance.now(); while (jobs.length && performance.now() - t0 < 14) jobs.shift()(); if (jobs.length) raf = requestAnimationFrame(pump); };
+  raf = requestAnimationFrame(pump);
+  openPopover(anchor, { title: 'Filters', body, width: 420, key: 'filters', onClose: () => cancelAnimationFrame(raf) });
+}
+
+function openAdjust(app, key, anchor, init = {}) {
   const adj = ADJUSTMENTS[key];
   // several layers picked in the Layers panel: each one gets the adjustment (and stays its own layer)
   const picked = pickedLayers(app);
@@ -1669,7 +1702,7 @@ function openAdjust(app, key, anchor) {
     T.push({ c, ctx, bb, orig: ctx.getImageData(bb.x, bb.y, bb.w, bb.h), maskData: app.selection.active ? app.selection.mask.getContext('2d').getImageData(bb.x, bb.y, bb.w, bb.h).data : null });
   }
   if (!T.length) { toast(canvases.length > 1 ? 'Those layers are empty' : 'This layer is empty'); return; }
-  const params = Object.fromEntries(adj.params.map(([k, , , , def]) => [k, def]));
+  const params = { ...Object.fromEntries(adj.params.map(([k, , , , def]) => [k, def])), ...(init.look ? { look: init.look } : {}) };
   let pending = false, done = false, busy = false, again = false, ticket = 0, applying = false;
   // runs on all worker cores in parallel bands; newest slider value wins
   const run = () => {
@@ -1712,10 +1745,11 @@ function openAdjust(app, key, anchor) {
   for (const [k, label, min, max, def, step] of adj.params) body.append(field(label, { min, max, step, value: def, fmt: (v) => (step < 1 ? (+v).toFixed(2) : Math.round(v)), onInput: (v) => { params[k] = v; run(); } }));
   if (key === 'gradientMap') { params.stops = store.prefs.get('gmapStops', GRADIENT_PRESETS[0].stops); body.append(gradientEditor(params, run)); }
   if (!adj.params.length) body.append(h('p', { class: 'hint' }, 'Preview shown on canvas.'));
+  if (init.back) body.append(h('button', { class: 'small-btn', style: { marginTop: '8px' }, onclick: () => { cancel(); closePopover(); setTimeout(init.back, 0); } }, '‹ Other filters'));
   if (app.selection.active) body.append(h('p', { class: 'hint' }, 'Limited to the current selection.'));
   const head = [h('button', { class: 'small-btn', onclick: () => { cancel(); closePopover(); } }, 'Cancel'), h('button', { class: 'small-btn on', onclick: () => { apply(); closePopover(); } }, 'Apply')];
   setTimeout(() => {
-    openPopover(anchor, { title: adj.name, body, head, width: 340, key: 'adj-' + key, sticky: true, onClose: () => apply() });
+    openPopover(anchor, { title: init.title || adj.name, body, head, width: 340, key: 'adj-' + key, sticky: true, onClose: () => apply() });
     run();
   }, 0);
 }
