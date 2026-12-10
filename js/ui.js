@@ -231,8 +231,15 @@ export function vslider(app, el, kind) {
   // the save point whose mark is nearest the finger (within tol px), if any
   const nearMark = (e, tol) => {
     const r = el.getBoundingClientRect(), fromBottom = r.bottom - e.clientY;
-    let best = null, bd = tol;
-    for (const p of pointVals()) { const d = Math.abs(clamp(p.v, 0, 1) * (r.height - 14) + 7 - fromBottom); if (d < bd) { bd = d; best = p; } }
+    // each mark only pulls within a share of the gap to its neighbours, so the sizes between two
+    // close save points can still be reached (they used to swallow the whole space between them)
+    const ys = pointVals().map((p) => ({ p, y: clamp(p.v, 0, 1) * (r.height - 14) + 7 }));
+    let best = null, bd = Infinity;
+    for (const a of ys) {
+      let gap = Infinity; for (const b of ys) if (b !== a && Math.abs(b.y - a.y) > 0.5) gap = Math.min(gap, Math.abs(b.y - a.y));
+      const d = Math.abs(a.y - fromBottom), t = Math.min(tol, gap * 0.2);
+      if (d < t && d < bd) { bd = d; best = a.p; }
+    }
     return best;
   };
   const applyPoint = (p, both) => {
@@ -244,7 +251,7 @@ export function vslider(app, el, kind) {
     const r = el.getBoundingClientRect();
     const v = clamp(1 - (e.clientY - r.top) / r.height, 0, 1);
     // tapping a mark jumps to that save point (size + opacity); dragging snaps onto marks
-    snapped = nearMark(e, tap ? 16 : 11);
+    snapped = nearMark(e, tap ? 12 : 6);
     if (snapped) applyPoint(snapped, tap); else set(v);
     sync(); show();
     app.onBrushValues && app.onBrushValues();
