@@ -424,6 +424,7 @@ export function openLayers(app, anchor) {
     return h('div', { class: 'quick-bar' },
       act(it.locked ? 'Unlock' : 'Lock', 'lock', () => { structCmd(app, it.locked ? 'Unlock layer' : 'Lock layer', () => { it.locked = !it.locked; }); render(); }),
       paint ? act('Duplicate', 'dup', () => { quickFor = null; duplicateItem(it); render(); }) : null,
+      it.type === 'raster' || it.type === 'group' ? act('Copy as seen', 'dup', () => { quickFor = null; copyAsSeen(app, d.items.indexOf(it)); render(); }) : null,
       paint ? act(it.clip ? 'Unclip' : 'Clipping', 'clip', () => { structCmd(app, it.clip ? 'Release clipping' : 'Clipping mask', () => { it.clip = !it.clip; }); render(); app.requestRender(); }) : null,
       act('Delete', 'del', () => {
         quickFor = null;
@@ -623,6 +624,9 @@ function sheetBody(app, it, i, rerender, close, openBlend) {
   box.append(h('button', { class: 'sheet-item', onclick: () => openBlend() }, h('span', { html: ICONS.layers || '' }), h('span', { style: { whiteSpace: 'nowrap' } }, 'Blend & Opacity'),
     h('small', { class: 'sheet-val' }, (it.type === 'raster' || it.type === 'track' ? bm + ' · ' : '') + pct(it.opacity) + ' ›')));
 
+  // near the top, where it's easy to find: bake the colours this layer / folder shows into a new layer
+  if (it.type === 'raster' || it.type === 'group') box.append(item('copy', 'Copy as seen (keep colours)', () => { copyAsSeen(app, d.items.indexOf(it)); rerender(); }));
+
   if (it.type === '3d') box.append(section('Layer'), toggle('Lock Layer', 'locked', rerender), toggle('Private (hidden from time-lapse)', 'private', rerender));
   // the 3D picture, with all its colours and shading, as a normal paint layer
   if (it.type === '3d') box.append(section('Rasterize'),
@@ -652,7 +656,6 @@ function sheetBody(app, it, i, rerender, close, openBlend) {
     }
     if (d.mode === 'webtoon' && it.type === 'raster') box.append(toggle('Mask to panels', 'panelMask'));
     const target = () => (it.type === 'raster' ? it.canvas : (it.celAt(d.playhead) || {}).canvas);
-    if (it.type === 'raster') box.append(item('copy', 'Copy as seen (keep colours)', () => { copyAsSeen(app, i); rerender(); }));
     if (it.type === 'raster') box.append(item('select', 'Select', () => { app.selection.fromAlpha(it.canvas); app.selectionChanged(); app.setTool('select'); close(); }));
     box.append(item('copy', 'Duplicate', () => {
       if (!app.canAddRaster(it.type === 'track' ? it.cels.length : 1)) return;
@@ -700,7 +703,6 @@ function sheetBody(app, it, i, rerender, close, openBlend) {
     box.append(section('Group'));
     box.append(item('chevron', it.collapsed ? 'Expand' : 'Collapse', () => { it.collapsed = !it.collapsed; rerender(); }));
     box.append(item('layers', 'Flatten group', () => { flattenGroup(app, i); rerender(); }));
-    box.append(item('copy', 'Copy as seen (keep colours)', () => { copyAsSeen(app, i); rerender(); }));
     box.append(item('folder', 'Ungroup', () => { ungroup(app, i); close(); rerender(); }));
     box.append(item('trash', 'Delete group & layers', async () => { if (await confirmDialog(`Delete "${it.name}" and its layers?`, 'Delete', true)) { deleteGroup(app, i); close(); rerender(); } }, 'danger'));
     return box;
