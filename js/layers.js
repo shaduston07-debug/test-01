@@ -114,6 +114,64 @@ function flattenGroup(app, idx) {
   });
 }
 
+// ───────── copy as seen ─────────
+// A layer in a blend mode (Multiply, Overlay…) or under a colouring stack takes its colours from
+// what's beneath it, so changing the background recolours it. This bakes the colours it shows right
+// now into a plain Normal layer (only its own paint: line art above and the rest of the picture are
+// left out), so the background can change without touching it. The original is hidden, not deleted.
+export function copyAsSeen(app, idx) {
+  const d = app.doc, items = d.items, it = items[idx];
+  if (!it) return;
+  if (!app.canAddRaster(1)) return;
+  const byId = new Map(items.filter((x) => x.type === 'group').map((g) => [g.id, g]));
+  const ancestors = []; for (let g = byId.get(it.groupId); g; g = byId.get(g.groupId)) ancestors.push(g);
+  const inside = (x, g) => { for (let p = byId.get(x.groupId); p; p = byId.get(p.groupId)) if (p === g) return true; return false; };
+  // what the copy is made of: the layer (or folder and everything in it) and its clipping layers
+  const own = new Set([it]);
+  if (it.type === 'group') for (const x of items) if (inside(x, it)) own.add(x);
+  for (let j = 0; j < items.length; j++) { const x = items[j]; if (x.clip) { const b = d.clipBase(j); if (b >= 0 && own.has(items[b])) own.add(x); } }
+  const ownIdx = [...own].map((x) => items.indexOf(x)), lo = Math.min(...ownIdx);
+  // the folders around it still apply (their colouring stack, opacity, blend)
+  const around = (x) => ancestors.includes(x) || (x.clip && ancestors.includes(items[d.clipBase(items.indexOf(x))]));
+  const fA = (x) => own.has(x) || around(x);
+  // what you see there: also the other layers in the same folders that cover it (the copy goes on
+  // top of the folder, so it has to show them where they overlap)
+  const outer = ancestors[ancestors.length - 1], inOuter = (x) => outer && (x === outer || inside(x, outer) || (x.clip && (() => { const bi = d.clipBase(items.indexOf(x)); return bi >= 0 && (items[bi] === outer || inside(items[bi], outer)); })()));
+  const fW = (x) => fA(x) || items.indexOf(x) < lo || inOuter(x);
+  const fB = (x) => !own.has(x) && (items.indexOf(x) < lo || around(x));
+  const out = new Layer(d.width, d.height, { name: it.name + ' · as seen' });
+  const W = d.width, H = d.height, SH = 512, ox = out.canvas.getContext('2d');
+  const strip = () => makeCanvas(W, SH);
+  const cA = strip(), cW = strip(), cB = strip();
+  let any = false;
+  for (let y0 = 0; y0 < H; y0 += SH) {
+    const hh = Math.min(SH, H - y0), region = { x: 0, y: y0, w: W, h: hh };
+    const draw = (c, filter, bg) => { const x = c.getContext('2d', { willReadFrequently: true }); x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, W, SH); x.setTransform(1, 0, 0, 1, 0, -y0); d.composite(x, { filter, bg, region, drafts: false }); x.setTransform(1, 0, 0, 1, 0, 0); return x.getImageData(0, 0, W, hh); };
+    const A = draw(cA, fA, false); const a = A.data;
+    let has = false; for (let k = 3; k < a.length; k += 4) if (a[k]) { has = true; break; }
+    if (!has) continue;
+    any = true;
+    const w = draw(cW, fW, true).data, b = draw(cB, fB, true).data, o = A;
+    // shown = copy·α + below·(1−α), so the copy's colour = (shown − below·(1−α)) / α
+    for (let k = 0; k < a.length; k += 4) {
+      const al = a[k + 3] / 255; if (!al) continue;
+      for (let c = 0; c < 3; c++) o.data[k + c] = Math.max(0, Math.min(255, Math.round((w[k + c] - b[k + c] * (1 - al)) / al)));
+    }
+    ox.putImageData(o, 0, y0);
+  }
+  for (const c of [cA, cW, cB]) c.width = c.height = 0;
+  if (!any) { toast('Nothing shows on this layer'); return; }
+  touch(out.canvas);
+  // above it (and above the folders around it, so their colouring doesn't apply twice)
+  const top = ancestors.length ? ancestors[ancestors.length - 1] : it;
+  structCmd(app, 'Copy as seen', () => {
+    let at = items.indexOf(top) + 1; while (at < items.length && items[at].clip) at++;
+    out.groupId = top.groupId || null;
+    items.splice(at, 0, out); it.visible = false; d.active = at;
+  });
+  toast(`Copied “${it.name}” as it looks now — the original is hidden`, 3500);
+}
+
 // ───────── moving ─────────
 // target: { into: index } | { above: index|null, below: index|null } (array indices, display neighbours)
 function moveLayer(app, from, tgt) {
@@ -580,6 +638,7 @@ function sheetBody(app, it, i, rerender, close, openBlend) {
     }
     if (d.mode === 'webtoon' && it.type === 'raster') box.append(toggle('Mask to panels', 'panelMask'));
     const target = () => (it.type === 'raster' ? it.canvas : (it.celAt(d.playhead) || {}).canvas);
+    if (it.type === 'raster') box.append(item('copy', 'Copy as seen (keep colours)', () => { copyAsSeen(app, i); rerender(); }));
     if (it.type === 'raster') box.append(item('select', 'Select', () => { app.selection.fromAlpha(it.canvas); app.selectionChanged(); app.setTool('select'); close(); }));
     box.append(item('copy', 'Duplicate', () => {
       if (!app.canAddRaster(it.type === 'track' ? it.cels.length : 1)) return;
@@ -627,6 +686,7 @@ function sheetBody(app, it, i, rerender, close, openBlend) {
     box.append(section('Group'));
     box.append(item('chevron', it.collapsed ? 'Expand' : 'Collapse', () => { it.collapsed = !it.collapsed; rerender(); }));
     box.append(item('layers', 'Flatten group', () => { flattenGroup(app, i); rerender(); }));
+    box.append(item('copy', 'Copy as seen (keep colours)', () => { copyAsSeen(app, i); rerender(); }));
     box.append(item('folder', 'Ungroup', () => { ungroup(app, i); close(); rerender(); }));
     box.append(item('trash', 'Delete group & layers', async () => { if (await confirmDialog(`Delete "${it.name}" and its layers?`, 'Delete', true)) { deleteGroup(app, i); close(); rerender(); } }, 'danger'));
     return box;
