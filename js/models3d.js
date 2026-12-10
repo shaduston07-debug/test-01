@@ -1167,8 +1167,23 @@ export function retargetCSP(src, fig) {
   for (const s of ['L', 'R']) {
     const sd = side(s);
     const limb = (n, restA, restB, a, b) => { if (!fig.joints[n]) return; const d = sub(S(b), S(a)); if (!d || d.lengthSq() < 1e-6) { worldRot[n] = pw(n); return; } set(n, aim(pw(n), sub(R(restB), R(restA)), d)); };
-    // collarbone
-    limb('clav' + s, 'clav' + s, 'shoulder' + s, sd + 'shoulder', sd + 'arm');
+    // collarbone: Clip Studio's points out and ~22° up from its chest even at rest (ours runs out
+    // and back), so aiming ours along it added a 40–60° turn to every pose and pushed the shoulder
+    // forward into the chest. Only the pose's change from Clip Studio's neutral is used (measured
+    // over a few hundred poses), relative to the chest, and kept within a collarbone's range
+    {
+      const n = 'clav' + s, d = sub(S(sd + 'arm'), S(sd + 'shoulder')), c2 = S('spine2'), nk = S('neck');
+      if (fig.joints[n] && d && d.lengthSq() > 1e-8 && c2 && nk && src.spine2) {
+        const y = nk.clone().sub(c2).normalize(), x = axisY('spine2'); x.sub(y.clone().multiplyScalar(x.dot(y))).normalize();
+        const z = new T.Vector3().crossVectors(x, y), dn = d.normalize();
+        const local = new T.Vector3(dn.dot(x), dn.dot(y), dn.dot(z)).normalize();
+        const neutral = new T.Vector3(s === 'L' ? 0.92 : -0.92, 0.39, 0.06).normalize();
+        let qd = new T.Quaternion().setFromUnitVectors(neutral, local);
+        const MAX = 40 * Math.PI / 180, ang = 2 * Math.acos(Math.min(1, Math.abs(qd.w)));
+        if (ang > MAX) qd = new T.Quaternion().slerp(qd, MAX / ang);
+        set(n, pw(n).clone().multiply(qd));
+      } else limb(n, n, 'shoulder' + s, sd + 'shoulder', sd + 'arm');
+    }
     // upper arm / thigh: direction plus the plane the elbow / knee bends in
     const bendLimb = (n, child, grand, a, b, c, restBend, fallback) => {
       if (!fig.joints[n]) return;
