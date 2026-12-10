@@ -2838,7 +2838,16 @@ export function tool3d(app) {
       const box = new T.Box3(); for (const x of grp) { x.node.updateMatrixWorld(true); box.expandByObject(x.node); }
       if (box.isEmpty()) return;
       const c = box.getCenter(new T.Vector3());
-      tgt.copy(c); cam.target = c.toArray();
+      // Turn round the selection without re-aiming the camera: after a pan the selection is no
+      // longer in the middle of the view, and jumping the aim onto it threw the view around. The
+      // pivot is the point straight ahead at the selection's depth, so the view stays put and the
+      // orbit still stays near the model.
+      const pos = new T.Vector3(...cam.pos), fwd = tgt.clone().sub(pos);
+      if (fwd.lengthSq() < 1e-12) return;
+      fwd.normalize();
+      const depth = Math.max(0.05, c.clone().sub(pos).dot(fwd));
+      const p = pos.add(fwd.multiplyScalar(depth));
+      tgt.copy(p); cam.target = p.toArray();
     },
     // move the camera along one of its pad's axes by a drag of (dx, dy) screen pixels
     camNudge(ax, dx, dy) {
