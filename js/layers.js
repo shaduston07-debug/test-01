@@ -14,7 +14,7 @@ export function pickedLayers(app) { const d = app.doc; return pickedRef ? [...pi
 export function clearPicked() { if (pickedRef) pickedRef.clear(); }
 
 // ───────── structural undo ─────────
-const PROPS = ['type', 'name', 'visible', 'opacity', 'blend', 'alphaLock', 'clip', 'reference', 'panelMask', 'locked', 'groupId', 'collapsed', 'private', 'tint', 'tintShade', 'draft', 'express', 'border', 'borderWidth', 'borderColor'];
+const PROPS = ['type', 'name', 'visible', 'opacity', 'blend', 'alphaLock', 'clip', 'reference', 'panelMask', 'locked', 'groupId', 'collapsed', 'private', 'tint', 'tintShade', 'draft', 'express', 'border', 'borderWidth', 'borderColor', 'borderInner'];
 function captureStruct(doc) {
   return { items: [...doc.items], props: doc.items.map((it) => Object.fromEntries(PROPS.map((k) => [k, it[k]]))), active: doc.active };
 }
@@ -657,6 +657,8 @@ function sheetBody(app, it, i, rerender, close, openBlend) {
         bc.addEventListener('change', () => { structCmd(app, 'Border colour', () => { it.borderColor = bc.value; }); });
         bc.addEventListener('input', () => { it.borderColor = bc.value; app.requestRender(); });
         box.append(bw, h('div', { class: 'sheet-item static' }, h('span', { html: ICONS.panel || '' }), 'Border colour', bc));
+        // off: the border goes around the outside of the drawing only, not along lines inside it
+        box.append(toggle('Border on inner lines too', 'borderInner', () => { app.requestRender(); rerender(); }));
       }
       box.append(section('Actions'));
     }

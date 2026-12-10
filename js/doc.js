@@ -27,7 +27,7 @@ export const BLEND_MODES = [
 ];
 export const blendShort = (b) => (BLEND_MODES.find((m) => m[0] === b) || BLEND_MODES[0])[2];
 
-const LAYER_PROPS = ['id', 'type', 'name', 'visible', 'opacity', 'blend', 'alphaLock', 'clip', 'reference', 'panelMask', 'locked', 'groupId', 'collapsed', 'private', 'tint', 'tintShade', 'draft', 'express', 'border', 'borderWidth', 'borderColor', 'fill'];
+const LAYER_PROPS = ['id', 'type', 'name', 'visible', 'opacity', 'blend', 'alphaLock', 'clip', 'reference', 'panelMask', 'locked', 'groupId', 'collapsed', 'private', 'tint', 'tintShade', 'draft', 'express', 'border', 'borderWidth', 'borderColor', 'borderInner', 'fill'];
 
 // Layer colour (display tint, like Clip Studio's layer colour): the layer's pixels shown in one
 // colour, keeping their alpha. Cached per canvas and redone only when the layer changes.
@@ -61,7 +61,7 @@ function tintOf(src, color, holder, key, shade) {
 // Clip Studio-style layer effects: expression colour (gray / monochrome) and a border (outline).
 // Like the tint they only change how the layer is shown; the pixels stay as painted.
 const hasFx = (it) => !!(it.tint || it.express === 'gray' || it.express === 'mono' || (it.border && it.borderWidth > 0));
-const fxKey = (it) => [it.tint, it.tintShade, it.express, it.border && it.borderWidth, it.border && it.borderColor].join('|');
+const fxKey = (it) => [it.tint, it.tintShade, it.express, it.border && it.borderWidth, it.border && it.borderColor, it.border && it.borderInner].join('|');
 let FILTER_OK = null;
 function grayInPlace(x, w, h, mono) {
   if (!mono) {
@@ -85,6 +85,37 @@ function grayInPlace(x, w, h, mono) {
   }
   x.putImageData(id, 0, 0);
 }
+// Where the border may go: outside the drawing only. A flood fill from the canvas edges (done on a
+// smaller copy, with the lines grown a little so small gaps in the line art don't let it inside),
+// grown back to the lines. Lines inside the drawing then get no border of their own.
+function outsideMask(src, g, holder) {
+  const W = src.width, H = src.height, s = Math.min(1, Math.sqrt(2.5e6 / (W * H)));
+  const lw = Math.max(1, Math.round(W * s)), lh = Math.max(1, Math.round(H * s));
+  const grow = (from, to, r) => { // to = from grown by r (copies of a fixed source, so it doesn't compound)
+    const x = to.getContext('2d'); x.globalCompositeOperation = 'copy'; x.drawImage(from, 0, 0); x.globalCompositeOperation = 'source-over';
+    if (r < 0.5) return;
+    for (let rr = r; rr > 0.4; rr -= Math.max(1, r / 3)) { const n = Math.max(8, Math.ceil(Math.PI * 2 * rr / 1.2)); for (let k = 0; k < n; k++) { const a = k / n * Math.PI * 2; x.drawImage(from, Math.cos(a) * rr, Math.sin(a) * rr); } }
+  };
+  const A = makeCanvas(lw, lh), B = makeCanvas(lw, lh);
+  A.getContext('2d').drawImage(src, 0, 0, lw, lh);
+  const gs = g * s;
+  grow(A, B, gs); // lines grown: small gaps close
+  const bx = B.getContext('2d', { willReadFrequently: true }), id = bx.getImageData(0, 0, lw, lh), d = id.data, N = lw * lh, out = new Uint8Array(N), st = new Int32Array(N);
+  let sp = 0;
+  const push = (i) => { if (!out[i] && d[i * 4 + 3] < 40) { out[i] = 1; st[sp++] = i; } };
+  for (let x = 0; x < lw; x++) { push(x); push((lh - 1) * lw + x); }
+  for (let y = 0; y < lh; y++) { push(y * lw); push(y * lw + lw - 1); }
+  while (sp) { const i = st[--sp], x = i % lw; if (x > 0) push(i - 1); if (x < lw - 1) push(i + 1); if (i >= lw) push(i - lw); if (i < N - lw) push(i + lw); }
+  for (let i = 0; i < N; i++) { d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 0; d[i * 4 + 3] = out[i] ? 255 : 0; }
+  bx.putImageData(id, 0, 0);
+  grow(B, A, gs); // the outside grown back up to the lines
+  let m = holder._outM;
+  if (!m || m.width !== W || m.height !== H) m = holder._outM = makeCanvas(W, H);
+  const mx = m.getContext('2d');
+  mx.globalCompositeOperation = 'copy'; mx.imageSmoothingEnabled = true; mx.drawImage(A, 0, 0, W, H); mx.globalCompositeOperation = 'source-over';
+  holder._outT = performance.now();
+  return m;
+}
 function fxOf(src, it, holder, key) {
   let t = holder._fxC;
   if (!t || t.width !== src.width || t.height !== src.height) { t = holder._fxC = makeCanvas(src.width, src.height); holder._fxKey = null; }
@@ -104,6 +135,12 @@ function fxOf(src, it, holder, key) {
       for (let k = 0; k < n; k++) { const a = k / n * Math.PI * 2; bx.drawImage(t, Math.cos(a) * rr, Math.sin(a) * rr); }
     }
     bx.globalCompositeOperation = 'source-in'; bx.fillStyle = it.borderColor || '#ffffff'; bx.fillRect(0, 0, b.width, b.height);
+    if (!it.borderInner) {
+      // only around the outside: while drawing (a preview every frame) the last mask is reused briefly
+      const g = Math.max(3, Math.round(r));
+      const m = key == null && holder._outM && performance.now() - (holder._outT || 0) < 300 ? holder._outM : outsideMask(t, g, holder);
+      bx.globalCompositeOperation = 'destination-in'; bx.drawImage(m, 0, 0);
+    }
     bx.globalCompositeOperation = 'source-over'; bx.drawImage(t, 0, 0);
     x.globalCompositeOperation = 'copy'; x.drawImage(b, 0, 0); x.globalCompositeOperation = 'source-over';
   }
@@ -217,6 +254,7 @@ export class Layer {
     this.alphaLock = !!o.alphaLock;
     this.tint = o.tint || null;
     this.tintShade = !!o.tintShade;
+    this.borderInner = !!o.borderInner;
     this.clip = !!o.clip;
     this.fill = o.fill || null; // made as one solid colour (a colouring stack layer): drawn fast while it stays one
     this.reference = !!o.reference;
