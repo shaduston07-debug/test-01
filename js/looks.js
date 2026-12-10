@@ -38,18 +38,20 @@ export const FILTER_LOOKS = [
   ['Vignette', 'Effects', { vignette: 0.6 }],
 ];
 // a wide blur done at a reduced size and scaled back up (much faster, looks the same for glows)
-function wideBlur(c, w, h, r, gaussian) {
+// oy: where this band starts in the whole picture, so the reduced grid lines up across bands
+function wideBlur(c, w, h, r, gaussian, oy0 = 0) {
   const f = Math.max(1, Math.floor(r / 6));
   if (f < 2) { gaussian(c, w, h, Math.max(1, r)); return; }
-  const sw = Math.max(1, Math.ceil(w / f)), sh = Math.max(1, Math.ceil(h / f)), s = new Uint8ClampedArray(sw * sh * 4);
+  const oy = oy0 % f;
+  const sw = Math.max(1, Math.ceil(w / f)), sh = Math.max(1, Math.ceil((h + oy) / f)), s = new Uint8ClampedArray(sw * sh * 4);
   for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
     let a0 = 0, a1 = 0, a2 = 0, a3 = 0, k = 0;
-    for (let yy = y * f; yy < Math.min(h, y * f + f); yy++) for (let xx = x * f; xx < Math.min(w, x * f + f); xx++) { const i = (yy * w + xx) * 4, al = c[i + 3]; a0 += c[i] * al; a1 += c[i + 1] * al; a2 += c[i + 2] * al; a3 += al; k++; }
-    const o = (y * sw + x) * 4; s[o] = a3 ? a0 / a3 : 0; s[o + 1] = a3 ? a1 / a3 : 0; s[o + 2] = a3 ? a2 / a3 : 0; s[o + 3] = a3 / k;
+    for (let yy = Math.max(0, y * f - oy); yy < Math.min(h, y * f + f - oy); yy++) for (let xx = x * f; xx < Math.min(w, x * f + f); xx++) { const i = (yy * w + xx) * 4, al = c[i + 3]; a0 += c[i] * al; a1 += c[i + 1] * al; a2 += c[i + 2] * al; a3 += al; k++; }
+    const o = (y * sw + x) * 4; s[o] = a3 ? a0 / a3 : 0; s[o + 1] = a3 ? a1 / a3 : 0; s[o + 2] = a3 ? a2 / a3 : 0; s[o + 3] = k ? a3 / k : 0;
   }
   gaussian(s, sw, sh, Math.max(1, r / f));
   for (let y = 0; y < h; y++) {
-    const fy = Math.min(sh - 1, Math.max(0, (y + 0.5) / f - 0.5)), y0 = Math.floor(fy), y1 = Math.min(sh - 1, y0 + 1), ty = fy - y0;
+    const fy = Math.min(sh - 1, Math.max(0, (y + oy + 0.5) / f - 0.5)), y0 = Math.floor(fy), y1 = Math.min(sh - 1, y0 + 1), ty = fy - y0;
     for (let x = 0; x < w; x++) {
       const fx = Math.min(sw - 1, Math.max(0, (x + 0.5) / f - 0.5)), x0 = Math.floor(fx), x1 = Math.min(sw - 1, x0 + 1), tx = fx - x0, i = (y * w + x) * 4;
       for (let q = 0; q < 4; q++) {
@@ -60,22 +62,30 @@ function wideBlur(c, w, h, r, gaussian) {
   }
 }
 export const lookByName = (n) => FILTER_LOOKS.find((l) => l[0] === n);
+// how far a look reaches to neighbouring pixels (so a band of rows can run on its own core)
+export function lookReach(name, W, H) {
+  const L = lookByName(name); if (!L) return 0; const o = L[2], S = Math.max(W, H) / 1000;
+  return Math.max(o.clarity ? 28 : 0, o.soft ? 10 : 0, o.bloom ? o.bloom[1] : 0, o.pixel ? o.pixel * 1.5 + 1 : 0, o.chroma ? o.chroma + 1 : 0) * S;
+}
 
-export function runLook(d, w, h, name, strength, gaussian) {
+// band: { y0, W, H } — this data is rows y0… of a W × H picture (sizes, dot grids, the vignette
+// and grain all use the whole picture's coordinates, so bands join up seamlessly)
+export function runLook(d, w, h, name, strength, gaussian, band = null) {
   const L = lookByName(name); if (!L || !(strength > 0)) return;
-  const o = L[2], S = Math.max(w, h) / 1000, n = w * h;
+  const Y0 = band ? band.y0 : 0, FH = band ? band.H : h;
+  const o = L[2], S = Math.max(w, FH) / 1000, n = w * h;
   const orig = new Uint8ClampedArray(d);
   const R = new Float32Array(n), G = new Float32Array(n), B = new Float32Array(n);
   for (let i = 0; i < n; i++) { R[i] = d[i * 4] / 255; G[i] = d[i * 4 + 1] / 255; B[i] = d[i * 4 + 2] / 255; }
-  const blurred = (r) => { const c = new Uint8ClampedArray(d.length); for (let i = 0; i < n; i++) { c[i * 4] = R[i] * 255; c[i * 4 + 1] = G[i] * 255; c[i * 4 + 2] = B[i] * 255; c[i * 4 + 3] = d[i * 4 + 3]; } wideBlur(c, w, h, r, gaussian); return c; };
+  const blurred = (r) => { const c = new Uint8ClampedArray(d.length); for (let i = 0; i < n; i++) { c[i * 4] = R[i] * 255; c[i * 4 + 1] = G[i] * 255; c[i * 4 + 2] = B[i] * 255; c[i * 4 + 3] = d[i * 4 + 3]; } wideBlur(c, w, h, r, gaussian, Y0); return c; };
   // ── shape: pixelate, colour fringes ──
   if (o.pixel) {
     const s = Math.max(2, Math.round(o.pixel * S * 1.5));
-    for (let y = 0; y < h; y += s) for (let x = 0; x < w; x += s) {
+    for (let y = -(Y0 % s); y < h; y += s) for (let x = 0; x < w; x += s) {
       let r = 0, g = 0, b = 0, k = 0;
-      for (let yy = y; yy < Math.min(h, y + s); yy++) for (let xx = x; xx < Math.min(w, x + s); xx++) { const i = yy * w + xx; if (!d[i * 4 + 3]) continue; r += R[i]; g += G[i]; b += B[i]; k++; }
+      for (let yy = Math.max(0, y); yy < Math.min(h, y + s); yy++) for (let xx = x; xx < Math.min(w, x + s); xx++) { const i = yy * w + xx; if (!d[i * 4 + 3]) continue; r += R[i]; g += G[i]; b += B[i]; k++; }
       if (!k) continue; r /= k; g /= k; b /= k;
-      for (let yy = y; yy < Math.min(h, y + s); yy++) for (let xx = x; xx < Math.min(w, x + s); xx++) { const i = yy * w + xx; R[i] = r; G[i] = g; B[i] = b; }
+      for (let yy = Math.max(0, y); yy < Math.min(h, y + s); yy++) for (let xx = x; xx < Math.min(w, x + s); xx++) { const i = yy * w + xx; R[i] = r; G[i] = g; B[i] = b; }
     }
   }
   if (o.chroma) {
@@ -95,7 +105,7 @@ export function runLook(d, w, h, name, strength, gaussian) {
     const [amt, rad, thr] = o.bloom;
     const c = new Uint8ClampedArray(d.length);
     for (let i = 0; i < n; i++) { const l = luma(R[i], G[i], B[i]), k = cl((l - thr) / (1 - thr)); c[i * 4] = R[i] * k * 255; c[i * 4 + 1] = G[i] * k * 255; c[i * 4 + 2] = B[i] * k * 255; c[i * 4 + 3] = 255; }
-    wideBlur(c, w, h, rad * S, gaussian);
+    wideBlur(c, w, h, rad * S, gaussian, Y0);
     for (let i = 0; i < n; i++) { const r = c[i * 4] / 255 * amt, g = c[i * 4 + 1] / 255 * amt, b = c[i * 4 + 2] / 255 * amt; R[i] = 1 - (1 - R[i]) * (1 - r); G[i] = 1 - (1 - G[i]) * (1 - g); B[i] = 1 - (1 - B[i]) * (1 - b); }
   }
   // ── colour ──
@@ -132,20 +142,20 @@ export function runLook(d, w, h, name, strength, gaussian) {
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const i = y * w + x;
       // a 45° dot grid; each dot as big as that spot is dark
-      const u = (x * cs + y * sn) / s, v = (-x * sn + y * cs) / s, fu = u - Math.floor(u) - 0.5, fv = v - Math.floor(v) - 0.5;
+      const gy = y + Y0, u = (x * cs + gy * sn) / s, v = (-x * sn + gy * cs) / s, fu = u - Math.floor(u) - 0.5, fv = v - Math.floor(v) - 0.5;
       const dark = 1 - luma(R[i], G[i], B[i]), rad = Math.sqrt(dark) * 0.62, inDot = fu * fu + fv * fv < rad * rad;
       const k = inDot ? 0.78 : 0.2;
       R[i] = inDot ? R[i] * k : R[i] + (1 - R[i]) * (1 - k * 4); G[i] = inDot ? G[i] * k : G[i] + (1 - G[i]) * (1 - k * 4); B[i] = inDot ? B[i] * k : B[i] + (1 - B[i]) * (1 - k * 4);
     }
   }
-  if (o.scan) { const p = Math.max(2, Math.round(3 * S)); for (let y = 0; y < h; y++) if (Math.floor(y / p) % 2) for (let x = 0; x < w; x++) { const i = y * w + x; R[i] *= 1 - o.scan; G[i] *= 1 - o.scan; B[i] *= 1 - o.scan; } }
+  if (o.scan) { const p = Math.max(2, Math.round(3 * S)); for (let y = 0; y < h; y++) if (Math.floor((y + Y0) / p) % 2) for (let x = 0; x < w; x++) { const i = y * w + x; R[i] *= 1 - o.scan; G[i] *= 1 - o.scan; B[i] *= 1 - o.scan; } }
   if (o.vignette) {
-    const cx = w / 2, cy = h / 2, rr = Math.hypot(cx, cy);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x, t = Math.hypot(x - cx, y - cy) / rr, k = 1 - o.vignette * Math.max(0, t - 0.35) / 0.65 * Math.max(0, t - 0.35) / 0.65 * 1.4; R[i] *= cl(k); G[i] *= cl(k); B[i] *= cl(k); }
+    const cx = w / 2, cy = FH / 2, rr = Math.hypot(cx, cy);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x, t = Math.hypot(x - cx, y + Y0 - cy) / rr, k = 1 - o.vignette * Math.max(0, t - 0.35) / 0.65 * Math.max(0, t - 0.35) / 0.65 * 1.4; R[i] *= cl(k); G[i] *= cl(k); B[i] *= cl(k); }
   }
   if (o.grain) {
     const g = Math.max(1, Math.round(1.2 * S)), amp = o.grain * 2 * Math.min(1, Math.max(0.35, S * 1.5)); // a small preview: finer-looking grain
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x, q = (hash(Math.floor(y / g) * 65537 + Math.floor(x / g)) - 0.5) * amp; R[i] += q; G[i] += q; B[i] += q; }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x, q = (hash(Math.floor((y + Y0) / g) * 65537 + Math.floor(x / g)) - 0.5) * amp; R[i] += q; G[i] += q; B[i] += q; }
   }
   const m = Math.min(1, strength);
   for (let i = 0; i < n; i++) {

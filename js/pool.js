@@ -2,6 +2,7 @@
 // worker; image adjustments are split into horizontal bands and run on all of them at once.
 // Everything falls back to the main thread if workers aren't available.
 import { ADJUSTMENTS, fillRegion, wandRegion } from './tools.js';
+import { lookReach } from './looks.js';
 
 export const poolSize = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1));
 let workers = null, seq = 0;
@@ -47,11 +48,12 @@ export function run(task, payload, transfer = []) {
 }
 
 // a lens samples from anywhere in the picture, so it always runs on the whole image at once
-const NEIGHBOURHOOD = { blur: (p) => p.radius, sharpen: (p) => p.radius, fisheye: () => 1e9, look: () => 1e9 };
+const NEIGHBOURHOOD = { blur: (p) => p.radius, sharpen: (p) => p.radius, fisheye: () => 1e9 };
 
 // Runs an adjustment on RGBA data in parallel bands; returns the new data.
 export async function parallelAdjust(key, params, data, w, h) {
-  const reach = ADJUSTMENTS[key] && ADJUSTMENTS[key].full ? 1e9 : NEIGHBOURHOOD[key] ? Math.ceil(NEIGHBOURHOOD[key](params) * 3) + 2 : 0;
+  const adj = ADJUSTMENTS[key];
+  const reach = adj && adj.full ? 1e9 : key === 'look' ? Math.ceil(lookReach(params.look, w, h) * 3) + 2 : NEIGHBOURHOOD[key] ? Math.ceil(NEIGHBOURHOOD[key](params) * 3) + 2 : 0;
   const bands = Math.max(1, Math.min(poolSize, Math.floor(h / Math.max(32, reach * 2))));
   try {
     if (bands < 2 && h * w < 300000) throw new Error('small: run locally');
@@ -62,7 +64,8 @@ export async function parallelAdjust(key, params, data, w, h) {
       if (y0 >= y1) break;
       const s0 = Math.max(0, y0 - reach), s1 = Math.min(h, y1 + reach);
       const band = data.slice(s0 * w * 4, s1 * w * 4);
-      jobs.push(run('adjust', { key, params, data: band.buffer, w, h: s1 - s0 }, [band.buffer]).then((buf) => ({ buf, y0, y1, s0 })));
+      const bp = adj && adj.banded ? { ...params, bandY: s0, fullH: h } : params;
+      jobs.push(run('adjust', { key, params: bp, data: band.buffer, w, h: s1 - s0 }, [band.buffer]).then((buf) => ({ buf, y0, y1, s0 })));
     }
     const out = new Uint8ClampedArray(data.length);
     for (const { buf, y0, y1, s0 } of await Promise.all(jobs)) {

@@ -487,7 +487,8 @@ export const ADJUSTMENTS = {
   look: {
     name: 'Filter', hidden: true,
     params: [['strength', 'Strength', 0, 100, 100, 1]],
-    run(d, p, w, h) { runLook(d, w, h, p.look, p.strength / 100, gaussian); },
+    banded: true, // gets p.bandY / p.fullH when split across cores
+    run(d, p, w, h) { runLook(d, w, h, p.look, p.strength / 100, gaussian, p.fullH ? { y0: p.bandY || 0, H: p.fullH } : null); },
   },
   hsb: {
     name: 'Hue, Saturation, Brightness',

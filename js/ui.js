@@ -1704,8 +1704,37 @@ function openAdjust(app, key, anchor, init = {}) {
   if (!T.length) { toast(canvases.length > 1 ? 'Those layers are empty' : 'This layer is empty'); return; }
   const params = { ...Object.fromEntries(adj.params.map(([k, , , , def]) => [k, def])), ...(init.look ? { look: init.look } : {}) };
   let pending = false, done = false, busy = false, again = false, ticket = 0, applying = false;
+  // Filters: the look is worked out once on a smaller copy and laid over the layer with the
+  // strength as its opacity, so dragging Strength costs nothing; Apply does it at full size on
+  // every core. (Working it all out at full size for each preview made filters lag badly.)
+  const isLook = key === 'look';
+  const lookPrep = isLook ? (async () => {
+    for (const t of T) {
+      const k = Math.min(1, Math.sqrt(0.9e6 / (t.bb.w * t.bb.h)));
+      const pw = Math.max(1, Math.round(t.bb.w * k)), ph = Math.max(1, Math.round(t.bb.h * k));
+      t.origC = makeCanvas(t.bb.w, t.bb.h); t.origC.getContext('2d').putImageData(t.orig, 0, 0);
+      const sm = makeCanvas(pw, ph), sx = sm.getContext('2d', { willReadFrequently: true }); sx.drawImage(t.origC, 0, 0, pw, ph);
+      // sizes in a look are relative to the picture, so the small copy looks like the full-size result
+      const out = await parallelAdjust(key, { ...params, strength: 100 }, sx.getImageData(0, 0, pw, ph).data, pw, ph);
+      sx.putImageData(new ImageData(out, pw, ph), 0, 0);
+      const f = makeCanvas(t.bb.w, t.bb.h), fx = f.getContext('2d'); fx.drawImage(sm, 0, 0, t.bb.w, t.bb.h);
+      if (t.maskData) { const mc = makeCanvas(t.bb.w, t.bb.h); mc.getContext('2d').drawImage(app.selection.mask, t.bb.x, t.bb.y, t.bb.w, t.bb.h, 0, 0, t.bb.w, t.bb.h); fx.globalCompositeOperation = 'destination-in'; fx.drawImage(mc, 0, 0); }
+      t.filtC = f;
+    }
+  })() : null;
+  const showLook = () => {
+    if (done) return;
+    for (const t of T) {
+      if (!t.filtC) continue;
+      const x = t.ctx; x.save();
+      x.clearRect(t.bb.x, t.bb.y, t.bb.w, t.bb.h); x.drawImage(t.origC, t.bb.x, t.bb.y);
+      x.globalCompositeOperation = 'source-atop'; x.globalAlpha = Math.max(0, Math.min(1, params.strength / 100)); x.drawImage(t.filtC, t.bb.x, t.bb.y);
+      x.restore(); touch(t.c);
+    }
+    app.requestRender();
+  };
   // runs on all worker cores in parallel bands; newest slider value wins
-  const run = () => {
+  const run = isLook ? () => { if (pending) return; pending = true; requestAnimationFrame(async () => { pending = false; await lookPrep; showLook(); }); } : () => {
     if (pending) return; pending = true;
     requestAnimationFrame(async () => {
       pending = false; if (done) return;
@@ -1733,6 +1762,18 @@ function openAdjust(app, key, anchor, init = {}) {
     // let the latest preview finish on the workers before committing it
     while (busy || pending || again) await new Promise((r) => setTimeout(r, 16));
     done = true;
+    if (isLook) {
+      // the real thing, at full size, split across all cores
+      const slow = T.reduce((a, t) => a + t.bb.w * t.bb.h, 0) > 2e6;
+      if (slow) toast('Applying the filter…', 1500);
+      const outs = await Promise.all(T.map((t) => parallelAdjust(key, { ...params }, t.orig.data, t.bb.w, t.bb.h)));
+      T.forEach((t, i) => {
+        const img = new ImageData(outs[i], t.bb.w, t.bb.h);
+        if (t.maskData) { const o = t.orig.data, n = img.data, md = t.maskData; for (let k = 0; k < n.length; k += 4) { const m = md[k + 3] / 255; if (m >= 1) continue; for (let q = 0; q < 4; q++) n[k + q] = o[k + q] + (n[k + q] - o[k + q]) * m; } }
+        t.ctx.putImageData(img, t.bb.x, t.bb.y); touch(t.c); t.origC = t.filtC = null;
+      });
+      app.requestRender();
+    }
     const after = T.map((t) => t.ctx.getImageData(t.bb.x, t.bb.y, t.bb.w, t.bb.h));
     const put = (imgs) => { T.forEach((t, i) => { t.ctx.putImageData(imgs[i], t.bb.x, t.bb.y); touch(t.c); }); app.requestRender(); };
     const before = T.map((t) => t.orig);
