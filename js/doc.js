@@ -85,11 +85,13 @@ function grayInPlace(x, w, h, mono) {
   }
   x.putImageData(id, 0, 0);
 }
-// Where the border may go: outside the drawing only. A flood fill from the canvas edges (done on a
-// smaller copy, with the lines grown a little so small gaps in the line art don't let it inside),
-// grown back to the lines. Lines inside the drawing then get no border of their own.
+// Where the border may go: only where it faces the edge of the page. A spot counts when a straight
+// line from it to the page edge (in any of 16 directions) crosses no paint, so anything enclosed by
+// the drawing never gets a border, even where the line art has gaps. Done on a smaller copy, then
+// grown back up to the lines.
+const SEE_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1], [2, 1], [2, -1], [-2, 1], [-2, -1], [1, 2], [1, -2], [-1, 2], [-1, -2]];
 function outsideMask(src, g, holder) {
-  const W = src.width, H = src.height, s = Math.min(1, Math.sqrt(2.5e6 / (W * H)));
+  const W = src.width, H = src.height, s = Math.min(1, Math.sqrt(1.6e6 / (W * H)));
   const lw = Math.max(1, Math.round(W * s)), lh = Math.max(1, Math.round(H * s));
   const grow = (from, to, r) => { // to = from grown by r (copies of a fixed source, so it doesn't compound)
     const x = to.getContext('2d'); x.globalCompositeOperation = 'copy'; x.drawImage(from, 0, 0); x.globalCompositeOperation = 'source-over';
@@ -98,17 +100,39 @@ function outsideMask(src, g, holder) {
   };
   const A = makeCanvas(lw, lh), B = makeCanvas(lw, lh);
   A.getContext('2d').drawImage(src, 0, 0, lw, lh);
-  const gs = g * s;
-  grow(A, B, gs); // lines grown: small gaps close
-  const bx = B.getContext('2d', { willReadFrequently: true }), id = bx.getImageData(0, 0, lw, lh), d = id.data, N = lw * lh, out = new Uint8Array(N), st = new Int32Array(N);
+  const gs = Math.max(1, g * s);
+  grow(A, B, gs); // lines a little thicker, so a sight line can't slip through a hairline gap
+  const bx = B.getContext('2d', { willReadFrequently: true }), id = bx.getImageData(0, 0, lw, lh), d = id.data, N = lw * lh;
+  const paint = new Uint8Array(N); for (let i = 0; i < N; i++) paint[i] = d[i * 4 + 3] >= 40 ? 1 : 0;
+  const seen = new Uint8Array(N), clear = new Uint8Array(N);
+  for (const [dx, dy] of SEE_DIRS) {
+    // clear[p]: nothing painted from p to the edge going (dx, dy) — filled in from the edge inwards
+    const ys = dy > 0 ? [lh - 1, -1, -1] : [0, lh, 1], xs = dx > 0 ? [lw - 1, -1, -1] : [0, lw, 1];
+    for (let y = ys[0]; y !== ys[1]; y += ys[2]) for (let x = xs[0]; x !== xs[1]; x += xs[2]) {
+      const i = y * lw + x;
+      if (paint[i]) { clear[i] = 0; continue; }
+      const nx = x + dx, ny = y + dy;
+      const c = nx < 0 || ny < 0 || nx >= lw || ny >= lh ? 1 : clear[ny * lw + nx];
+      clear[i] = c; if (c) seen[i]++;
+    }
+  }
+  // a sight line or two slipping in through a gap isn't enough: open space sees the edge 3+ ways
+  for (let i = 0; i < N; i++) { d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 0; d[i * 4 + 3] = seen[i] >= 3 ? 255 : 0; }
+  bx.putImageData(id, 0, 0);
+  grow(B, A, gs + 1); // grown back up to the lines
+  // and not enclosed: a flood fill from the edges with the lines thickened so gaps up to about
+  // twice the border width count as closed
+  const g2 = Math.max(gs, (holder._g2 || g) * s), C = makeCanvas(lw, lh), D = makeCanvas(lw, lh);
+  C.getContext('2d').drawImage(src, 0, 0, lw, lh); grow(C, D, g2);
+  const dx2 = D.getContext('2d', { willReadFrequently: true }), id2 = dx2.getImageData(0, 0, lw, lh), e = id2.data, out = new Uint8Array(N), st = new Int32Array(N);
   let sp = 0;
-  const push = (i) => { if (!out[i] && d[i * 4 + 3] < 40) { out[i] = 1; st[sp++] = i; } };
+  const push = (i) => { if (!out[i] && e[i * 4 + 3] < 40) { out[i] = 1; st[sp++] = i; } };
   for (let x = 0; x < lw; x++) { push(x); push((lh - 1) * lw + x); }
   for (let y = 0; y < lh; y++) { push(y * lw); push(y * lw + lw - 1); }
   while (sp) { const i = st[--sp], x = i % lw; if (x > 0) push(i - 1); if (x < lw - 1) push(i + 1); if (i >= lw) push(i - lw); if (i < N - lw) push(i + lw); }
-  for (let i = 0; i < N; i++) { d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 0; d[i * 4 + 3] = out[i] ? 255 : 0; }
-  bx.putImageData(id, 0, 0);
-  grow(B, A, gs); // the outside grown back up to the lines
+  for (let i = 0; i < N; i++) { e[i * 4] = e[i * 4 + 1] = e[i * 4 + 2] = 0; e[i * 4 + 3] = out[i] ? 255 : 0; }
+  dx2.putImageData(id2, 0, 0); grow(D, C, g2 + 1);
+  const ax = A.getContext('2d'); ax.globalCompositeOperation = 'destination-in'; ax.drawImage(C, 0, 0); ax.globalCompositeOperation = 'source-over';
   let m = holder._outM;
   if (!m || m.width !== W || m.height !== H) m = holder._outM = makeCanvas(W, H);
   const mx = m.getContext('2d');
@@ -137,7 +161,7 @@ function fxOf(src, it, holder, key) {
     bx.globalCompositeOperation = 'source-in'; bx.fillStyle = it.borderColor || '#ffffff'; bx.fillRect(0, 0, b.width, b.height);
     if (!it.borderInner) {
       // only around the outside: while drawing (a preview every frame) the last mask is reused briefly
-      const g = Math.max(3, Math.round(r));
+      const g = 3; holder._g2 = Math.max(4, Math.round(r));
       const m = key == null && holder._outM && performance.now() - (holder._outT || 0) < 300 ? holder._outM : outsideMask(t, g, holder);
       bx.globalCompositeOperation = 'destination-in'; bx.drawImage(m, 0, 0);
     }
