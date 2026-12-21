@@ -104,11 +104,21 @@ function thumbOf(base, layers) {
   return c;
 }
 // the clipped colour layers for a preset, and where they go above the target
-function stackLayers(d, preset, gid) {
+// With a selection the colour layers are filled only inside it (so the stack, its preview and
+// "Onto layer" change just the selected parts); without one they are solid fills (a fast path)
+const selMask = (app) => (app && app.selection && app.selection.active ? app.selection.mask : null);
+function fillStackLayer(l, color, mask) {
+  const x = l.canvas.getContext('2d'), W = l.canvas.width, H = l.canvas.height;
+  x.save(); x.globalCompositeOperation = 'copy'; x.fillStyle = color; x.fillRect(0, 0, W, H);
+  if (mask) { x.globalCompositeOperation = 'destination-in'; x.drawImage(mask, 0, 0); }
+  x.restore(); touch(l.canvas);
+  if (mask) { l.fill = undefined; l._fillOk = false; } else { l.fill = color.toLowerCase(); l._fillVer = l.canvas._ver || 0; l._fillOk = true; } // just filled: no need to read it back
+  l._col = color.toLowerCase();
+}
+function stackLayers(d, preset, gid, mask = null) {
   return [...preset.layers].reverse().map(([color, blend, op]) => {
-    const l = new Layer(d.width, d.height, { name: `${preset.name} · ${modeName(blend)}`, blend, opacity: op, clip: true, groupId: gid, fill: color.toLowerCase() });
-    const x = l.canvas.getContext('2d'); x.fillStyle = color; x.fillRect(0, 0, d.width, d.height);
-    l._fillVer = l.canvas._ver || 0; l._fillOk = true; // just filled: no need to read it back
+    const l = new Layer(d.width, d.height, { name: `${preset.name} · ${modeName(blend)}`, blend, opacity: op, clip: true, groupId: gid });
+    fillStackLayer(l, color, mask);
     return l;
   });
 }
@@ -122,7 +132,7 @@ function startPreview(app, preset) {
   if (!anchors.length) { toast('Pick a paint layer to preview on'); return false; }
   const made = [], active = d.active, activeItem = d.activeItem;
   for (const a of anchors) {
-    const ls = stackLayers(d, preset, a.type === 'group' ? null : a.groupId);
+    const ls = stackLayers(d, preset, a.type === 'group' ? null : a.groupId, selMask(app));
     for (const l of ls) l._preview = true;
     d.items.splice(clipSlot(d, a), 0, ...ls); made.push(...ls);
   }
@@ -139,7 +149,7 @@ function updatePreview(app, preset, strength = 1) {
   pv.made.forEach((l, k) => {
     const [color, blend, op] = rev[k % per], col = color.toLowerCase();
     l.blend = blend; l.opacity = Math.max(0, Math.min(1, op * strength)); l.name = `${preset.name} · ${modeName(blend)}`;
-    if (l.fill !== col) { const x = l.canvas.getContext('2d'); x.fillStyle = col; x.fillRect(0, 0, l.canvas.width, l.canvas.height); touch(l.canvas); l.fill = col; l._fillVer = l.canvas._ver || 0; l._fillOk = true; }
+    if (l._col !== col) fillStackLayer(l, col, selMask(app));
   });
   pv.preset = preset;
   app.requestRender();
@@ -172,7 +182,7 @@ function addAsLayers(app, preset) {
     // tidy (fold it, hide it or move it as one)
     const folder = anchor.type !== 'group' && !anchor.groupId ? new Layer(d.width, d.height, { type: 'group', name: `${preset.name} stack` }) : null;
     const gid = folder ? folder.id : anchor.type === 'group' ? null : anchor.groupId;
-    const made = stackLayers(d, preset, gid);
+    const made = stackLayers(d, preset, gid, selMask(app));
     if (folder) for (let k = base; k < at; k++) items[k].groupId = folder.id;
     items.splice(at, 0, ...made);
     if (folder) items.splice(at + made.length, 0, folder);
@@ -188,7 +198,17 @@ function bakeInto(app, preset) {
   const list = tg.list.filter((x) => !app.doc.isLocked(x));
   if (!list.length) { toast('Pick an unlocked paint layer'); return; }
   const before = list.map((l) => { const c = document.createElement('canvas'); c.width = l.canvas.width; c.height = l.canvas.height; c.getContext('2d').drawImage(l.canvas, 0, 0); return c; });
-  const after = list.map((l) => bakeStack(l.canvas, preset.layers));
+  const mask = selMask(app);
+  const after = list.map((l, i) => {
+    const b = bakeStack(l.canvas, preset.layers); if (!mask) return b;
+    // only the selected parts change: the original outside the selection, the stack inside it
+    // (summed, so a soft selection edge blends smoothly)
+    const inside = b.getContext('2d'); inside.globalCompositeOperation = 'destination-in'; inside.drawImage(mask, 0, 0);
+    const o = makeCanvas(l.canvas.width, l.canvas.height), ox = o.getContext('2d');
+    ox.drawImage(before[i], 0, 0); ox.globalCompositeOperation = 'destination-out'; ox.drawImage(mask, 0, 0);
+    ox.globalCompositeOperation = 'lighter'; ox.drawImage(b, 0, 0);
+    return o;
+  });
   const put = (arr) => list.forEach((l, i) => { const x = l.canvas.getContext('2d'); x.save(); x.globalCompositeOperation = 'copy'; x.drawImage(arr[i], 0, 0); x.restore(); touch(l.canvas); });
   put(after);
   app.history.push({ label: 'Colouring stack: ' + preset.name, bytes: list.reduce((a, l) => a + l.canvas.width * l.canvas.height * 8, 0), undo() { put(before); app.changed(); }, redo() { put(after); app.changed(); } });
@@ -204,9 +224,13 @@ async function saveFromLayers(app) {
   const clips = [];
   for (let j = i + 1; j < items.length && items[j].clip; j++) {
     const l = items[j]; if (l.type !== 'raster') continue;
-    const x = l.canvas.getContext('2d', { willReadFrequently: true });
-    const px = x.getImageData(Math.floor(l.canvas.width / 2), Math.floor(l.canvas.height / 2), 1, 1).data;
-    if (px[3] < 128) continue;
+    const known = l.fill || l._col;
+    if (known) { clips.push([known, l.blend, l.opacity]); continue; }
+    // its colour: the first solid pixel (a stack filled only inside a selection is see-through elsewhere)
+    const x = l.canvas.getContext('2d', { willReadFrequently: true }), W = l.canvas.width, H = l.canvas.height;
+    let px = x.getImageData(Math.floor(W / 2), Math.floor(H / 2), 1, 1).data;
+    if (px[3] < 128) { const st = Math.max(1, Math.floor(Math.min(W, H) / 64)), all = x.getImageData(0, 0, W, H).data; px = null; for (let y = 0; y < H && !px; y += st) for (let i = 0; i < W; i += st) { const k = (y * W + i) * 4; if (all[k + 3] >= 250) { px = all.slice(k, k + 4); break; } } }
+    if (!px || px[3] < 128) continue;
     clips.push(['#' + [px[0], px[1], px[2]].map((v) => v.toString(16).padStart(2, '0')).join(''), l.blend, l.opacity]);
   }
   if (!clips.length) { toast('Select a layer that has solid colour clipping layers above it'); return null; }
