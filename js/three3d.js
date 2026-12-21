@@ -2951,16 +2951,21 @@ export function tool3d(app) {
       const o = procObject(gen, big ? 0 : n * 1.2);
       if (gen === 'dragon' || gen === 'kraken') o.pos = [n ? 4 : 0, 0, n ? -4 : 0];
       await this.addObject(o, 'Add ' + o.name);
-      this.frameObject(o.id, gen);
+      this.frameObject(o.id, gen, true);
     },
     // fit the camera to an object (castles, cities and dragons are much bigger than a figure)
-    frameObject(id, gen) {
+    // auto (a model just added): a layer that already has models keeps its camera, so the new one
+    // is seen in the same perspective; an empty layer keeps its default camera, unless the model
+    // is scenery far bigger than a person (the camera would stand inside it)
+    frameObject(id, gen, auto = false) {
       const L = this.layer(), rt = runtimes.get(L), e = rt && rt.objs.get(id); if (!e) return;
+      if (auto && L.scene3d.objects.some((o) => o.id !== id)) return;
       const b = this.snapshot(), s = L.scene3d;
       // skinned meshes refresh their inverse bind matrix only in updateMatrixWorld — without it
       // the box would count the object's position twice
       e.node.updateMatrixWorld(true);
       const box = new T.Box3().setFromObject(e.node), c = box.getCenter(new T.Vector3()), size = box.getSize(new T.Vector3());
+      if (auto && !['street', 'ruins', 'cyber', 'mountains', 'forest', 'desert', 'district'].includes(gen) && Math.max(size.x, size.y, size.z) < 4) return;
       if (gen === 'street' || gen === 'ruins') { s.camera = { pos: [2, 1.6, -60], target: [0, 4, 0], fov: 40 }; }
       else if (gen === 'cyber') { s.camera = { pos: [1.5, 1.7, -70], target: [0, 9, 0], fov: 50 }; }
       else if (['mountains', 'forest', 'desert'].includes(gen)) { s.camera = { pos: [-40, gen === 'mountains' ? 22 : 12, 120], target: [0, gen === 'mountains' ? 22 : 4, 0], fov: 45 }; }
@@ -3549,7 +3554,7 @@ export function tool3d(app) {
       o.pos = [o.pos[0] - c.x * k + c.x * 0, o.pos[1] - box.min.y * k, o.pos[2] - c.z * k];
       syncObject(e);
       this.redraw(1);
-      this.frameObject(oid);
+      this.frameObject(oid, undefined, true);
     },
     async setMaterial(rec, tile) {
       const L = this.layer(), rt = runtimes.get(L), e = rt && rt.objs.get(this.sel); if (!e) return;
