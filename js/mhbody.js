@@ -514,7 +514,18 @@ export function rigImported(node, mapNames) {
   };
   const drive = () => {
     const saved = autoShrug ? shrug() : [];
-    try { driveBones(); } finally { for (const [j, q] of saved) j.quaternion.copy(q); if (saved.length) node.updateMatrixWorld(true); }
+    try { driveBones(); driveCaps(); } finally { for (const [j, q] of saved) j.quaternion.copy(q); if (saved.length) node.updateMatrixWorld(true); }
+  };
+  // shoulder-cap helpers (auto-rigged jointed models): 85% of the arm's turn from its collarbone
+  const caps = ['L', 'R'].map((S) => { const c = node.getObjectByName('xcap' + S), arm = c && c.parent && c.parent.children.find((x) => x !== c && x.isBone); return c && arm ? { c, arm, armRest: arm.quaternion.clone(), capRest: c.quaternion.clone() } : null; }).filter(Boolean);
+  for (const k of caps) { k.armRest = boneRestLocal.get(k.arm) || k.armRest; k.capRest = boneRestLocal.get(k.c) || k.capRest; }
+  const driveCaps = () => {
+    if (!caps.length) return;
+    for (const k of caps) {
+      const d = k.arm.quaternion.clone().multiply(k.armRest.clone().invert());
+      k.c.quaternion.copy(new T.Quaternion().slerp(d, 0.85).multiply(k.capRest));
+    }
+    node.updateMatrixWorld(true);
   };
   const driveBones = () => {
     node.updateMatrixWorld(true);
@@ -1007,6 +1018,16 @@ export function autoRigHumanoid(node, opt = {}) {
     // left and right alike
     for (const sg of segs) if (sg.side === 'L') { const o = segs.find((x) => x.k === sg.k.replace(/L$/, 'R')); if (o) { const m = (sg.r + o.r) / 2; sg.r = sg.rz = o.r = o.rz = m; } }
   }
+  // shoulder caps of jointed models get a helper bone at the shoulder joint, which turns part of
+  // the way with the arm (see rigImported's drive): the cap keeps its shape and stays over the arm
+  const capIx = {};
+  if (capV.some((c) => c && c.some((x) => x === 'L' || x === 'R'))) for (const S of ['L', 'R']) {
+    const ci = SPEC.findIndex(([k]) => k === 'clav' + S); if (ci < 0 || !J['shoulder' + S]) continue;
+    const b = new T.Bone(); b.name = 'xcap' + S;
+    const p = J['shoulder' + S], pp = J['clav' + S];
+    b.position.set(p[0] - pp[0], p[1] - pp[1], p[2] - pp[2]);
+    bones[ci].add(b); capIx[S] = bones.length; bones.push(b);
+  }
   const skeleton = new T.Skeleton(bones);
   // everything goes into one group placed first under the node (rigImported turns that child)
   const holder = new T.Group(); holder.name = 'autorig';
@@ -1193,6 +1214,10 @@ export function autoRigHumanoid(node, opt = {}) {
       const ds = []; for (let v = 0; v < cnt; v++) if (capV[pi][v] === S) ds.push(Math.hypot(a[v * 3] - c0.x, a[v * 3 + 1] - c0.y, a[v * 3 + 2] - c0.z));
       if (ds.length < 8) continue;
       ds.sort((x, y) => x - y); const r = Math.max(1e-4, ds[Math.floor(ds.length * 0.9)]);
+      if (capIx[S] >= 0) {
+        for (let v = 0; v < cnt; v++) { if (capV[pi][v] !== S) continue; si[v * 4] = capIx[S]; sw[v * 4] = 1; for (let k = 1; k < 4; k++) { si[v * 4 + k] = 0; sw[v * 4 + k] = 0; } }
+        continue;
+      }
       for (let v = 0; v < cnt; v++) {
         if (capV[pi][v] !== S) continue;
         const sdot = ((a[v * 3] - c0.x) * d.x + (a[v * 3 + 1] - c0.y) * d.y + (a[v * 3 + 2] - c0.z) * d.z) / r;
