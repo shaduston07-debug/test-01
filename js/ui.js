@@ -39,7 +39,7 @@ const floats = new Map();
 // sticky: the popover stays open while the canvas is touched (pinch / pan / zoom the view), e.g.
 // adjustments with a live preview — they finish only with their own Apply / Cancel
 export const popoverSticky = () => !!(pop && pop.sticky);
-export function openPopover(anchor, { title, body, width = 340, head = [], onClose, key, float = false, side = false, sticky = false }) {
+export function openPopover(anchor, { title, body, width = 340, head = [], onClose, key, float = false, side = false, sticky = false, onCancel = null }) {
   const k = key || title;
   if (floats.has(k)) { const f = floats.get(k).el; f.classList.remove('flash'); void f.offsetWidth; f.classList.add('flash'); return null; }
   if (pop && pop.key === k) { closePopover(); return null; }
@@ -79,7 +79,7 @@ export function openPopover(anchor, { title, body, width = 340, head = [], onClo
       arrow.classList.add('below');
     } else el.style.maxHeight = '';
   }
-  pop = { el, anchor, onClose, key: k, body: bodyEl, sticky };
+  pop = { el, anchor, onClose, key: k, body: bodyEl, sticky, onCancel };
   const floatify = () => {
     const rect = el.getBoundingClientRect();
     pop = null; el.hidden = true;
@@ -158,6 +158,16 @@ export async function openCutLibrary(app, opts = {}) {
   stop = sakugaPlayer(body, { ...opts, onLeave: () => closeFloat('cuts') });
 }
 export function closeAllFloats() { for (const k of [...floats.keys()]) closeFloat(k); }
+// an edit that is previewing (gradient map, filter, colouring stack): backing out of it (its menu
+// button tapped again) throws the preview away and closes it, rather than applying it and opening
+// the menu over it. Returns true when there was one.
+export function cancelEditPopover() {
+  if (!pop || !pop.onCancel) return false;
+  const p = pop; pop = null;
+  $('#popover').hidden = true;
+  p.onCancel();
+  return true;
+}
 export function closePopover() {
   if (!pop) return;
   const p = pop; pop = null;
@@ -1609,6 +1619,7 @@ export function refreshPalettes() { refreshProj && refreshProj(); }
 
 // ───────── adjustments ─────────
 export function openAdjustments(app, anchor) {
+  if (cancelEditPopover()) return;
   app.finishTransient();
   const body = h('div');
   body.append(menuItem('adjust', 'Filters (one-tap looks)…', () => { closePopover(); setTimeout(() => openFilters(app, anchor), 0); }));
@@ -1790,7 +1801,7 @@ function openAdjust(app, key, anchor, init = {}) {
   if (app.selection.active) body.append(h('p', { class: 'hint' }, 'Limited to the current selection.'));
   const head = [h('button', { class: 'small-btn', onclick: () => { cancel(); closePopover(); } }, 'Cancel'), h('button', { class: 'small-btn on', onclick: () => { apply(); closePopover(); } }, 'Apply')];
   setTimeout(() => {
-    openPopover(anchor, { title: init.title || adj.name, body, head, width: 340, key: 'adj-' + key, sticky: true, onClose: () => apply() });
+    openPopover(anchor, { title: init.title || adj.name, body, head, width: 340, key: 'adj-' + key, sticky: true, onClose: () => apply(), onCancel: () => cancel() });
     run();
   }, 0);
 }

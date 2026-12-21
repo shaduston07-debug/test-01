@@ -8,7 +8,7 @@ import { touch } from './history.js';
 import { Layer, BLEND_MODES } from './doc.js';
 import { bakeColours, applyStack } from './blendgl.js';
 import { structCmd, pickedLayers, membersOf, groupPicked, clearPicked } from './layers.js';
-import { openPopover, closePopover, openFilters } from './ui.js';
+import { openPopover, closePopover, openFilters, cancelEditPopover } from './ui.js';
 import * as store from './storage.js';
 
 // layers listed top → bottom, as in the Layers panel: [colour, blend, opacity]
@@ -284,10 +284,11 @@ function openStackEditor(app, preset, anchor) {
       h('button', { class: 'small-btn', onclick: () => { finish('cancel'); closePopover(); setTimeout(() => openStacks(app, anchor), 0); } }, '‹ Other stacks')));
   const head = [h('button', { class: 'small-btn', onclick: () => { finish('cancel'); closePopover(); } }, 'Cancel'), h('button', { class: 'small-btn on', onclick: () => { finish('layers'); closePopover(); } }, 'Apply')];
   // like the gradient map, closing it (tapping outside) keeps what you see, as layers
-  openPopover(anchor, { title: 'Stack: ' + preset.name, body, head, width: 360, key: 'stack-edit', sticky: true, onClose: () => finish('layers') });
+  openPopover(anchor, { title: 'Stack: ' + preset.name, body, head, width: 360, key: 'stack-edit', sticky: true, onClose: () => finish('layers'), onCancel: () => finish('cancel') });
 }
 
 export function openStacks(app, anchor) {
+  if (cancelEditPopover()) return;
   const body = h('div', { class: 'stacks' });
   let jobs = [], raf = 0;
   const build = () => {
@@ -307,7 +308,7 @@ export function openStacks(app, anchor) {
       pvBar.append(h('b', {}, 'Previewing ' + pv.preset.name),
         h('button', { class: 'small-btn on', onclick: () => { const pr = pv.preset; addAsLayers(app, pr); closePopover(); } }, 'Keep as layers'),
         h('button', { class: 'small-btn', onclick: () => { const pr = pv.preset; bakeInto(app, pr); closePopover(); } }, 'Onto layer'),
-        h('button', { class: 'small-btn', onclick: () => { endPreview(app); showBar(); } }, 'Cancel'));
+        h('button', { class: 'small-btn', onclick: () => { endPreview(app); closePopover(); } }, 'Cancel'));
     };
     for (const pr of [...STACK_PRESETS, ...userPresets()]) {
       const sw = h('div', { class: 'stack-sw' }, ...pr.layers.map(([c, b, o]) => h('span', { title: `${c} · ${modeName(b)} ${Math.round(o * 100)}%`, style: { background: c } })));
