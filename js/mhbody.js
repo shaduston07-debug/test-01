@@ -814,6 +814,10 @@ export function autoRigHumanoid(node, opt = {}) {
   const fixedBone = parts.map(() => null);
   // shoulder-cap pieces (deltoids, ball caps) of jointed models: per vertex its side ('L' / 'R')
   const capV = parts.map(() => null);
+  // the neck piece of jointed models often carries the trapezius too: per vertex 1 = neck piece
+  const neckV = parts.map(() => null);
+  // torso pieces (chest, abs, hips): per vertex 1
+  const torsoV = parts.map(() => null);
   // finger pieces: per vertex its finger ('indexL'…), and each finger's axis (joints fitted along it)
   const fingV = parts.map(() => null), fingInfo = {};
   try {
@@ -842,12 +846,14 @@ export function autoRigHumanoid(node, opt = {}) {
         let g = groups.get(gk); if (!g) groups.set(gk, g = []);
         for (const i of c.vs) { fb[i] = bone; g.push(a[i * 3], a[i * 3 + 1], a[i * 3 + 2]); named++; }
         if (/^(thumb|index|middle|ring|pinky)$/.test(nm) && side) { const fv = fingV[pi] ||= new Array(cnt).fill(''); for (const i of c.vs) fv[i] = nm + side; }
+        if (bone === 'neck') { const nv = neckV[pi] ||= new Uint8Array(cnt); for (const i of c.vs) nv[i] = 1; }
+        if (bone === 'chest' || bone === 'spine' || bone === 'pelvis') { const tv = torsoV[pi] ||= new Uint8Array(cnt); for (const i of c.vs) tv[i] = 1; }
         if (/^(shoulder|deltoid|clavicle|clavicles)$/.test(nm) && side) { const cv = capV[pi] ||= new Array(cnt).fill(''); for (const i of c.vs) cv[i] = (/^clav/.test(nm) ? 'c' : '') + side; }
       }
     }
     const has = (k) => groups.has(k) && groups.get(k).length >= 9;
     const ok = ['L', 'R'].every((S) => has('forearm' + S) && has('hand' + S) && has('thigh' + S) && has('shin' + S)) && named > n * 0.7;
-    if (!ok) { fixedBone.fill(null); capV.fill(null); }
+    if (!ok) { fixedBone.fill(null); capV.fill(null); neckV.fill(null); torsoV.fill(null); }
     else {
       const merged = (...ks) => { const out = []; for (const k of ks) if (groups.has(k)) out.push(...groups.get(k)); return out; };
       const sample = (arr, mx) => { const k = arr.length / 3, st = Math.max(1, Math.floor(k / mx)), o = []; for (let i = 0; i < k; i += st) o.push([arr[i * 3], arr[i * 3 + 1], arr[i * 3 + 2]]); return o; };
@@ -902,7 +908,7 @@ export function autoRigHumanoid(node, opt = {}) {
         if (ft.length) { const f = J['foot' + S]; let far = null, fd = -1; for (let i = 0; i < ft.length; i += 3) { const d = (ft[i] - f[0]) ** 2 + (ft[i + 2] - f[2]) ** 2; if (d > fd) { fd = d; far = [ft[i], ft[i + 1], ft[i + 2]]; } } if (far) { J['toeTip' + S] = far; J['toe' + S] = lerp(f, far, 0.6).map((v, i) => i === 1 ? Math.min(v, f[1] - (f[1] - far[1]) * 0.6) : v); } }
       }
     }
-  } catch (e) { console.warn('auto-rig parts', e); fixedBone.fill(null); capV.fill(null); }
+  } catch (e) { console.warn('auto-rig parts', e); fixedBone.fill(null); capV.fill(null); neckV.fill(null); torsoV.fill(null); }
   if (opt.landmarksOnly) return { J, L, H, cx, minY };
   // skeleton (Mixamo names, so rigImported maps it)
   const SPEC = [['pelvis', 'Hips', null], ['spine', 'Spine', 'pelvis'], ['chest', 'Spine2', 'spine'], ['neck', 'Neck', 'chest'], ['head', 'Head', 'neck']];
@@ -1192,6 +1198,51 @@ export function autoRigHumanoid(node, opt = {}) {
         const sdot = ((a[v * 3] - c0.x) * d.x + (a[v * 3 + 1] - c0.y) * d.y + (a[v * 3 + 2] - c0.z) * d.z) / r;
         const wa = 0.3 + 0.7 * sst(-0.7, 0.8, sdot);
         si[v * 4] = ai; sw[v * 4] = wa; si[v * 4 + 1] = ci; sw[v * 4 + 1] = 1 - wa; si[v * 4 + 2] = si[v * 4 + 3] = 0; sw[v * 4 + 2] = sw[v * 4 + 3] = 0;
+      }
+    }
+    // Torso pieces (back, chest, abs, hips) each turning rigidly with their own bone cut into one
+    // another when the body twists or bends (the back plate sinks into the stomach): across each
+    // waist joint they blend over a short band, so the torso bends like one body
+    if (torsoV[pi]) {
+      const chain = [['pelvis', 'spine'], ['spine', 'chest']].map(([lo, hi]) => ({ lo: segIx[lo], hi: segIx[hi], y: J[hi] && J[hi][1] })).filter((c) => c.lo >= 0 && c.hi >= 0 && c.y !== undefined);
+      const band = H * 0.045;
+      for (let v = 0; v < cnt; v++) {
+        if (!torsoV[pi][v]) continue;
+        const y = a[v * 3 + 1];
+        for (const c of chain) {
+          if (Math.abs(y - c.y) >= band) continue;
+          const own = si[v * 4]; if (sw[v * 4] < 0.999 || (own !== c.lo && own !== c.hi)) continue;
+          const wh = sst(-band, band, y - c.y);
+          si[v * 4] = c.hi; sw[v * 4] = wh; si[v * 4 + 1] = c.lo; sw[v * 4 + 1] = 1 - wh; si[v * 4 + 2] = si[v * 4 + 3] = 0; sw[v * 4 + 2] = sw[v * 4 + 3] = 0;
+          break;
+        }
+      }
+    }
+    // A neck piece that also covers the trapezius: moving all of it with the neck swings the traps
+    // off the shoulders (down the back, out in front) as soon as the head turns. Only the column
+    // of the neck follows the neck; the slopes stay on the chest and their outer ends ride with
+    // the collarbones, like the real muscle
+    if (neckV[pi]) {
+      const nI = segIx.neck, chI = segIx.chest;
+      if (nI >= 0 && chI >= 0 && J.head && J.neck) {
+        const o = new T.Vector3(...J.neck), ax = new T.Vector3(...J.head).sub(o), len = ax.length();
+        if (len > 1e-5) {
+          ax.divideScalar(len);
+          const rad = (v) => { const dx = a[v * 3] - o.x, dy = a[v * 3 + 1] - o.y, dz = a[v * 3 + 2] - o.z, t = dx * ax.x + dy * ax.y + dz * ax.z; return [t / len, Math.hypot(dx - ax.x * t, dy - ax.y * t, dz - ax.z * t)]; };
+          // the neck's own radius: the piece's width halfway up to the head
+          const rs = []; for (let v = 0; v < cnt; v++) if (neckV[pi][v]) { const [t, r] = rad(v); if (t > 0.3 && t < 0.75) rs.push(r); }
+          rs.sort((x, y) => x - y);
+          const rN = rs.length > 8 ? rs[Math.floor(rs.length * 0.7)] : len * 0.6;
+          for (let v = 0; v < cnt; v++) {
+            if (!neckV[pi][v]) continue;
+            const [t, r] = rad(v);
+            const wn = sst(-0.25, 0.3, t) * (1 - sst(1.15, 1.9, r / rN));
+            // the outer end of a trap slope goes partly with its collarbone
+            const dx = a[v * 3] - cx, S = dx * L > 0 ? 'L' : 'R', cI = segIx['clav' + S], sh = J['shoulder' + S];
+            const wc = cI >= 0 && sh && Math.abs(sh[0] - cx) > 1e-4 ? (1 - wn) * 0.5 * sst(0.35, 1.0, dx / (sh[0] - cx)) : 0;
+            si[v * 4] = nI; sw[v * 4] = wn; si[v * 4 + 1] = chI; sw[v * 4 + 1] = 1 - wn - wc; si[v * 4 + 2] = cI >= 0 ? cI : 0; sw[v * 4 + 2] = wc; si[v * 4 + 3] = 0; sw[v * 4 + 3] = 0;
+          }
+        }
       }
     }
     g.setAttribute('skinIndex', new T.Uint16BufferAttribute(si, 4));
