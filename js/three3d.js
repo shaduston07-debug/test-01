@@ -2307,7 +2307,7 @@ export function tool3d(app) {
       // camera
       out.push(sec('Lens', ...this.lensControls(s).slice(1)));
       out.push(sec('Camera', grid(...CAM_ANGLES.map(([label, ...a]) => btn(label, () => this.camAngle(...a)))),
-        grid(btn('Reset camera', () => { const b = this.snapshot(); L.scene3d.camera = defaultScene().camera; s.followPersp = false; this.commit('Reset camera', b); this.redraw(1); this.panelRefresh(); }),
+        grid(btn('Original camera', () => this.resetCamera()),
           btn('Match perspective guide', () => this.matchPersp())),
         switchRow('Follow the perspective guide', !!s.followPersp, (v) => { if (v && !this.matchPersp(true)) { this.panelRefresh(); return; } const b = this.snapshot(); s.followPersp = v; this.commit('Follow perspective', b); this.redraw(1); }),
         h('p', { class: 'hint' }, 'The 3D camera takes the lens, eye level and direction of the canvas’s 1-, 2- or 3-point perspective guide, so models sit in the same space as your drawing. With Follow on, moving the guide moves the camera.')));
@@ -2348,7 +2348,7 @@ export function tool3d(app) {
           switchRow('Guide lines (face & body centre, eye line)', b.guides !== false, (v) => { const m = e.fig && e.fig.mesh; this.edit('Guide lines', () => { b.guides = v; if (m && m.userData.setGuides) m.userData.setGuides(v); }); })));
       }
       if (e.joints) {
-        out.push(sec('Pose', grid(btn('Poses…', () => this.poseMenu()), btn('Save pose…', () => this.savePose()), human && btn('Hands…', () => this.handMenu()), human && btn('Mirror', () => this.mirrorPose()), human && btn('BVH…', () => this.bvhMenu()), btn('Reset pose', () => this.resetPose()),
+        out.push(sec('Pose', grid(btn('Poses…', () => this.poseMenu()), btn('Save pose…', () => this.savePose()), human && btn('Hands…', () => this.handMenu()), human && btn('Mirror', () => this.mirrorPose()), human && btn('BVH…', () => this.bvhMenu()), btn('Original pose', () => this.resetPose()),
             // an auto-rigged model whose facing was guessed wrong: turn it a quarter and rig it again
             o.kind === 'model' && o.autorig && btn('Fix the arms…', () => this.armFixStart(e)),
             o.kind === 'model' && o.autorig && btn('Turn ¼ to face the front', async () => { const b = this.snapshot(); o.faceTurn = (o.faceTurn || 0) % 360 + 90; delete o.armHints; /* tapped arms belong to the old facing */ /* 360: as modelled, no automatic turn */ await this.rebuild(e); this.commit('Turn to face front', b); this.redraw(1); this.panelRefresh(); })),
@@ -2725,9 +2725,9 @@ export function tool3d(app) {
       }
       items.push(cb(this.multiOn ? `Select several (${nSel})` : 'Select several', () => { this.multiOn = !this.multiOn; if (!this.multiOn && this.multi) { this.multi = null; this.syncGizmo(); this.redraw(1); } else { this.joint = null; this.highlight(null); this.redraw(1); toast('Tap models to add them (tap again to take one out). The arrows, rings and scale then move them together', 3500); } app.updateCtxBar(); }, this.multiOn));
       if (this.sel && this.joint) items.push(cb('Whole model', () => { this.joint = null; this.highlight(null); this.redraw(1); app.updateCtxBar(); this.panelRefresh && this.panelRefresh(); }));
-      if (posable) items.push(cb('Poses', () => this.poseMenu()));
+      if (posable) items.push(cb('Poses', () => this.poseMenu()), Object.assign(cb('↺ Pose', () => this.resetPose()), { title: 'Back to the original pose' }));
       items.push(cb('Draw', () => { this.drawOn = true; this.drawErase = false; toast('Draw on the model with the pencil: the lines stay on it when it turns or moves. Fingers turn the camera.', 3500); app.updateCtxBar(); }),
-        cb('Camera', () => this.cameraMenu()), cb('Panel', () => (isFloating('3d') ? closeFloat('3d') : this.openPanel()), isFloating('3d')),
+        cb('Camera', () => this.cameraMenu()), Object.assign(cb('↺ Camera', () => this.resetCamera()), { title: 'Back to the original camera position' }), cb('Panel', () => (isFloating('3d') ? closeFloat('3d') : this.openPanel()), isFloating('3d')),
         cb('⋯', (ev) => this.modesMenu(ev.currentTarget, setMode)));
       return items;
     },
@@ -2975,6 +2975,7 @@ export function tool3d(app) {
         const dir = new T.Vector3(0.55, 0.32, 1).normalize();
         s.camera = { ...s.camera, target: [c.x, c.y * 0.8, c.z], pos: c.clone().add(dir.multiplyScalar(dist)).toArray() };
       }
+      if (auto) s.camHome = JSON.parse(JSON.stringify(s.camera)); // its starting view (Original camera)
       this.commit('Frame model', b); this.redraw(1);
     },
     cameraMenu() {
@@ -3161,7 +3162,10 @@ export function tool3d(app) {
       requestAnimationFrame(() => this.figureAside());
     },
     mirrorPose() { const e = this.poseTarget(); if (!e || e.rig !== 'human') return; const b = this.snapshot(); e.data.pose = M.mirrorStored(e.data.pose || {}); syncObject(e); this.commit('Mirror pose', b); this.redraw(1); },
-    resetPose() { const e = this.poseTarget(); if (!e) return; const b = this.snapshot(); e.data.pose = {}; syncObject(e); this.commit('Reset pose', b); this.redraw(1); },
+    // back to the pose it came in (as modelled, or the figure's standing pose), hands included
+    resetPose() { const e = this.poseTarget(); if (!e) return; const b = this.snapshot(); e.data.pose = {}; delete e.data.hand; syncObject(e); this.commit('Original pose', b); this.redraw(1); this.panelRefresh && this.panelRefresh(); },
+    // back to where this layer's camera started (the default view, or the framing a big scene got)
+    resetCamera() { const L = this.layer(); if (!L) return; const s = L.scene3d, b = this.snapshot(); s.camera = JSON.parse(JSON.stringify(s.camHome || defaultScene().camera)); s.followPersp = false; this.commit('Original camera', b); this.redraw(1); this.panelRefresh && this.panelRefresh(); },
     async rebuild(e) {
       const L = this.layer(), rt = runtimes.get(L);
       rt.scene.remove(e.node);
