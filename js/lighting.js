@@ -32,6 +32,58 @@ function boxBlur(src, w, h, r) {
   }
 }
 
+// distance (in cells) from each cell where inside[i] to the nearest cell outside (two-pass chamfer)
+function chamfer(inside, sw, sh) {
+  const sn = sw * sh, dist = new Float32Array(sn), D2 = Math.SQRT2;
+  for (let i = 0; i < sn; i++) dist[i] = inside[i] ? 1e9 : 0;
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+    const i = y * sw + x; if (!dist[i]) continue;
+    dist[i] = Math.min(dist[i], x > 0 ? dist[i - 1] + 1 : 1, y > 0 ? dist[i - sw] + 1 : 1, x > 0 && y > 0 ? dist[i - sw - 1] + D2 : D2, x < sw - 1 && y > 0 ? dist[i - sw + 1] + D2 : D2);
+  }
+  for (let y = sh - 1; y >= 0; y--) for (let x = sw - 1; x >= 0; x--) {
+    const i = y * sw + x; if (!dist[i]) continue;
+    dist[i] = Math.min(dist[i], x < sw - 1 ? dist[i + 1] + 1 : 1, y < sh - 1 ? dist[i + sw] + 1 : 1, x < sw - 1 && y < sh - 1 ? dist[i + sw + 1] + D2 : D2, x > 0 && y < sh - 1 ? dist[i + sw - 1] + D2 : D2);
+  }
+  return dist;
+}
+// rounds steeply at the outline and keeps curving gently towards the middle (no flat top)
+const domeF = (t) => (t < 1 ? Math.sqrt(1 - (1 - t) * (1 - t)) * 0.7 + t * 0.3 : 1 + 0.3 * Math.sqrt(t - 1));
+
+// Line art: the cells enclosed by the drawing's lines (not reachable from the canvas edge
+// without crossing a line; small gaps in the lines are bridged). Returns the inside mask and how
+// much of it is actually painted (low = line art with empty insides).
+function enclosed(al, sw, sh, g) {
+  const sn = sw * sh, wall = new Uint8Array(sn);
+  for (let i = 0; i < sn; i++) wall[i] = al[i] >= 0.2 ? 1 : 0;
+  // walls grown by g cells (closes gaps) for the flood from the canvas edge
+  let thick = wall;
+  for (let k = 0; k < g; k++) {
+    const nx = new Uint8Array(thick);
+    for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+      const i = y * sw + x; if (thick[i]) continue;
+      if ((x > 0 && thick[i - 1]) || (x < sw - 1 && thick[i + 1]) || (y > 0 && thick[i - sw]) || (y < sh - 1 && thick[i + sw])) nx[i] = 1;
+    }
+    thick = nx;
+  }
+  const out = new Uint8Array(sn), q = new Int32Array(sn); let qh = 0, qt = 0;
+  const push = (i) => { if (!out[i] && !thick[i]) { out[i] = 1; q[qt++] = i; } };
+  for (let x = 0; x < sw; x++) { push(x); push((sh - 1) * sw + x); }
+  for (let y = 0; y < sh; y++) { push(y * sw); push(y * sw + sw - 1); }
+  while (qh < qt) { const i = q[qh++], x = i % sw; if (x > 0) push(i - 1); if (x < sw - 1) push(i + 1); if (i >= sw) push(i - sw); if (i < sn - sw) push(i + sw); }
+  // give back the cells the grown walls took from the outside
+  for (let k = 0; k < g; k++) {
+    const nx = new Uint8Array(out);
+    for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+      const i = y * sw + x; if (out[i] || wall[i]) continue;
+      if ((x > 0 && out[i - 1]) || (x < sw - 1 && out[i + 1]) || (y > 0 && out[i - sw]) || (y < sh - 1 && out[i + sw])) nx[i] = 1;
+    }
+    out.set(nx);
+  }
+  const inside = new Uint8Array(sn); let nIn = 0, nPaint = 0;
+  for (let i = 0; i < sn; i++) if (!out[i]) { inside[i] = 1; nIn++; if (al[i] >= 0.5) nPaint++; }
+  return { inside, wall, cover: nIn ? nPaint / nIn : 1, nIn };
+}
+
 export function runLighting(d, p, w, h) {
   const n = w * h; if (!n) return;
   const strength = (p.strength ?? 100) / 100; if (strength <= 0) return;
@@ -49,29 +101,26 @@ export function runLighting(d, p, w, h) {
     for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) { const o = (yy * w + xx) * 4, aa = d[o + 3]; a += aa; l += (d[o] * 0.299 + d[o + 1] * 0.587 + d[o + 2] * 0.114) * aa; c++; }
     al[y * sw + x] = a / c / 255; lu[y * sw + x] = a ? l / a / 255 : 1;
   }
-  // distance from each painted pixel to the nearest see-through one (two-pass chamfer)
-  const dist = new Float32Array(sn), BIG = 1e9, D2 = Math.SQRT2;
-  for (let i = 0; i < sn; i++) dist[i] = al[i] >= 0.5 ? BIG : 0;
-  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
-    const i = y * sw + x; if (!dist[i]) continue;
-    dist[i] = Math.min(dist[i], x > 0 ? dist[i - 1] + 1 : 1, y > 0 ? dist[i - sw] + 1 : 1, x > 0 && y > 0 ? dist[i - sw - 1] + D2 : D2, x < sw - 1 && y > 0 ? dist[i - sw + 1] + D2 : D2);
-  }
-  for (let y = sh - 1; y >= 0; y--) for (let x = sw - 1; x >= 0; x--) {
-    const i = y * sw + x; if (!dist[i]) continue;
-    dist[i] = Math.min(dist[i], x < sw - 1 ? dist[i + 1] + 1 : 1, y < sh - 1 ? dist[i + sw] + 1 : 1, x < sw - 1 && y < sh - 1 ? dist[i + sw + 1] + D2 : D2, x > 0 && y < sh - 1 ? dist[i + sw - 1] + D2 : D2);
-  }
+  // line art (lines with empty insides): the form comes from the shapes the lines enclose, each
+  // part rounding on its own between its lines; light and shadow are painted into the insides
+  const enc = p.lineArt === false ? null : enclosed(al, sw, sh, Math.max(1, Math.round(((p.gaps ?? 30) / 100) * 0.05 * Math.min(w, h) * sc)));
+  const lineArt = !!(enc && enc.nIn > 20 && enc.cover < 0.55);
+  const inside = lineArt ? enc.inside : (() => { const m = new Uint8Array(sn); for (let i = 0; i < sn; i++) m[i] = al[i] >= 0.5 ? 1 : 0; return m; })();
+  const dist = chamfer(inside, sw, sh);
+  let distR = null;
+  if (lineArt) { const m = new Uint8Array(sn); for (let i = 0; i < sn; i++) m[i] = inside[i] && !enc.wall[i] ? 1 : 0; distR = chamfer(m, sw, sh); }
   // height: a rounded swell inside the outline, lines and dark areas pressed in a little
   const hgt = new Float32Array(sn);
   for (let i = 0; i < sn; i++) {
+    if (lineArt) { if (inside[i]) hgt[i] = Rs * (domeF(dist[i] / Rs) * 0.8 + detail * 0.55 * domeF(distR[i] / (Rs * 0.45))); continue; }
     if (!al[i]) continue;
-    // rounds steeply at the outline and keeps curving gently towards the middle (no flat top)
-    const t = dist[i] / Rs, dome = t < 1 ? Math.sqrt(1 - (1 - t) * (1 - t)) * 0.7 + t * 0.3 : 1 + 0.3 * Math.sqrt(t - 1);
-    hgt[i] = Rs * (dome * Math.min(1, al[i] * 2) + detail * 0.18 * (lu[i] - 1));
+    hgt[i] = Rs * (domeF(dist[i] / Rs) * Math.min(1, al[i] * 2) + detail * 0.18 * (lu[i] - 1));
   }
   // smoothing also melts the ridges a distance field has along a shape's middle
   const sr = Math.round(1 + (0.1 + (p.soft ?? 30) / 100 * 0.4) * Rs);
   boxBlur(hgt, sw, sh, sr); boxBlur(hgt, sw, sh, sr); boxBlur(hgt, sw, sh, Math.max(1, sr >> 1));
-  for (let i = 0; i < sn; i++) if (!al[i]) hgt[i] = 0;
+  for (let i = 0; i < sn; i++) if (lineArt ? !inside[i] : !al[i]) hgt[i] = 0;
+  const insF = new Float32Array(sn); for (let i = 0; i < sn; i++) insF[i] = inside[i];
   // slopes on the small grid (in full-size pixel units: heights were scaled by sc too)
   const gxA = new Float32Array(sn), gyA = new Float32Array(sn);
   for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
@@ -91,8 +140,11 @@ export function runLighting(d, p, w, h) {
   const pw = 6 + shine * 40, flatSpec = Math.pow(Hz, pw);
   const [lr, lg, lb] = hex(p.light);
   const cr = lr / 255, cg = lg / 255, cb = lb / 255;
+  const SH = [28, 22, 48]; // shadow colour painted into line art's empty insides (cool, dark)
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = y * w + x, a = d[i * 4 + 3]; if (!a) continue;
+    const i = y * w + x, o = i * 4, a = d[o + 3];
+    const ins = lineArt && sample(insF, x, y) >= 0.5;
+    if (!a && !ins) continue;
     const gx = sample(gxA, x, y), gy = sample(gyA, x, y);
     let nx = -gx, ny = -gy, nz = 1; const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
     // facing the viewer = as painted; turned to the light = brighter; turned away = shadow
@@ -103,8 +155,23 @@ export function runLighting(d, p, w, h) {
     // the light's colour tints what it reaches (more on the lit side), never the shadows
     const lit = Math.max(0, Math.min(1, (shade - 0.6) * 1.5)) * 0.6;
     const tr = 1 + (cr - 1) * lit, tg = 1 + (cg - 1) * lit, tb = 1 + (cb - 1) * lit;
-    const o = i * 4;
-    const r2 = d[o] * shade * tr + spec * cr, g2 = d[o + 1] * shade * tg + spec * cg, b2 = d[o + 2] * shade * tb + spec * cb;
-    d[o] += (r2 - d[o]) * strength; d[o + 1] += (g2 - d[o + 1]) * strength; d[o + 2] += (b2 - d[o + 2]) * strength;
+    let r2 = d[o] * shade * tr + spec * cr, g2 = d[o + 1] * shade * tg + spec * cg, b2 = d[o + 2] * shade * tb + spec * cb;
+    r2 = d[o] + (r2 - d[o]) * strength; g2 = d[o + 1] + (g2 - d[o + 1]) * strength; b2 = d[o + 2] + (b2 - d[o + 2]) * strength;
+    if (ins && a < 255) {
+      // the light / shadow under the lines: shadow paints the cool dark colour, light the
+      // light's colour, each as see-through as it is faint; the line (if any) stays on top
+      let sr, sg, sb, sa;
+      if (shade < 1) { sr = SH[0]; sg = SH[1]; sb = SH[2]; sa = Math.min(0.9, (1 - shade) * 0.95); }
+      else { sr = lr; sg = lg; sb = lb; sa = Math.min(0.85, (shade - 1) * 1.3 + spec / 255 * 0.8); }
+      sa *= strength;
+      const la = a / 255, oa = la + sa * (1 - la);
+      if (oa > 0) {
+        d[o] = (r2 * la + sr * sa * (1 - la)) / oa; d[o + 1] = (g2 * la + sg * sa * (1 - la)) / oa; d[o + 2] = (b2 * la + sb * sa * (1 - la)) / oa;
+        if (!a) { d[o] = sr; d[o + 1] = sg; d[o + 2] = sb; }
+        d[o + 3] = oa * 255;
+      }
+      continue;
+    }
+    d[o] = r2; d[o + 1] = g2; d[o + 2] = b2;
   }
 }

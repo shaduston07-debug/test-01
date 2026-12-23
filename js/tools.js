@@ -676,7 +676,7 @@ export const ADJUSTMENTS = {
   // a light on a flat drawing (see lighting.js); its direction / colour come from the light pad
   lighting: {
     name: 'Lighting', hidden: true, full: true,
-    params: [['strength', 'Strength', 0, 100, 100, 1], ['depth', 'Depth (how rounded)', 0, 100, 35, 1], ['detail', 'Line detail', 0, 100, 40, 1], ['soft', 'Softness', 0, 100, 30, 1], ['shadows', 'Shadows', 0, 100, 60, 1], ['shine', 'Shine', 0, 100, 25, 1]],
+    params: [['strength', 'Strength', 0, 100, 100, 1], ['depth', 'Depth (how rounded)', 0, 100, 35, 1], ['detail', 'Line detail', 0, 100, 40, 1], ['soft', 'Softness', 0, 100, 30, 1], ['shadows', 'Shadows', 0, 100, 60, 1], ['shine', 'Shine', 0, 100, 25, 1], ['gaps', 'Close gaps in line art', 0, 100, 30, 1]],
     run(d, p, w, h) { runLighting(d, p, w, h); },
   },
   gradientMap: {
