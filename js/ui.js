@@ -1623,11 +1623,45 @@ export function openAdjustments(app, anchor) {
   app.finishTransient();
   const body = h('div');
   body.append(menuItem('adjust', 'Filters (one-tap looks)…', () => { closePopover(); setTimeout(() => openFilters(app, anchor), 0); }));
+  body.append(menuItem('adjust', 'Lighting (light the drawing like a 3D model)…', () => openAdjust(app, 'lighting', anchor)));
   body.append(menuItem('adjust', 'Liquify', () => { closePopover(); app.setTool('liquify'); }));
   body.append(menuItem('adjust', 'Outline', () => { closePopover(); setTimeout(() => openOutline(app, anchor), 0); }));
   body.append(menuItem('adjust', 'Colouring stacks (layer presets)', () => { closePopover(); setTimeout(() => openStacks(app, anchor), 0); }));
   for (const [k, a] of Object.entries(ADJUSTMENTS)) if (!a.hidden) body.append(menuItem('adjust', a.name, () => openAdjust(app, k, anchor)));
   openPopover(anchor, { title: 'Adjustments', body, width: 330 });
+}
+
+// Lighting: a round pad — drag the light around it (its direction), nearer the middle = higher
+// above the page; and the light's colour. Remembered for next time.
+function lightPad(params, run) {
+  const saved = store.prefs.get('light2d', { az: 225, el: 40, light: '#fff4e0' });
+  Object.assign(params, { az: saved.az, el: saved.el, light: saved.light || saved.color || '#fff4e0' });
+  const S = 150, c = h('canvas', { width: S * 2, height: S * 2, style: { width: S + 'px', height: S + 'px', touchAction: 'none', borderRadius: '50%', display: 'block' } });
+  const x = c.getContext('2d');
+  const draw = () => {
+    const R = S, cx = S, cy = S;
+    x.clearRect(0, 0, S * 2, S * 2);
+    const az = params.az * Math.PI / 180, rr = (1 - params.el / 90) * (R - 16), lx = cx + Math.cos(az) * rr, ly = cy + Math.sin(az) * rr;
+    const g = x.createRadialGradient(lx, ly, 4, cx, cy, R);
+    g.addColorStop(0, '#f3f3f3'); g.addColorStop(1, '#3a3a3e');
+    x.fillStyle = g; x.beginPath(); x.arc(cx, cy, R - 2, 0, Math.PI * 2); x.fill();
+    x.strokeStyle = 'rgba(255,255,255,0.25)'; x.lineWidth = 2; x.beginPath(); x.arc(cx, cy, (R - 16) / 2, 0, Math.PI * 2); x.stroke();
+    x.fillStyle = params.light; x.strokeStyle = '#000'; x.lineWidth = 3; x.beginPath(); x.arc(lx, ly, 14, 0, Math.PI * 2); x.fill(); x.stroke();
+  };
+  const set = (e) => {
+    const r = c.getBoundingClientRect(), dx = (e.clientX - r.left) / r.width * 2 - 1, dy = (e.clientY - r.top) / r.height * 2 - 1;
+    const d = Math.min(1, Math.hypot(dx, dy) / ((S - 16) / S));
+    params.az = Math.round(Math.atan2(dy, dx) * 180 / Math.PI); params.el = Math.round(Math.max(3, Math.min(89, (1 - d) * 90)));
+    draw(); store.prefs.set('light2d', { az: params.az, el: params.el, light: params.light }); run();
+  };
+  let down = false;
+  c.addEventListener('pointerdown', (e) => { down = true; try { c.setPointerCapture(e.pointerId); } catch {} set(e); });
+  c.addEventListener('pointermove', (e) => { if (down) set(e); });
+  c.addEventListener('pointerup', () => { down = false; });
+  const col = h('input', { type: 'color', value: params.light });
+  col.oninput = () => { params.light = col.value; draw(); store.prefs.set('light2d', { az: params.az, el: params.el, light: params.light }); run(); };
+  draw();
+  return h('div', { class: 'light-pad' }, c, h('div', { class: 'light-pad-side' }, h('p', { class: 'hint' }, 'Drag the light around the pad. At the edge it skims the page (long shadows); in the middle it shines from above.'), h('label', { class: 'hint' }, 'Light colour ', col)));
 }
 
 // Gradient map editor: presets + editable colour stops (dark → light)
@@ -1796,6 +1830,7 @@ function openAdjust(app, key, anchor, init = {}) {
   if (T.length > 1) body.append(h('p', { class: 'hint' }, `Applies to the ${T.length} layers picked in the Layers panel (each stays its own layer).`));
   for (const [k, label, min, max, def, step] of adj.params) body.append(field(label, { min, max, step, value: def, fmt: (v) => (step < 1 ? (+v).toFixed(2) : Math.round(v)), onInput: (v) => { params[k] = v; run(); } }));
   if (key === 'gradientMap') { params.stops = store.prefs.get('gmapStops', GRADIENT_PRESETS[0].stops); body.append(gradientEditor(params, run)); }
+  if (key === 'lighting') body.prepend(lightPad(params, run));
   if (!adj.params.length) body.append(h('p', { class: 'hint' }, 'Preview shown on canvas.'));
   if (init.back) body.append(h('button', { class: 'small-btn', style: { marginTop: '8px' }, onclick: () => { cancel(); closePopover(); setTimeout(init.back, 0); } }, '‹ Other filters'));
   if (app.selection.active) body.append(h('p', { class: 'hint' }, 'Limited to the current selection.'));

@@ -1,6 +1,7 @@
 // Fill, selection, transform and pixel adjustments.
 import { makeCanvas, hexToRgb, clamp, emptyRect, growRect } from './util.js';
 import { runLook } from './looks.js';
+import { runLighting } from './lighting.js';
 
 // ───────── flood fill ─────────
 // Square max-filter of radius r, limited to box (x0,y0,x1,y1 inclusive) grown by r.
@@ -671,6 +672,12 @@ export const ADJUSTMENTS = {
   lineColor: {
     name: 'Change line color (uses current color)', params: [],
     run(d, p) { const [r, g, b] = hexToRgb(p.color); for (let i = 0; i < d.length; i += 4) { d[i] = r; d[i + 1] = g; d[i + 2] = b; } },
+  },
+  // a light on a flat drawing (see lighting.js); its direction / colour come from the light pad
+  lighting: {
+    name: 'Lighting', hidden: true, full: true,
+    params: [['strength', 'Strength', 0, 100, 100, 1], ['depth', 'Depth (how rounded)', 0, 100, 35, 1], ['detail', 'Line detail', 0, 100, 40, 1], ['soft', 'Softness', 0, 100, 30, 1], ['shadows', 'Shadows', 0, 100, 60, 1], ['shine', 'Shine', 0, 100, 25, 1]],
+    run(d, p, w, h) { runLighting(d, p, w, h); },
   },
   gradientMap: {
     name: 'Gradient Map',

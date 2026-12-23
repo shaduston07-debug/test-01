@@ -1097,3 +1097,7 @@ body.mode-animate.tl-collapsed #campad3d { bottom: calc(70px + var(--safe-b)); }
 .stack-edit .stack-blend { flex: 1; min-width: 0; height: 32px; border-radius: 8px; background: rgba(255,255,255,0.08); color: inherit; border: 0; padding: 0 8px; }
 .stack-edit .stack-edit-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .stack-edit > .small-btn, .stack-edit div > .small-btn { margin-top: 8px; }
+
+.light-pad { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
+.light-pad-side { flex: 1; min-width: 0; }
+.light-pad-side input[type=color] { width: 40px; height: 28px; vertical-align: middle; }

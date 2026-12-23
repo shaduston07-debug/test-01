@@ -1,0 +1,110 @@
+// Lighting for flat layers: a light shining on a drawing as if it had form.
+// The drawing's shape is guessed from the picture itself: inside its outline it swells into a
+// rounded form (deeper the farther from the edge, up to "Depth"), and its lines and darker
+// areas sink in a little ("Line detail"), so strokes catch the light too. That height field is
+// lit from the light's direction like the 3D models: the side facing the light brightens, the
+// far side falls into shadow, and a shiny highlight can sit on the curves. Flat areas facing the
+// viewer keep their own colours.
+// p: { strength 0–100, depth 0–100, detail 0–100, soft 0–100, shadows 0–100, shine 0–100,
+//      az (degrees, 0 = from the right, 90 = from below), el (degrees above the page), light '#rrggbb' (the light's colour) }
+
+const hex = (c) => { const m = /^#?([0-9a-f]{6})$/i.exec(c || ''); const n = m ? parseInt(m[1], 16) : 0xffffff; return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+
+// in-place box blur of a Float32Array (w × h), radius r, horizontal then vertical
+function boxBlur(src, w, h, r) {
+  if (r < 1) return;
+  const tmp = new Float32Array(src.length), k = 1 / (2 * r + 1);
+  for (let y = 0; y < h; y++) {
+    const o = y * w; let acc = 0;
+    for (let x = -r; x <= r; x++) acc += src[o + Math.min(w - 1, Math.max(0, x))];
+    for (let x = 0; x < w; x++) {
+      tmp[o + x] = acc * k;
+      acc += src[o + Math.min(w - 1, x + r + 1)] - src[o + Math.max(0, x - r)];
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let acc = 0;
+    for (let y = -r; y <= r; y++) acc += tmp[Math.min(h - 1, Math.max(0, y)) * w + x];
+    for (let y = 0; y < h; y++) {
+      src[y * w + x] = acc * k;
+      acc += tmp[Math.min(h - 1, y + r + 1) * w + x] - tmp[Math.max(0, y - r) * w + x];
+    }
+  }
+}
+
+export function runLighting(d, p, w, h) {
+  const n = w * h; if (!n) return;
+  const strength = (p.strength ?? 100) / 100; if (strength <= 0) return;
+  const R = Math.max(2, ((p.depth ?? 35) / 100) * Math.min(w, h) * 0.22);
+  const detail = (p.detail ?? 40) / 100, shadows = (p.shadows ?? 60) / 100, shine = (p.shine ?? 25) / 100;
+  // the form is smooth, so it is worked out on a smaller copy (≤ ~0.4 MP) and read back with
+  // bilinear sampling; only the lighting itself runs per full-size pixel
+  const sc = Math.min(1, Math.sqrt(4e5 / n)), sw = Math.max(1, Math.round(w * sc)), sh = Math.max(1, Math.round(h * sc)), sn = sw * sh;
+  const fx = w / sw, fy = h / sh, Rs = R * sc;
+  const al = new Float32Array(sn), lu = new Float32Array(sn);
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+    // box-average the full-size pixels this small one covers
+    const x0 = Math.floor(x * fx), x1 = Math.max(x0 + 1, Math.floor((x + 1) * fx)), y0 = Math.floor(y * fy), y1 = Math.max(y0 + 1, Math.floor((y + 1) * fy));
+    let a = 0, l = 0, c = 0;
+    for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) { const o = (yy * w + xx) * 4, aa = d[o + 3]; a += aa; l += (d[o] * 0.299 + d[o + 1] * 0.587 + d[o + 2] * 0.114) * aa; c++; }
+    al[y * sw + x] = a / c / 255; lu[y * sw + x] = a ? l / a / 255 : 1;
+  }
+  // distance from each painted pixel to the nearest see-through one (two-pass chamfer)
+  const dist = new Float32Array(sn), BIG = 1e9, D2 = Math.SQRT2;
+  for (let i = 0; i < sn; i++) dist[i] = al[i] >= 0.5 ? BIG : 0;
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+    const i = y * sw + x; if (!dist[i]) continue;
+    dist[i] = Math.min(dist[i], x > 0 ? dist[i - 1] + 1 : 1, y > 0 ? dist[i - sw] + 1 : 1, x > 0 && y > 0 ? dist[i - sw - 1] + D2 : D2, x < sw - 1 && y > 0 ? dist[i - sw + 1] + D2 : D2);
+  }
+  for (let y = sh - 1; y >= 0; y--) for (let x = sw - 1; x >= 0; x--) {
+    const i = y * sw + x; if (!dist[i]) continue;
+    dist[i] = Math.min(dist[i], x < sw - 1 ? dist[i + 1] + 1 : 1, y < sh - 1 ? dist[i + sw] + 1 : 1, x < sw - 1 && y < sh - 1 ? dist[i + sw + 1] + D2 : D2, x > 0 && y < sh - 1 ? dist[i + sw - 1] + D2 : D2);
+  }
+  // height: a rounded swell inside the outline, lines and dark areas pressed in a little
+  const hgt = new Float32Array(sn);
+  for (let i = 0; i < sn; i++) {
+    if (!al[i]) continue;
+    // rounds steeply at the outline and keeps curving gently towards the middle (no flat top)
+    const t = dist[i] / Rs, dome = t < 1 ? Math.sqrt(1 - (1 - t) * (1 - t)) * 0.7 + t * 0.3 : 1 + 0.3 * Math.sqrt(t - 1);
+    hgt[i] = Rs * (dome * Math.min(1, al[i] * 2) + detail * 0.18 * (lu[i] - 1));
+  }
+  // smoothing also melts the ridges a distance field has along a shape's middle
+  const sr = Math.round(1 + (0.1 + (p.soft ?? 30) / 100 * 0.4) * Rs);
+  boxBlur(hgt, sw, sh, sr); boxBlur(hgt, sw, sh, sr); boxBlur(hgt, sw, sh, Math.max(1, sr >> 1));
+  for (let i = 0; i < sn; i++) if (!al[i]) hgt[i] = 0;
+  // slopes on the small grid (in full-size pixel units: heights were scaled by sc too)
+  const gxA = new Float32Array(sn), gyA = new Float32Array(sn);
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+    const i = y * sw + x;
+    gxA[i] = (hgt[y * sw + Math.min(sw - 1, x + 1)] - hgt[y * sw + Math.max(0, x - 1)]) * 0.5;
+    gyA[i] = (hgt[Math.min(sh - 1, y + 1) * sw + x] - hgt[Math.max(0, y - 1) * sw + x]) * 0.5;
+  }
+  const sample = (A, x, y) => {
+    const u = Math.max(0, Math.min(sw - 1, (x + 0.5) / fx - 0.5)), v = Math.max(0, Math.min(sh - 1, (y + 0.5) / fy - 0.5));
+    const x0 = u | 0, y0 = v | 0, x1 = Math.min(sw - 1, x0 + 1), y1 = Math.min(sh - 1, y0 + 1), a = u - x0, b = v - y0;
+    return (A[y0 * sw + x0] * (1 - a) + A[y0 * sw + x1] * a) * (1 - b) + (A[y1 * sw + x0] * (1 - a) + A[y1 * sw + x1] * a) * b;
+  };
+  // the light: its direction on the page and its height above it
+  const az = ((p.az ?? 225) * Math.PI) / 180, el = (Math.max(3, Math.min(89, p.el ?? 40)) * Math.PI) / 180;
+  const Lx = Math.cos(az) * Math.cos(el), Ly = Math.sin(az) * Math.cos(el), Lz = Math.sin(el);
+  let Hx = Lx, Hy = Ly, Hz = Lz + 1; { const l = Math.hypot(Hx, Hy, Hz); Hx /= l; Hy /= l; Hz /= l; }
+  const pw = 6 + shine * 40, flatSpec = Math.pow(Hz, pw);
+  const [lr, lg, lb] = hex(p.light);
+  const cr = lr / 255, cg = lg / 255, cb = lb / 255;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x, a = d[i * 4 + 3]; if (!a) continue;
+    const gx = sample(gxA, x, y), gy = sample(gyA, x, y);
+    let nx = -gx, ny = -gy, nz = 1; const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
+    // facing the viewer = as painted; turned to the light = brighter; turned away = shadow
+    // (relative to a flat patch, scaled so a low light doesn't blow out; soft both ways)
+    const dl = (nx * Lx + ny * Ly + nz * Lz - Lz) / Math.max(0.55, Lz);
+    const shade = dl >= 0 ? 1 + 0.45 * Math.tanh(dl * 1.4) * (0.5 + shadows * 0.5) : Math.max(0.12, 1 + Math.tanh(dl * 1.2) * 0.85 * shadows);
+    const spec = shine > 0 ? Math.max(0, Math.pow(Math.max(0, nx * Hx + ny * Hy + nz * Hz), pw) - flatSpec) * shine * 255 * 1.6 : 0;
+    // the light's colour tints what it reaches (more on the lit side), never the shadows
+    const lit = Math.max(0, Math.min(1, (shade - 0.6) * 1.5)) * 0.6;
+    const tr = 1 + (cr - 1) * lit, tg = 1 + (cg - 1) * lit, tb = 1 + (cb - 1) * lit;
+    const o = i * 4;
+    const r2 = d[o] * shade * tr + spec * cr, g2 = d[o + 1] * shade * tg + spec * cg, b2 = d[o + 2] * shade * tb + spec * cb;
+    d[o] += (r2 - d[o]) * strength; d[o + 1] += (g2 - d[o + 1]) * strength; d[o + 2] += (b2 - d[o + 2]) * strength;
+  }
+}
