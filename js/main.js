@@ -82,8 +82,6 @@ class App {
     this.brushes = [...DEFAULT_BRUSHES, ...IBIS_PRESETS];
     this.penSeen = store.prefs.get('penSeen', false);
     this.penHasPressure = store.prefs.get('penHasPressure', false);
-    // the Pencil's force from touch events, used when its pointer events carry no real pressure
-    this.useTouchForce = store.prefs.get('useTouchForce', false); this.touchF = null;
     this.flatStrokes = 0;
     this.doc = null;
     this.tools = this.makeTools();
@@ -605,21 +603,6 @@ class App {
     c.addEventListener('pointerup', (e) => this.onUp(e));
     c.addEventListener('pointercancel', (e) => this.onUp(e, true));
     c.addEventListener('pointerleave', () => { this.hover = null; this.requestRender('view'); });
-    // WebKit also reports the Pencil as a touch with its own force (Touch.force, touchType
-    // 'stylus'). Some iPad / web view combinations send pen pointer events with no real pressure
-    // (always 0, or a fixed 0.5), while the touch force still follows the Pencil: keep the latest
-    // one so strokes can use it (see penPressureOf)
-    const onT = (ev) => {
-      for (const t of ev.changedTouches) {
-        if (t.touchType !== 'stylus') continue;
-        const f = t.force;
-        if (!(f >= 0)) continue;
-        this.touchF = { f, t: ev.timeStamp };
-        if (f > 0 && ev.type === 'touchmove') { const st = this.touchStat || (this.touchStat = { n: 0, min: 1, max: 0 }); st.n++; st.min = Math.min(st.min, f); st.max = Math.max(st.max, f); }
-      }
-    };
-    c.addEventListener('touchstart', onT, { passive: true });
-    c.addEventListener('touchmove', onT, { passive: true });
     c.addEventListener('contextmenu', (e) => e.preventDefault());
     c.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     // stop iOS from turning gestures into page zoom / text selection
@@ -628,15 +611,6 @@ class App {
     window.addEventListener('keyup', (e) => { if (e.code === 'Space') this.spaceDown = false; });
   }
 
-  // the pressure of a pen event: its own, or the Pencil's touch force when the pointer events
-  // were found to carry none (and a touch sample is recent enough to belong to this event)
-  penPressureOf(e) {
-    let use = this.useTouchForce;
-    // first strokes: as soon as this stroke shows flat pointer pressure but a changing force
-    if (!use) { const st = this.penStat, ts = this.touchStat; use = !!(ts && ts.n >= 6 && ts.max - ts.min >= 0.01 && (!st || st.max - st.min < 0.01)); }
-    if (use && this.touchF && Math.abs(e.timeStamp - this.touchF.t) < 80) return this.touchF.f;
-    return e.pressure;
-  }
   // raw: optional {pressure, time} replacing the event's own values (see onMove)
   pt(e, raw, rect) {
     const r = rect || this.canvas.getBoundingClientRect();
@@ -645,7 +619,7 @@ class App {
     let pressure = 1, tilt = 0;
     if (e.pointerType === 'pen') {
       // iPadOS sometimes reports 0 pressure (pen-down, some coalesced samples): reuse the last real value
-      let pr = raw && raw.pressure != null ? raw.pressure : this.penPressureOf(e);
+      let pr = raw && raw.pressure != null ? raw.pressure : e.pressure;
       if (e.buttons && raw == null) this.notePenPressure(e.pressure);
       if (!(pr > 0)) pr = this.penPressure || 0.35;
       else if (e.buttons) this.penPressure = pr;
@@ -685,8 +659,7 @@ class App {
     const s = this.settings.pressureSource || 'auto';
     if (s !== 'auto') return s;
     const st = this.penStat;
-    const ts = this.touchStat;
-    return this.penHasPressure || (st && st.max - st.min >= 0.01) || (ts && ts.n >= 6 && ts.max - ts.min >= 0.01) ? 'pressure' : 'off';
+    return this.penHasPressure || (st && st.max - st.min >= 0.01) ? 'pressure' : 'off';
   }
   // per stroke, note whether the pen's pressure ever changes. Once a Pencil has shown real
   // pressure, Auto keeps using it (a few light, even strokes used to switch it off for good)
@@ -697,14 +670,8 @@ class App {
   endPenStat() {
     const st = this.penStat; this.penStat = null;
     if (!st) return;
-    const ts = this.touchStat; this.touchStat = null;
-    st.touch = ts; this.lastPenStat = st; // shown in Settings › Pencil
-    const varies = (x) => x && x.n >= 6 && x.max - x.min >= 0.01;
-    // the pointer events' pressure is flat (or missing) but the Pencil's touch force changes:
-    // use the touch force from now on (and back to the pointer pressure once that moves)
-    if (!varies(st) && varies(ts) && !this.useTouchForce) { this.useTouchForce = true; store.prefs.set('useTouchForce', true); }
-    else if (varies(st) && this.useTouchForce && !(ts && ts.n)) { this.useTouchForce = false; store.prefs.set('useTouchForce', false); }
-    if ((varies(st) || varies(ts)) && !this.penHasPressure) { this.penHasPressure = true; store.prefs.set('penHasPressure', true); }
+    this.lastPenStat = st; // shown in Settings › Pencil
+    if (st.n >= 6 && st.max - st.min >= 0.01 && !this.penHasPressure) { this.penHasPressure = true; store.prefs.set('penHasPressure', true); }
   }
   // simulated pressure from pen speed: slow = heavy, fast = light (screen px per ms)
   speedPressure(sx, sy, t) {
@@ -830,7 +797,7 @@ class App {
           // Apple Pencil samples between frames. Some arrive with no pressure or with the
           // frame's timestamp: fill those in from their neighbours so strokes stay even.
           const r = this.canvas.getBoundingClientRect(), n = list.length;
-          const ep = this.penPressureOf(e), p0 = prevPen || ep || 0.5, p1 = ep > 0 ? ep : p0;
+          const p0 = prevPen || e.pressure || 0.5, p1 = e.pressure > 0 ? e.pressure : p0;
           const t0 = this.lastMoveTime != null && this.lastMoveTime < e.timeStamp ? this.lastMoveTime : e.timeStamp - n * 4;
           let lastT = -Infinity;
           for (let j = 0; j < n; j++) {

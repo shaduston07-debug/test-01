@@ -1510,9 +1510,7 @@ export function openSettings(app) {
       h('p', { class: 'hint' }, (() => {
         const st = app.lastPenStat;
         if (!st) return 'Pencil check: draw a stroke on the canvas, then open this again.';
-        const ts = st.touch, tl = ts && ts.n ? Math.round(ts.min * 100) : null, th = ts && ts.n ? Math.round(ts.max * 100) : null;
-        if (app.useTouchForce && ts && th - tl >= 1) return `Pencil check ✓ the Pencil's pointer events carry no pressure on this iPad, so its touch force is used instead (last stroke ${tl}% to ${th}%). Line weight uses: ${app.pressureSource()}.`;
-        if (st.n === 0 && !(th - tl >= 1)) return `Pencil check: your last stroke sent no pressure at all (${st.zero} samples at 0). This Pencil may not sense pressure (Apple Pencil USB-C doesn’t) — pick Tilt or Speed above.`;
+        if (st.n === 0) return `Pencil check: your last stroke sent no pressure at all (${st.zero} samples at 0). This Pencil may not sense pressure (Apple Pencil USB-C doesn’t) — pick Tilt or Speed above.`;
         const lo = Math.round(st.min * 100), hi = Math.round(st.max * 100);
         return hi - lo < 1 ? `Pencil check: your last stroke sent the same pressure throughout (${lo}%). Press lighter and harder in one stroke to test.` : `Pencil check ✓ your last stroke sent pressure from ${lo}% to ${hi}%. Line weight uses: ${app.pressureSource()}.`;
       })())),
