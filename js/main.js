@@ -283,6 +283,11 @@ class App {
     $('#gal-backup').onclick = () => UI.backupDialog(this);
     $('#btn-points').innerHTML = ICONS.bookmark;
     $('#btn-points').onclick = () => UI.openPoints(this, $('#btn-points'));
+    // the size and Pencil pressure: MAX = the size is full pressure's line (lighter = thinner),
+    // BASE = the size is the lightest touch's line and pressing harder goes thicker
+    { const pm = $('#btn-pmode'); const show = () => { pm.textContent = this.settings.sizeMode === 'base' ? 'BASE' : 'MAX'; };
+      show(); pm.onclick = () => { this.settings.sizeMode = this.settings.sizeMode === 'base' ? 'max' : 'base'; this.applySettings(); show();
+        this.showHud(this.settings.sizeMode === 'base' ? 'Size = lightest touch · press harder to go thicker' : 'Size = full pressure · lighter goes thinner', 1800); }; }
     // hold the bookmark: save the current size + opacity as a point straight away
     { const bp = $('#btn-points'); let ht = null;
       bp.addEventListener('pointerdown', () => { clearTimeout(ht); ht = setTimeout(() => { bp._held = true; UI.quickSavePoint(this); }, 500); });
@@ -480,6 +485,15 @@ class App {
   }
   paintToolName() { return ['smudge', 'eraser'].includes(this.tool) ? this.tool : 'brush'; }
   sizeKey() { const t = this.paintToolName(); return t + ':' + this.brushFor(t).id; }
+  // the size a stroke is drawn with: in BASE mode (pen with pressure) the chosen size is the
+  // lightest touch, so the brush's full size is scaled up by its own pressure range
+  strokeSize(b, type) {
+    const s = this.getSize();
+    if (this.settings.sizeMode !== 'base' || type !== 'pen' || this.pressureSource() === 'off' || !b) return s;
+    const floor = clamp(this.settings.pressureFloor ?? 0.35, 0, 1);
+    const minF = Math.max(floor, 1 - (b.sizePressure || 0), b.minSize || 0);
+    return minF >= 0.999 ? s : Math.min(s / minF, Math.max(s, b.maxSize || s / minF));
+  }
   getSize() { const b = this.brushFor(this.paintToolName()); return clamp(this.sizes[this.sizeKey()]?.size ?? b.size, 1, b.maxSize); }
   getOpacity() { const b = this.brushFor(this.paintToolName()); return this.sizes[this.sizeKey()]?.opacity ?? b.opacity; }
   setSize(v) { const k = this.sizeKey(); this.sizes[k] = { ...this.sizes[k], size: v }; store.prefs.set('sizes', this.sizes); }
@@ -1474,7 +1488,7 @@ class App {
         const toolName = kind === 'paint' ? 'brush' : kind === 'erase' ? 'eraser' : 'smudge';
         if (kind === 'paint') app.noteColorUsed();
         app.engine.begin(target, app.brushFor(toolName), {
-          kind, color: app.color, size: app.getSize(), opacity: app.getOpacity(), symmetry: app.symmetry,
+          kind, color: app.color, size: app.strokeSize(app.brushFor(toolName), p.type), opacity: app.getOpacity(), symmetry: app.symmetry,
           selection: kind === 'paint' ? app.clipTrimMask(target.layer) : app.selection.active ? app.selection.mask : null, simTaper: p.type !== 'pen', viewZoom: app.view.zoom,
           steadyInk: kind === 'paint' && app.settings.steadyInk !== false, solidColor: app.settings.solidColor !== false, pressureFloor: clamp(app.settings.pressureFloor ?? 0.35, 0, 1), liftAmount: app.settings.liftAmount ?? (app.settings.liftEffects ? 1 : 0), blobAmount: app.settings.blobAmount ?? 0,
           onChange: () => app.changed(),
