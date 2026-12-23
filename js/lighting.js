@@ -120,45 +120,74 @@ export function runLighting(d, p, w, h) {
   const sr = Math.round(1 + (0.1 + (p.soft ?? 30) / 100 * 0.4) * Rs);
   boxBlur(hgt, sw, sh, sr); boxBlur(hgt, sw, sh, sr); boxBlur(hgt, sw, sh, Math.max(1, sr >> 1));
   for (let i = 0; i < sn; i++) if (lineArt ? !inside[i] : !al[i]) hgt[i] = 0;
-  const insF = new Float32Array(sn); for (let i = 0; i < sn; i++) insF[i] = inside[i];
-  // slopes on the small grid (in full-size pixel units: heights were scaled by sc too)
-  const gxA = new Float32Array(sn), gyA = new Float32Array(sn);
-  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
-    const i = y * sw + x;
-    gxA[i] = (hgt[y * sw + Math.min(sw - 1, x + 1)] - hgt[y * sw + Math.max(0, x - 1)]) * 0.5;
-    gyA[i] = (hgt[Math.min(sh - 1, y + 1) * sw + x] - hgt[Math.max(0, y - 1) * sw + x]) * 0.5;
-  }
   const sample = (A, x, y) => {
     const u = Math.max(0, Math.min(sw - 1, (x + 0.5) / fx - 0.5)), v = Math.max(0, Math.min(sh - 1, (y + 0.5) / fy - 0.5));
     const x0 = u | 0, y0 = v | 0, x1 = Math.min(sw - 1, x0 + 1), y1 = Math.min(sh - 1, y0 + 1), a = u - x0, b = v - y0;
     return (A[y0 * sw + x0] * (1 - a) + A[y0 * sw + x1] * a) * (1 - b) + (A[y1 * sw + x0] * (1 - a) + A[y1 * sw + x1] * a) * b;
   };
-  // the light: its direction on the page and its height above it
+  // the light: a sun (a direction: az around the page, el above it) or a lamp (a point over the
+  // canvas at lx, ly — 0–1 across / down — and lampH above it, fading with distance)
+  const lamp = p.kind === 'lamp';
   const az = ((p.az ?? 225) * Math.PI) / 180, el = (Math.max(3, Math.min(89, p.el ?? 40)) * Math.PI) / 180;
-  const Lx = Math.cos(az) * Math.cos(el), Ly = Math.sin(az) * Math.cos(el), Lz = Math.sin(el);
-  let Hx = Lx, Hy = Ly, Hz = Lz + 1; { const l = Math.hypot(Hx, Hy, Hz); Hx /= l; Hy /= l; Hz /= l; }
-  const pw = 6 + shine * 40, flatSpec = Math.pow(Hz, pw);
-  const [lr, lg, lb] = hex(p.light);
-  const cr = lr / 255, cg = lg / 255, cb = lb / 255;
-  const SH = [28, 22, 48]; // shadow colour painted into line art's empty insides (cool, dark)
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = y * w + x, o = i * 4, a = d[o + 3];
-    const ins = lineArt && sample(insF, x, y) >= 0.5;
-    if (!a && !ins) continue;
-    const gx = sample(gxA, x, y), gy = sample(gyA, x, y);
-    let nx = -gx, ny = -gy, nz = 1; const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
+  const sLx = Math.cos(az) * Math.cos(el), sLy = Math.sin(az) * Math.cos(el), sLz = Math.sin(el);
+  const lpx = (p.lx ?? 0.25) * sw, lpy = (p.ly ?? 0.25) * sh, lpz = ((p.lampH ?? 35) / 100) * Math.max(sw, sh) * 0.8 + 2, reach = Math.hypot(sw, sh) * 0.55;
+  const pw = 6 + shine * 40;
+  const [lr, lg, lb] = hex(p.light), cr = lr / 255, cg = lg / 255, cb = lb / 255;
+  const SH = hex(p.shadow || '#2c2450'), shM = Math.max(1, ...SH), SHn = SH.map((v) => v / shM); // shadow hue
+  const cast = (p.cast ?? 60) / 100, ao = (p.ao ?? 40) / 100;
+  // crease shadow: how far each cell sits below its surroundings
+  let cav = null;
+  if (ao > 0) { cav = Float32Array.from(hgt); const r = Math.max(2, Math.round(Rs * 0.35)); boxBlur(cav, sw, sh, r); boxBlur(cav, sw, sh, r); for (let i = 0; i < sn; i++) cav[i] = Math.max(0, cav[i] - hgt[i]); }
+  let maxH = 0; for (let i = 0; i < sn; i++) if (hgt[i] > maxH) maxH = hgt[i];
+  // shading (1 = as painted) and highlight for each cell; full-size pixels read them bilinearly
+  const SHD = new Float32Array(sn).fill(1), SPC = new Float32Array(sn);
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+    const i = y * sw + x; if (!inside[i] && !al[i]) continue;
+    const gx = (hgt[y * sw + Math.min(sw - 1, x + 1)] - hgt[y * sw + Math.max(0, x - 1)]) * 0.5;
+    const gy = (hgt[Math.min(sh - 1, y + 1) * sw + x] - hgt[Math.max(0, y - 1) * sw + x]) * 0.5;
+    let nx = -gx, ny = -gy, nz = 1; { const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l; }
+    let Lx = sLx, Ly = sLy, Lz = sLz, fall = 1, hdx = Math.cos(az), hdy = Math.sin(az), rise = Math.tan(el), tMax = 250;
+    if (lamp) {
+      const dx = lpx - x, dy = lpy - y, dz = lpz - hgt[i], D = Math.hypot(dx, dy), l = Math.hypot(dx, dy, dz);
+      Lx = dx / l; Ly = dy / l; Lz = dz / l; fall = 1 / (1 + (D / reach) ** 2);
+      hdx = D ? dx / D : 0; hdy = D ? dy / D : 0; rise = D ? dz / D : 1e9; tMax = Math.min(250, D);
+    }
     // facing the viewer = as painted; turned to the light = brighter; turned away = shadow
     // (relative to a flat patch, scaled so a low light doesn't blow out; soft both ways)
     const dl = (nx * Lx + ny * Ly + nz * Lz - Lz) / Math.max(0.55, Lz);
-    const shade = dl >= 0 ? 1 + 0.45 * Math.tanh(dl * 1.4) * (0.5 + shadows * 0.5) : Math.max(0.12, 1 + Math.tanh(dl * 1.2) * 0.85 * shadows);
-    const spec = shine > 0 ? Math.max(0, Math.pow(Math.max(0, nx * Hx + ny * Hy + nz * Hz), pw) - flatSpec) * shine * 255 * 1.6 : 0;
-    // the light's colour tints what it reaches (more on the lit side), never the shadows
-    const lit = Math.max(0, Math.min(1, (shade - 0.6) * 1.5)) * 0.6;
-    const tr = 1 + (cr - 1) * lit, tg = 1 + (cg - 1) * lit, tb = 1 + (cb - 1) * lit;
+    let shade = dl >= 0 ? 1 + 0.45 * Math.tanh(dl * 1.4) * (0.5 + shadows * 0.5) : Math.max(0.12, 1 + Math.tanh(dl * 1.2) * 0.85 * shadows);
+    let Hx = Lx, Hy = Ly, Hz = Lz + 1; { const l = Math.hypot(Hx, Hy, Hz); Hx /= l; Hy /= l; Hz /= l; }
+    let spec = shine > 0 ? Math.max(0, Math.pow(Math.max(0, nx * Hx + ny * Hy + nz * Hz), pw) - Math.pow(Hz, pw)) * shine * 255 * 1.6 : 0;
+    // cast shadow: walk towards the light over the form; a taller part in the way shades this
+    // spot (softer the farther away it is)
+    if (cast > 0 && rise < 1e8) {
+      const h0 = hgt[i] + 0.35 + Rs * 0.06; let vis = 1; // small bumps don't cast
+      for (let t = 1.5; t < tMax; t += 1 + t * 0.04) {
+        const ray = h0 + t * rise; if (ray > maxH) break;
+        const qx = (x + hdx * t + 0.5) | 0, qy = (y + hdy * t + 0.5) | 0;
+        if (qx < 0 || qy < 0 || qx >= sw || qy >= sh) break;
+        const occ = hgt[qy * sw + qx] - ray;
+        if (occ > 0) { vis = Math.min(vis, Math.max(0, 1 - occ / (0.8 + Rs * 0.08 + t * 0.12))); if (vis <= 0) break; }
+      }
+      shade *= 1 - cast * 0.7 * (1 - vis); spec *= vis;
+    }
+    if (lamp) { shade *= 0.5 + 0.7 * fall; spec *= fall; }
+    if (cav) shade *= 1 - ao * 0.6 * Math.min(1, cav[i] / (Rs * 0.1 + 0.5));
+    SHD[i] = shade; SPC[i] = spec;
+  }
+  const insF = new Float32Array(sn); for (let i = 0; i < sn; i++) insF[i] = inside[i];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const o = (y * w + x) * 4, a = d[o + 3];
+    const ins = lineArt && sample(insF, x, y) >= 0.5;
+    if (!a && !ins) continue;
+    const shade = sample(SHD, x, y), spec = sample(SPC, x, y);
+    // the light's colour tints what it reaches, the shadow colour what it doesn't
+    const lit = Math.max(0, Math.min(1, (shade - 0.6) * 1.5)) * 0.6, dk = Math.max(0, Math.min(1, 1 - shade)) * 0.6;
+    const tr = (1 + (cr - 1) * lit) * (1 + (SHn[0] - 1) * dk), tg = (1 + (cg - 1) * lit) * (1 + (SHn[1] - 1) * dk), tb = (1 + (cb - 1) * lit) * (1 + (SHn[2] - 1) * dk);
     let r2 = d[o] * shade * tr + spec * cr, g2 = d[o + 1] * shade * tg + spec * cg, b2 = d[o + 2] * shade * tb + spec * cb;
     r2 = d[o] + (r2 - d[o]) * strength; g2 = d[o + 1] + (g2 - d[o + 1]) * strength; b2 = d[o + 2] + (b2 - d[o + 2]) * strength;
     if (ins && a < 255) {
-      // the light / shadow under the lines: shadow paints the cool dark colour, light the
+      // line art: the light / shadow painted into the empty inside — the shadow colour or the
       // light's colour, each as see-through as it is faint; the line (if any) stays on top
       let sr, sg, sb, sa;
       if (shade < 1) { sr = SH[0]; sg = SH[1]; sb = SH[2]; sa = Math.min(0.9, (1 - shade) * 0.95); }
@@ -166,8 +195,8 @@ export function runLighting(d, p, w, h) {
       sa *= strength;
       const la = a / 255, oa = la + sa * (1 - la);
       if (oa > 0) {
-        d[o] = (r2 * la + sr * sa * (1 - la)) / oa; d[o + 1] = (g2 * la + sg * sa * (1 - la)) / oa; d[o + 2] = (b2 * la + sb * sa * (1 - la)) / oa;
         if (!a) { d[o] = sr; d[o + 1] = sg; d[o + 2] = sb; }
+        else { d[o] = (r2 * la + sr * sa * (1 - la)) / oa; d[o + 1] = (g2 * la + sg * sa * (1 - la)) / oa; d[o + 2] = (b2 * la + sb * sa * (1 - la)) / oa; }
         d[o + 3] = oa * 255;
       }
       continue;

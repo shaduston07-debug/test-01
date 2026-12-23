@@ -1634,34 +1634,50 @@ export function openAdjustments(app, anchor) {
 // Lighting: a round pad — drag the light around it (its direction), nearer the middle = higher
 // above the page; and the light's colour. Remembered for next time.
 function lightPad(params, run) {
-  const saved = store.prefs.get('light2d', { az: 225, el: 40, light: '#fff4e0' });
-  Object.assign(params, { az: saved.az, el: saved.el, light: saved.light || saved.color || '#fff4e0' });
-  const S = 150, c = h('canvas', { width: S * 2, height: S * 2, style: { width: S + 'px', height: S + 'px', touchAction: 'none', borderRadius: '50%', display: 'block' } });
+  const saved = store.prefs.get('light2d', {});
+  Object.assign(params, { az: saved.az ?? 225, el: saved.el ?? 40, light: saved.light || saved.color || '#fff4e0', shadow: saved.shadow || '#2c2450', kind: saved.kind || 'sun', lx: saved.lx ?? 0.25, ly: saved.ly ?? 0.25 });
+  const keep = () => store.prefs.set('light2d', { az: params.az, el: params.el, light: params.light, shadow: params.shadow, kind: params.kind, lx: params.lx, ly: params.ly });
+  const S = 150, c = h('canvas', { width: S * 2, height: S * 2, style: { width: S + 'px', height: S + 'px', touchAction: 'none', display: 'block' } });
   const x = c.getContext('2d');
   const draw = () => {
-    const R = S, cx = S, cy = S;
+    const R = S, cx = S, cy = S, lampK = params.kind === 'lamp';
+    c.style.borderRadius = lampK ? '14px' : '50%';
     x.clearRect(0, 0, S * 2, S * 2);
-    const az = params.az * Math.PI / 180, rr = (1 - params.el / 90) * (R - 16), lx = cx + Math.cos(az) * rr, ly = cy + Math.sin(az) * rr;
-    const g = x.createRadialGradient(lx, ly, 4, cx, cy, R);
+    let lx, ly;
+    if (lampK) { lx = 16 + params.lx * (S * 2 - 32); ly = 16 + params.ly * (S * 2 - 32); }
+    else { const az = params.az * Math.PI / 180, rr = (1 - params.el / 90) * (R - 16); lx = cx + Math.cos(az) * rr; ly = cy + Math.sin(az) * rr; }
+    const g = x.createRadialGradient(lx, ly, 4, lampK ? lx : cx, lampK ? ly : cy, lampK ? S * 1.6 : R);
     g.addColorStop(0, '#f3f3f3'); g.addColorStop(1, '#3a3a3e');
-    x.fillStyle = g; x.beginPath(); x.arc(cx, cy, R - 2, 0, Math.PI * 2); x.fill();
-    x.strokeStyle = 'rgba(255,255,255,0.25)'; x.lineWidth = 2; x.beginPath(); x.arc(cx, cy, (R - 16) / 2, 0, Math.PI * 2); x.stroke();
+    x.fillStyle = g;
+    if (lampK) x.fillRect(0, 0, S * 2, S * 2); else { x.beginPath(); x.arc(cx, cy, R - 2, 0, Math.PI * 2); x.fill(); x.strokeStyle = 'rgba(255,255,255,0.25)'; x.lineWidth = 2; x.beginPath(); x.arc(cx, cy, (R - 16) / 2, 0, Math.PI * 2); x.stroke(); }
     x.fillStyle = params.light; x.strokeStyle = '#000'; x.lineWidth = 3; x.beginPath(); x.arc(lx, ly, 14, 0, Math.PI * 2); x.fill(); x.stroke();
   };
   const set = (e) => {
-    const r = c.getBoundingClientRect(), dx = (e.clientX - r.left) / r.width * 2 - 1, dy = (e.clientY - r.top) / r.height * 2 - 1;
-    const d = Math.min(1, Math.hypot(dx, dy) / ((S - 16) / S));
-    params.az = Math.round(Math.atan2(dy, dx) * 180 / Math.PI); params.el = Math.round(Math.max(3, Math.min(89, (1 - d) * 90)));
-    draw(); store.prefs.set('light2d', { az: params.az, el: params.el, light: params.light }); run();
+    const r = c.getBoundingClientRect(), ux = (e.clientX - r.left) / r.width, uy = (e.clientY - r.top) / r.height;
+    if (params.kind === 'lamp') { params.lx = Math.max(0, Math.min(1, (ux * S * 2 - 16) / (S * 2 - 32))); params.ly = Math.max(0, Math.min(1, (uy * S * 2 - 16) / (S * 2 - 32))); }
+    else {
+      const dx = ux * 2 - 1, dy = uy * 2 - 1, d = Math.min(1, Math.hypot(dx, dy) / ((S - 16) / S));
+      params.az = Math.round(Math.atan2(dy, dx) * 180 / Math.PI); params.el = Math.round(Math.max(3, Math.min(89, (1 - d) * 90)));
+    }
+    draw(); keep(); run();
   };
   let down = false;
   c.addEventListener('pointerdown', (e) => { down = true; try { c.setPointerCapture(e.pointerId); } catch {} set(e); });
   c.addEventListener('pointermove', (e) => { if (down) set(e); });
   c.addEventListener('pointerup', () => { down = false; });
   const col = h('input', { type: 'color', value: params.light });
-  col.oninput = () => { params.light = col.value; draw(); store.prefs.set('light2d', { az: params.az, el: params.el, light: params.light }); run(); };
-  draw();
-  return h('div', { class: 'light-pad' }, c, h('div', { class: 'light-pad-side' }, h('p', { class: 'hint' }, 'Drag the light around the pad. At the edge it skims the page (long shadows); in the middle it shines from above.'), h('label', { class: 'hint' }, 'Light colour ', col)));
+  col.oninput = () => { params.light = col.value; draw(); keep(); run(); };
+  const scol = h('input', { type: 'color', value: params.shadow });
+  scol.oninput = () => { params.shadow = scol.value; keep(); run(); };
+  const hint = h('p', { class: 'hint' });
+  const kindBtns = ['sun', 'lamp'].map((k) => h('button', { class: 'pill' + (params.kind === k ? ' primary' : ''), 'data-kind': k, onclick: () => {
+    params.kind = k; for (const b of kindBtns) b.classList.toggle('primary', b.dataset.kind === k); showHint(); draw(); keep(); run();
+  } }, k === 'sun' ? 'Sun' : 'Lamp'));
+  const showHint = () => { hint.textContent = params.kind === 'lamp' ? 'The pad is your canvas: drag the lamp to where it shines from. It fades with distance; set its height below.' : 'Drag the sun around the pad. At the edge it skims the page (long shadows); in the middle it shines from above.'; };
+  showHint(); draw();
+  return h('div', { class: 'light-pad' }, c, h('div', { class: 'light-pad-side' },
+    h('div', { class: 'light-kind' }, ...kindBtns), hint,
+    h('div', { class: 'light-cols' }, h('label', { class: 'hint' }, 'Light', col), h('label', { class: 'hint' }, 'Shadow', scol))));
 }
 
 // Gradient map editor: presets + editable colour stops (dark → light)
