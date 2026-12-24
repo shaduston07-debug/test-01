@@ -159,7 +159,7 @@ export function endPreview(app) {
   const pv = app.stackPreview; if (!pv) return;
   app.stackPreview = null;
   const d = app.doc, keep = d.activeItem;
-  for (let i = d.items.length - 1; i >= 0; i--) if (pv.made.includes(d.items[i])) d.items.splice(i, 1);
+  for (let i = d.items.length - 1; i >= 0; i--) if (pv.made.includes(d.items[i]) || d.items[i]._preview) d.items.splice(i, 1);
   if (keep && !pv.made.includes(keep)) d.active = d.items.indexOf(keep);
   d.active = Math.max(0, Math.min(d.active, d.items.length - 1));
   app.requestRender();

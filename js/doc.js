@@ -750,6 +750,7 @@ export class Doc {
       anim: this.anim, webtoon: this.webtoon, created: this.created, folder: this.folder, timelapse: this.timelapse, projPalettes: this.projPalettes, persp: this.persp, last3D: this.last3D || null, layers: [], tracks: [],
     };
     for (const l of this.layers) {
+      if (l._preview) continue; // a colouring stack being previewed isn't saved
       const o = {}; for (const k of LAYER_PROPS) o[k] = l[k];
       if (l.type === 'raster' || l.type === '3d') o.png = blobFor(l.canvas); // encoded in parallel below
       if (l.type === 'raster' && l.borderErase && l.borderErase._used) o.bePng = blobFor(l.borderErase);

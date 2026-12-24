@@ -16,7 +16,10 @@ export function clearPicked() { if (pickedRef) pickedRef.clear(); }
 // ───────── structural undo ─────────
 const PROPS = ['type', 'name', 'visible', 'opacity', 'blend', 'alphaLock', 'clip', 'reference', 'panelMask', 'locked', 'groupId', 'collapsed', 'private', 'tint', 'tintShade', 'draft', 'express', 'border', 'borderWidth', 'borderColor', 'borderInner'];
 function captureStruct(doc) {
-  return { items: [...doc.items], props: doc.items.map((it) => Object.fromEntries(PROPS.map((k) => [k, it[k]]))), active: doc.active };
+  // a colouring stack's live preview layers are never part of the history (undo would bring them
+  // back as real layers that keep colouring the drawing)
+  const items = doc.items.filter((it) => !it._preview), act = doc.activeItem;
+  return { items, props: items.map((it) => Object.fromEntries(PROPS.map((k) => [k, it[k]]))), active: Math.max(0, act && !act._preview ? items.indexOf(act) : Math.min(doc.active, items.length - 1)) };
 }
 function restoreStruct(doc, s) {
   if (doc.mode === 'animate') doc.tracks = [...s.items]; else doc.layers = [...s.items];
