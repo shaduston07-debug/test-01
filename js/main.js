@@ -500,9 +500,16 @@ class App {
   setOpacity(v) { const k = this.sizeKey(); this.sizes[k] = { ...this.sizes[k], opacity: v }; store.prefs.set('sizes', this.sizes); }
   updateSliders() { this.sizeSlider && this.sizeSlider.sync(); this.opSlider && this.opSlider.sync(); this.onBrushValues && this.onBrushValues(); }
 
+  // the border eraser: the eraser takes the layer's border effect away instead of the drawing
+  setBorderEraser(on) {
+    this.borderEraser = !!on;
+    document.body.classList.toggle('border-eraser', this.borderEraser);
+    if (on && this.tool !== 'eraser') this.setTool('eraser');
+  }
   setTool(name, oneShot = false) {
     this.flushStroke();
     if (!this.tools[name]) return;
+    if (name !== 'eraser' && this.borderEraser) this.setBorderEraser(false);
     if (name !== this.tool) {
       this.finishTransient();
       const old = this.tools[this.tool];
@@ -1490,9 +1497,16 @@ class App {
         }
         if (!target.layer.visible) toast('Layer is hidden');
         const toolName = kind === 'paint' ? 'brush' : kind === 'erase' ? 'eraser' : 'smudge';
+        // border eraser: the eraser paints the layer's border mask (taking the border away there)
+        // instead of erasing the drawing
+        const beL = kind === 'erase' && app.borderEraser && target.layer.type === 'raster' && !target.cel ? target.layer : null;
+        if (kind === 'erase' && app.borderEraser && !beL) toast('The border eraser works on a raster layer');
+        if (beL && !beL.border) toast(`"${beL.name}" has no border effect — turn it on in the layer's options`);
         if (kind === 'paint') app.noteColorUsed();
-        app.engine.begin(target, app.brushFor(toolName), {
-          kind, color: app.color, size: app.strokeSize(app.brushFor(toolName), p.type), opacity: app.getOpacity(), symmetry: app.symmetry,
+        const tgt = beL ? { ...target, canvas: beL.ensureBorderErase(), layer: { ...beL, opacity: 1, blend: 'source-over', alphaLock: false }, borderMask: true } : target;
+        app.engine.begin(tgt, app.brushFor(toolName), {
+          ...(beL ? { kind: 'paint', color: '#000000', noFast: true } : {}),
+          kind: beL ? 'paint' : kind, color: beL ? '#000000' : app.color, size: app.strokeSize(app.brushFor(toolName), p.type), opacity: beL ? 1 : app.getOpacity(), symmetry: app.symmetry,
           selection: kind === 'paint' ? app.clipTrimMask(target.layer) : app.selection.active ? app.selection.mask : null, simTaper: p.type !== 'pen', viewZoom: app.view.zoom,
           steadyInk: kind === 'paint' && app.settings.steadyInk !== false, solidColor: app.settings.solidColor !== false, pressureFloor: clamp(app.settings.pressureFloor ?? 0.35, 0, 1), liftAmount: app.settings.liftAmount ?? (app.settings.liftEffects ? 1 : 0), blobAmount: app.settings.blobAmount ?? 0,
           onChange: () => app.changed(),

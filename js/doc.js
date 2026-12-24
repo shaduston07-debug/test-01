@@ -61,7 +61,7 @@ function tintOf(src, color, holder, key, shade) {
 // Clip Studio-style layer effects: expression colour (gray / monochrome) and a border (outline).
 // Like the tint they only change how the layer is shown; the pixels stay as painted.
 const hasFx = (it) => !!(it.tint || it.express === 'gray' || it.express === 'mono' || (it.border && it.borderWidth > 0));
-const fxKey = (it) => [it.tint, it.tintShade, it.express, it.border && it.borderWidth, it.border && it.borderColor, it.border && it.borderInner].join('|');
+const fxKey = (it) => [it.tint, it.tintShade, it.express, it.border && it.borderWidth, it.border && it.borderColor, it.border && it.borderInner, it.border && it.borderErase ? it.borderErase._ver || 0 : ''].join('|');
 let FILTER_OK = null;
 function grayInPlace(x, w, h, mono) {
   if (!mono) {
@@ -140,7 +140,8 @@ function outsideMask(src, g, holder) {
   holder._outT = performance.now();
   return m;
 }
-function fxOf(src, it, holder, key) {
+// erase: the border-eraser mask to use (a live stroke's preview while erasing), default the layer's
+function fxOf(src, it, holder, key, erase = it.borderErase) {
   let t = holder._fxC;
   if (!t || t.width !== src.width || t.height !== src.height) { t = holder._fxC = makeCanvas(src.width, src.height); holder._fxKey = null; }
   if (key != null && holder._fxKey === key) return t;
@@ -165,6 +166,8 @@ function fxOf(src, it, holder, key) {
       const m = key == null && holder._outM && performance.now() - (holder._outT || 0) < 300 ? holder._outM : outsideMask(t, g, holder);
       bx.globalCompositeOperation = 'destination-in'; bx.drawImage(m, 0, 0);
     }
+    // the border eraser: painted spots take the border away (the layer's own pixels stay)
+    if (erase) { bx.globalCompositeOperation = 'destination-out'; bx.drawImage(erase, 0, 0); }
     bx.globalCompositeOperation = 'source-over'; bx.drawImage(t, 0, 0);
     x.globalCompositeOperation = 'copy'; x.drawImage(b, 0, 0); x.globalCompositeOperation = 'source-over';
   }
@@ -294,6 +297,7 @@ export class Layer {
     this.border = !!o.border;               // border effect (outline)
     this.borderWidth = o.borderWidth ?? 4;
     this.borderColor = o.borderColor || '#ffffff';
+    this.borderErase = null;             // border eraser mask (made on first use): where the border is taken away
     if (this.type === '3d') { this.scene3d = o.scene3d || null; this.models = o.models || new Map(); }
     if (this.type === 'raster' || this.type === '3d') {
       this.canvas = makeCanvas(w, h);
@@ -306,6 +310,12 @@ export class Layer {
       this.borderColor = o.borderColor || '#111111';
     }
     if (this.type === 'balloons') this.balloons = o.balloons || [];
+  }
+  ensureBorderErase() {
+    const c = this.canvas;
+    if (!this.borderErase || this.borderErase.width !== c.width || this.borderErase.height !== c.height) this.borderErase = makeCanvas(c.width, c.height);
+    this.borderErase._used = true;
+    return this.borderErase;
   }
   get isRaster() { return this.type === 'raster'; }
   get hasPixels() { return this.type === 'raster' || this.type === '3d'; }
@@ -492,7 +502,9 @@ export class Doc {
       return { canvas, matrix, alpha, overlay: ov ? { ...ov, tint: it.tint, tintShade: it.tintShade } : null };
     }
     if (hasFx(it)) {
-      const canvas = pv ? fxOf(pv, it, pv, null) : fxOf(c, it, c, (c._ver || 0) + ':' + fxKey(it));
+      // erasing the border: the eraser's live stroke stands in for the mask while it is drawn
+      const pe = it.borderErase && preview ? preview(it.borderErase) : null;
+      const canvas = pe ? fxOf(c, it, c, null, pe) : pv ? fxOf(pv, it, pv, null) : fxOf(c, it, c, (c._ver || 0) + ':' + fxKey(it));
       return { canvas, matrix, alpha, overlay: ov ? { ...ov, fx: it } : null };
     }
     return { canvas: pv || c, matrix, alpha, overlay: ov };
@@ -740,6 +752,7 @@ export class Doc {
     for (const l of this.layers) {
       const o = {}; for (const k of LAYER_PROPS) o[k] = l[k];
       if (l.type === 'raster' || l.type === '3d') o.png = blobFor(l.canvas); // encoded in parallel below
+      if (l.type === 'raster' && l.borderErase && l.borderErase._used) o.bePng = blobFor(l.borderErase);
       if (l.type === '3d') { o.scene3d = l.scene3d; o.models = [...l.models.values()]; }
       if (l.type === 'frames') Object.assign(o, { panels: l.panels, border: l.border, borderColor: l.borderColor });
       if (l.type === 'balloons') o.balloons = l.balloons;
@@ -752,6 +765,7 @@ export class Doc {
     }
     // all layer PNGs encode at once across the worker cores
     await Promise.all([...out.layers, ...out.tracks.flatMap((t) => t.cels)].filter((x) => x.png).map(async (x) => { x.png = await x.png; }));
+    await Promise.all(out.layers.filter((x) => x.bePng).map(async (x) => { x.bePng = await x.bePng; }));
     return out;
   }
 
@@ -768,6 +782,7 @@ export class Doc {
         const img = await readImage(lo.png);
         if (img) { l.canvas.getContext('2d').drawImage(img.canvas, 0, 0); seedBlob(l.canvas, img.blob); } else (d.unreadable ||= []).push(l.name);
       }
+      if (l.type === 'raster' && lo.bePng) { const img = await readImage(lo.bePng); if (img) l.ensureBorderErase().getContext('2d').drawImage(img.canvas, 0, 0); }
       d.layers.push(l);
     }
     for (const to of o.tracks || []) {
@@ -793,6 +808,7 @@ export class Doc {
     const conv = async (x) => (x instanceof Blob ? await blobToDataURL(x) : x);
     for (const l of s.layers) {
       if (l.png) l.png = await conv(l.png);
+      if (l.bePng) l.bePng = await conv(l.bePng);
       if (l.models) l.models = await Promise.all(l.models.map(async (m) => ({ ...m, blob: await conv(m.blob) })));
     }
     for (const t of s.tracks) for (const c of t.cels) c.png = await conv(c.png);

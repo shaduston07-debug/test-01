@@ -659,6 +659,14 @@ function sheetBody(app, it, i, rerender, close, openBlend) {
         box.append(bw, h('div', { class: 'sheet-item static' }, h('span', { html: ICONS.panel || '' }), 'Border colour', bc));
         // off: the border goes around the outside of the drawing only, not along lines inside it
         box.append(toggle('Border on inner lines too', 'borderInner', () => { app.requestRender(); rerender(); }));
+        // border eraser: erase the border in spots (the line art itself stays)
+        const beOn = !!app.borderEraser && d.activeItem === it;
+        box.append(h('div', { class: 'sheet-item static' }, h('span', { html: ICONS.eraser || '' }), 'Border eraser',
+          h('button', { class: 'pill' + (beOn ? ' primary' : ''), onclick: () => { d.active = d.items.indexOf(it); app.setBorderEraser(!beOn); app.changed && app.changed(); rerender(); if (!beOn) { close && close(); toast('Border eraser on — erase where the border shouldn\u2019t be. Pick another tool to stop.', 3200); } } }, beOn ? 'On' : 'Off')));
+        if (it.borderErase && it.borderErase._used) box.append(item('undo', 'Restore erased border', () => {
+          const c = it.borderErase; withUndo(app.history, c, 'Restore border', (x) => x.clearRect(0, 0, c.width, c.height), () => app.changed());
+          app.changed(); rerender();
+        }));
       }
       box.append(section('Actions'));
     }
