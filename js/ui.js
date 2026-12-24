@@ -1515,6 +1515,7 @@ export function openSettings(app) {
         return hi - lo < 1 ? `Pencil check: your last stroke sent the same pressure throughout (${lo}%). Press lighter and harder in one stroke to test.` : `Pencil check ✓ your last stroke sent pressure from ${lo}% to ${hi}%. Line weight uses: ${app.pressureSource()}.`;
       })())),
     pressureCurveEditor(app, save),
+    field('Full size at (sensitivity)', { min: 0.2, max: 1, step: 0.01, value: s.pressureFull ?? 0.7, fmt: (v) => Math.round(v * 100) + '% pressure', onInput: (v) => { s.pressureFull = v; save(); } }),
     field('Lightest touch draws at', { min: 0, max: 0.8, step: 0.01, value: s.pressureFloor ?? 0.35, fmt: (v) => Math.round(v * 100) + '% of the size', onInput: (v) => { s.pressureFloor = v; save(); } }),
     h('p', { class: 'hint' }, 'Lower it for hairline tapers and very thin lines on a light touch; brushes with their own Minimum size keep it.'),
     switchRow('Solid colour (pressure changes size only)', s.solidColor !== false, (v) => { s.solidColor = v; save(); }),

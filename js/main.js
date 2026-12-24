@@ -661,6 +661,10 @@ class App {
   // strength — pressure is a bonus, never needed for a brush to look right.
   // the user's pressure curve (Settings › Pencil): raw Pencil pressure → brush pressure
   pressureMap(v) {
+    // sensitivity: this much pressure already counts as full (the size / save point); a normal
+    // firm press rarely reaches the Pencil's 100%
+    const full = Math.max(0.2, Math.min(1, this.settings.pressureFull ?? 0.7));
+    v = Math.min(1, v / full);
     const c = this.settings.pressureCurve;
     if (Array.isArray(c) && c.length === 4) {
       const key = c.join(',');
