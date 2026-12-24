@@ -166,6 +166,9 @@ export function endPreview(app) {
 }
 
 function addAsLayers(app, preset) {
+  // layers switched off (or on) in the Layers panel while previewing stay that way when applied
+  const pvm = app.stackPreview && app.stackPreview.made, n0 = preset.layers.length;
+  const vis = pvm && pvm.length >= n0 ? pvm.slice(0, n0).map((l) => l.visible) : null;
   endPreview(app);
   const d = app.doc, tg = targets(app);
   if (!tg.list.length && !tg.group) { toast('Pick a paint layer (or several in the Layers panel)'); return; }
@@ -183,6 +186,7 @@ function addAsLayers(app, preset) {
     const folder = anchor.type !== 'group' && !anchor.groupId ? new Layer(d.width, d.height, { type: 'group', name: `${preset.name} stack` }) : null;
     const gid = folder ? folder.id : anchor.type === 'group' ? null : anchor.groupId;
     const made = stackLayers(d, preset, gid, selMask(app));
+    if (vis) made.forEach((l, k) => { if (vis[k] === false) l.visible = false; });
     if (folder) for (let k = base; k < at; k++) items[k].groupId = folder.id;
     items.splice(at, 0, ...made);
     if (folder) items.splice(at + made.length, 0, folder);
