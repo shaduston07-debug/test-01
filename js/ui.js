@@ -104,7 +104,7 @@ function makeFloat(key, title, width, headBox, bodyEl, onClose, rect) {
     const top = clamp(y, 4, innerHeight - Math.min(hh, 120));
     win.style.top = top + 'px';
     // the whole window stays on screen; its contents scroll inside it
-    win.style.maxHeight = Math.max(220, innerHeight - top - 12) + 'px';
+    win.style.maxHeight = document.body.classList.contains('mode-animate') ? `max(260px, calc(${innerHeight - top - 12}px - var(--tl-h, 0px)))` : Math.max(220, innerHeight - top - 12) + 'px';
   };
   $('#overlay-ui').append(win);
   place(saved ? saved.x : rect.left, saved ? saved.y : rect.top);
