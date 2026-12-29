@@ -96,9 +96,11 @@ function bend(f, s, k, E, d, limitWrist) {
   const S = E.slice(4), [u, l, e] = CHAIN[E.slice(0, 4)].map((n) => n + S), pose = f.track[k], par = f.fig.joints[u].parent.name;
   if (!s.at[u] || !s.at[l] || !s.at[e] || !s.q[par]) return;
   const P0 = s.at[u], P1 = s.at[l], P2 = s.at[e], a = P0.distanceTo(P1), b = P1.distanceTo(P2), now = P2.distanceTo(P0), full = a + b;
-  const to = P2.clone().add(d).sub(P0), D = Math.max(Math.abs(a - b) * 1.02 + 0.12 * full, Math.min(Math.max(0.975 * full, now), to.length())), dir = to.normalize();
+  const from = P2.clone().sub(P0).normalize(), to = P2.clone().add(d).sub(P0), least = Math.min(Math.abs(a - b) * 1.02 + 0.12 * full, Math.max(now, 1e-4 * full)), gone = to.length(), D = Math.max(least, Math.min(Math.max(0.975 * full, now), gone));
+  // (a limb folded up tight has no clear direction: it keeps the one it had)
+  if (gone < 0.3 * full) to.addScaledVector(from, 0.3 * full - gone); const dir = to.normalize();
   // the elbow stays on the side it is on
-  let pole = P1.clone().sub(P0); pole.addScaledVector(dir, -pole.dot(dir));
+  let pole = P1.clone().sub(P0); pole.addScaledVector(from, -pole.dot(from)).applyQuaternion(new T.Quaternion().setFromUnitVectors(from, dir));
   // (nearly straight: an elbow points down and back, a knee to the front; a knee never bends backwards)
   const arm = E[0] === 'h', hint = (arm ? V(0, -1, -0.4) : V(0, 0, 1)).applyQuaternion(arm && s.q.chest ? s.q.chest : s.q.pelvis); hint.addScaledVector(dir, -hint.dot(dir));
   if (hint.length() > 0.05) {
@@ -161,7 +163,7 @@ export function* fitHeads(C, figs, fk, limitWrist, ft) {
   return figs;
 }
 
-const smooth = (a, sig) => { const W = Math.ceil(sig * 2.5), n = a.length; return a.map((_, k) => { const s = V(); let t = 0; for (let i = -W; i <= W; i++) { const g = Math.exp(-0.5 * (i / sig) ** 2); t += g; const v = a[k + i]; if (v && k + i < n) s.addScaledVector(v, g); } return s.divideScalar(t); }); };
+const smooth = (a, sig) => { const W = Math.ceil(sig * 2.5), n = a.length; return a.map((_, k) => { const s = V(); let t = 0; for (let i = -W; i <= W; i++) { if (k + i < 0 || k + i >= n) continue; const g = Math.exp(-0.5 * (i / sig) ** 2); t += g; const v = a[k + i]; if (v) s.addScaledVector(v, g); } return s.divideScalar(t); }); };
 
 // How much closer (or farther) the two should stand so that all contacts of the clip fit best:
 // [x, z] in the first one's units, each takes half
@@ -177,20 +179,26 @@ export function stepIn(C, figs, fk) {
 // Fits both tracks (changed in place). figs: [{ fig, track, shape, z, place }]; works in slices.
 // The way to a touch and back out of it takes as long as the limb's own pace allows: a slow hand
 // drifts there and lets go gently, a punch keeps its snap.
+const CAP = 0.09;
 function ease(d, at, H, ft) {
-  const n = d.length, rate = at.map((p, k) => { let v = 0, c = 0; for (let i = Math.max(1, k - 2); i <= Math.min(n - 1, k + 2); i++) { v += at[i].distanceTo(at[i - 1]); c++; } return (0.16 * H + 0.55 * v / c / ft) * ft; });
+  const n = d.length, rate = at.map((p, k) => { let v = 0, c = 0; for (let i = Math.max(1, k - 2); i <= Math.min(n - 1, k + 2); i++) { v += at[i].distanceTo(at[i - 1]); c++; } return (0.16 * H + Math.min(0.6 * H, 0.55 * v / c / ft)) * ft; });
   const run = (step0) => { const o = Array(n); for (let q = 0; q < n; q++) { const k = step0 > 0 ? q : n - 1 - q, was = o[k - step0]; if (!was || was.length() <= d[k].length()) { o[k] = d[k].clone(); continue; } const v = d[k].clone().sub(was), l = v.length(); o[k] = l > rate[k] ? was.clone().addScaledVector(v, rate[k] / l) : d[k].clone(); } return o; };
   const a = run(1), b = run(-1); return smooth(a.map((v, k) => { const x = v.length() ** 4, y = b[k].length() ** 4; return x + y > 1e-20 ? v.multiplyScalar(x / (x + y)).addScaledVector(b[k], y / (x + y)) : v; }), Math.max(0.6, 0.035 / ft));
 }
 export function* fit(C, figs, fk, limitWrist, ft) {
-  const n = Math.min(C.length, ...figs.map((f) => f.track.length)), sig = Math.max(0.8, 0.05 / ft), got = {};
+  const n = Math.min(C.length, ...figs.map((f) => f.track.length)), sig = Math.max(0.8, 0.05 / ft), was0 = {};
   for (let pass = 0; pass < 3; pass++) {
     const want = {};
     for (let k = 0; k < n; k++) {
       if (!C[k].length) continue; for (const f of figs) { f.now = stand(f, k, fk); f.now.p = bodyPoints(f, f.now); }
       for (const c of C[k]) {
         const w = wish(c, figs[c.i], figs[1 - c.i]); if (!w) continue; const key = c.i + c.E, H = figs[c.i].fig.H, d = w.d.multiplyScalar(w.w * (1 - w.give) * (c.E[0] === 'f' ? 0.8 : 1)), lim = 0.2 * H, l = d.length();
-        (want[key] ||= Array(n).fill(null))[k] = l > lim ? d.multiplyScalar(lim / l) : d;
+        if (l > lim) d.multiplyScalar(lim / l);
+        // a touch far beyond this figure's reach is let go instead of lunged at; so is one right at the shoulder
+        const [u, m, e] = CHAIN[c.E.slice(0, 4)].map((j) => figs[c.i].now.at[j + c.E.slice(4)]); if (u && m && e) { const far = e.clone().add(d).distanceTo(u) / (u.distanceTo(m) + m.distanceTo(e)); d.multiplyScalar((1 - step(far, 1.02, 1.3)) * step(far, 0.12, 0.4)); }
+        // and no hand is carried far from where the recording has it
+        if (e) { const o = ((was0[key] ||= [])[k] ||= e.clone()), all = e.clone().add(d).sub(o), t = all.length() / H; if (t > 0.13) d.copy(all.multiplyScalar((0.13 + CAP * (1 - Math.exp((0.13 - t) / CAP))) / t)).add(o).sub(e); }
+        (want[key] ||= Array(n).fill(null))[k] = d;
       }
       if (k % 12 === 11) yield;
     }
@@ -206,13 +214,19 @@ export function* fit(C, figs, fk, limitWrist, ft) {
 // Two hands on one hilt: where they were held together, the left one closes round the same hilt below
 // the right one, and both turn so the blade runs in line with them.
 export function* hilt(f, fk, bladeAxis, limitWrist, ft) {
-  const n = f.track.length, H = f.fig.H, d = [], w = [], sm = Math.max(1, 0.05 / ft), W = Math.ceil(sm * 2.5);
-  for (let k = 0; k < n; k++) { const p = bodyPoints(f, stand(f, k, fk)), v = p.$palmR && p.$palmL ? p.$palmR.clone().sub(p.$palmL) : V(1, 0, 0), l = v.length(); d.push(v); w.push(1 - step(l, 0.1 * H, 0.17 * H)); if (k % 16 === 15) yield; }
+  const n = f.track.length, H = f.fig.H, d = [], w = [], ax = [], sm = Math.max(1, 0.07 / ft), W = Math.ceil(sm * 2.5);
+  for (let k = 0; k < n; k++) { const s0 = stand(f, k, fk), p = bodyPoints(f, s0); ax.push(bladeAxis(f.fig, 'R').applyQuaternion(s0.q.handR)); const v = p.$palmR && p.$palmL ? p.$palmR.clone().sub(p.$palmL) : V(1, 0, 0), l = v.length(); d.push(v); w.push(1 - step(l, 0.1 * H, 0.17 * H)); if (k % 16 === 15) yield; }
+  // (held together for a while, not just passing by; the hand comes to the hilt and leaves it gently)
+  const R = Math.round(0.14 / ft), over = (a, f2) => a.map((_, k) => { let x = a[k]; for (let i = -R; i <= R; i++) { const v = a[k + i]; if (v !== undefined) x = f2(x, v); } return x; });
+  const held = over(over(w, Math.min), Math.max); for (let k = 0; k < n; k++) w[k] = Math.min(w[k], held[k]);
   if (!w.some((x) => x > 0.3)) return f;
+  const sw = Math.max(1, 0.1 / ft), WW = Math.ceil(sw * 2.5), by1 = w.map((_, k) => { let a = 0, t = 0; for (let i = -WW; i <= WW; i++) { const v = w[k + i]; if (v === undefined) continue; const e = Math.exp(-0.5 * (i / sw) ** 2); a += v * e; t += e; } return a / t; });
   const turn = (k, S, dir, by) => { const s = stand(f, k, fk), h = 'hand' + S, now = bladeAxis(f.fig, S).applyQuaternion(s.q[h]), q = new T.Quaternion().slerp(new T.Quaternion().setFromUnitVectors(now, dir), by).multiply(s.q[h]); f.track[k][h] = limitWrist(s.q['elbow' + S].clone().invert().multiply(q), S, f.fig).toArray(); };
   for (let k = 0; k < n; k++) {
-    const v = V(); let t = 0, a = 0; for (let i = -W; i <= W; i++) { const j = Math.max(0, Math.min(n - 1, k + i)), e = Math.exp(-0.5 * (i / sm) ** 2); v.addScaledVector(d[j], e * (0.05 + w[j])); a += w[j] * e; t += e; }
-    const by = a / t; if (by < 0.01 || v.length() < 0.005 * H) continue; v.normalize();
+    const v = V(), g = V(); let t = 0; for (let i = -W; i <= W; i++) { const j = Math.max(0, Math.min(n - 1, k + i)), e = Math.exp(-0.5 * (i / sm) ** 2); v.addScaledVector(d[j], e * (0.05 + w[j])); g.addScaledVector(ax[j], e); t += e * (0.05 + w[j]); }
+    // the line from hand to hand, never against the way the right fist holds the blade
+    v.divideScalar(t); if (g.length() > 1e-6) { g.normalize(); v.addScaledVector(g, 0.03 * H - Math.min(0, v.dot(g))); }
+    const by = by1[k]; if (by < 0.01 || v.length() < 0.005 * H) continue; v.normalize();
     turn(k, 'R', v, by);
     let s = stand(f, k, fk), p = bodyPoints(f, s); const line = bladeAxis(f.fig, 'R').applyQuaternion(s.q.handR);
     for (let i = 0; i < 2; i++) { bend(f, s, k, 'handL', p.$palmR.clone().addScaledVector(line, -0.062 * H).sub(p.$palmL).multiplyScalar(by), limitWrist); turn(k, 'L', line, by); s = stand(f, k, fk); p = bodyPoints(f, s); }
@@ -224,4 +238,30 @@ export function* hilt(f, fk, bladeAxis, limitWrist, ft) {
 export function miss(C, figs, fk) {
   let s = 0, W = 0; for (let k = 0; k < C.length; k += 2) { if (!C[k].length || figs.some((f) => !f.track[k])) continue; for (const f of figs) { f.now = stand(f, k, fk); f.now.p = bodyPoints(f, f.now); } for (const c of C[k]) { const w = wish(c, figs[c.i], figs[1 - c.i]); if (w) { s += w.d.length() / figs[c.i].fig.H * w.w; W += w.w; } } }
   return W ? s / W : 0;
+}
+// Last of all: where a correction makes a limb jerk and the recording does not, the correction (not
+// the recording) is spread over the frames around it.
+export function* calm(f, raw, fk) {
+  const n = f.track.length, H = f.fig.H; if (n < 8) return f;
+  const jerk = (P) => { const o = Array(n).fill(0); for (let k = 2; k < n - 1; k++) { const l = P[k + 1].clone().addScaledVector(P[k], -3).addScaledVector(P[k - 1], 3).sub(P[k - 2]).length() / H; for (const i of [k - 1, k]) o[i] = Math.max(o[i], l); } return o; };
+  const read = function* (trk) { const g = { ...f, track: trk }, P = {}; for (let k = 0; k < n; k++) { const at = stand(g, k, fk).at; for (const c in CHAIN) for (const S of ['L', 'R']) for (const j of CHAIN[c].slice(1)) if (at[j + S]) (P[j + S] ||= []).push(at[j + S]); if (k % 24 === 23) yield; } const J = {}; for (const j in P) if (P[j].length === n) J[j] = jerk(P[j]); return J; };
+  const was = yield* read(raw);
+  for (let it = 0; it < 4; it++) {
+    const now = yield* read(f.track); let any = false;
+    for (const c in CHAIN) for (const S of ['L', 'R']) {
+      const js = CHAIN[c].map((j) => j + S), w = Array(n).fill(0); let hit = false;
+      for (const j of js.slice(1)) if (now[j]) for (let k = 0; k < n; k++) if (now[j][k] > 0.045 && now[j][k] > was[j][k] * 1.15 + 0.01) { hit = true; for (let i = -6; i <= 6; i++) if (w[k + i] !== undefined) w[k + i] = Math.max(w[k + i], 1 - step(Math.abs(i), 3, 7)); }
+      if (!hit) continue; any = true; const sig = 1.4 + 0.5 * it, W = Math.ceil(2.5 * sig);
+      for (const j of js) {
+        if (!raw[0][j] || !f.track[0][j]) continue;
+        const d = raw.map((p, k) => new T.Quaternion(...p[j]).invert().multiply(new T.Quaternion(...f.track[k][j])));
+        for (let k = 0; k < n; k++) if (w[k] > 0) {
+          const s = [0, 0, 0, 0]; for (let i = -W; i <= W; i++) { const q = d[Math.max(0, Math.min(n - 1, k + i))], g = Math.exp(-0.5 * (i / sig) ** 2) * (q.dot(d[k]) < 0 ? -1 : 1); s[0] += q.x * g; s[1] += q.y * g; s[2] += q.z * g; s[3] += q.w * g; }
+          f.track[k] = { ...f.track[k], [j]: new T.Quaternion(...raw[k][j]).multiply(d[k].clone().slerp(new T.Quaternion(...s).normalize(), w[k])).toArray() };
+        }
+      }
+    }
+    if (!any) break; yield;
+  }
+  return f;
 }

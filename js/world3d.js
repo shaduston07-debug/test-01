@@ -106,19 +106,21 @@ export async function buildWeapon(kind) {
 }
 // how a held weapon sits in the hand: local offset in the hand joint (palm down, fingers along ±X
 // in the T-pose; a closed fist wraps around an axis along Z)
-export function gripTransform(side, grip, handLen) {
-  const x = side === 'L' ? 1 : -1;
-  const pos = [x * handLen * 0.42, -handLen * 0.1, 0];
-  // weapon +Y (blade) → hand +Z (forward out of the fist), its +Z (front) → −Y
-  const q = new T.Quaternion().setFromEuler(new T.Euler(Math.PI / 2, 0, 0));
+// Its handle runs through the fist, the top out at the thumb; its front (a blade's edge, an axe's head,
+// a gun's muzzle, the side of a bow that faces the target) points the way the fingers do.
+const FRONT_Z = new Set(['katana', 'bow', 'pistol', 'rifle', 'plasma']);
+export function gripTransform(side, kind, handLen) {
+  const x = side === 'L' ? 1 : -1, grip = WEAPONS[kind].grip, V3 = (a, b, c) => new T.Vector3(a, b, c);
+  const pos = [x * handLen * 0.42, -handLen * 0.1, 0], m = new T.Matrix4();
   if (grip === 'shield') {
     // strapped to the back of the forearm: top towards the elbow, face outwards (back of the hand)
     // across the forearm like real arm straps: the shield's long axis runs the thumb way
     pos[0] = -x * handLen * 0.85; pos[1] = -0.035; pos[2] = -0.1;
-    q.setFromRotationMatrix(new T.Matrix4().makeBasis(new T.Vector3(-1, 0, 0), new T.Vector3(0, 0, 1), new T.Vector3(0, 1, 0)));
-  }
-  if (grip === 'rifle') q.setFromEuler(new T.Euler(0, 0, 0));
-  return { pos, quat: q.toArray() };
+    m.makeBasis(V3(-1, 0, 0), V3(0, 0, 1), V3(0, 1, 0));
+  } else if (FRONT_Z.has(kind)) m.makeBasis(V3(0, x, 0), V3(0, 0, 1), V3(x, 0, 0));
+  else m.makeBasis(V3(x, 0, 0), V3(0, 0, 1), V3(0, -x, 0));
+  // swords and tools lean towards the fingers; guns and bows sit square in the fist
+  return { pos, quat: new T.Quaternion().setFromRotationMatrix(m).toArray(), lean: grip !== 'shield' && !/bow|pistol|rifle|plasma/.test(kind) };
 }
 
 // ───────── dystopian cities ─────────

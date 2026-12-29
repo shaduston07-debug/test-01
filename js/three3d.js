@@ -1312,10 +1312,10 @@ function motionRefresh() {
 }
 // ── two people: hands (and kicks) land where they landed in the recording ──
 // a weapon in a figure's hand, however its hands were modelled (a sword leans towards the fingers)
-function gripIn(fig, side, grip) {
-  const g = WD.gripTransform(side, grip, fig.H * 0.105), q = M.handTurn(fig, side); if (grip === 'shield' || grip === 'rifle') { g.pos = new T.Vector3(...g.pos).applyQuaternion(q).toArray(); g.quat = q.multiply(new T.Quaternion(...g.quat)).toArray(); return g; }
-  const lean = new T.Quaternion().setFromUnitVectors(new T.Vector3(0, 0, 1), M.bladeAxis(fig, side).applyQuaternion(q.clone().invert()));
-  return { pos: new T.Vector3(...g.pos).applyQuaternion(q).toArray(), quat: q.multiply(lean).multiply(new T.Quaternion(...g.quat)).toArray() };
+function gripIn(fig, side, kind) {
+  const g = WD.gripTransform(side, kind, fig.H * 0.105), q = M.handTurn(fig, side), own = new T.Quaternion(...g.quat);
+  if (g.lean) own.premultiply(new T.Quaternion().setFromUnitVectors(new T.Vector3(0, 0, 1), M.bladeAxis(fig, side).applyQuaternion(q.clone().invert())));
+  return { pos: new T.Vector3(...g.pos).applyQuaternion(q).toArray(), quat: q.multiply(own).toArray() };
 }
 const realSize = (e) => (e.data.scale || 1) * ((e.fig && e.fig.hk) || 1);
 const touchCache = new Map();
@@ -1331,6 +1331,7 @@ async function fitPair(C, ea, ta, pa, eb, tb, pb, ft, heads, stopped, grip) {
   if (heads && !(await M.inSlices(TC.fitHeads(C, figs, M.jointsOf, M.limitWrist, ft), stopped))) return null;
   if (!(await M.inSlices(TC.fit(C, figs, M.jointsOf, M.limitWrist, ft), stopped))) return null;
   if (grip) for (const f of figs) if (!(await M.inSlices(TC.hilt(f, M.jointsOf, M.bladeAxis, M.limitWrist, ft), stopped))) return null;
+  for (const [i, f] of figs.entries()) if (!(await M.inSlices(TC.calm(f, i ? tb : ta, M.jointsOf), stopped))) return null;
   return figs.map((f) => f.track);
 }
 const partnerOf = (e) => { const d = e.data.motion && e.data.motion.duo, x = d && d.mate && e._rt && e._rt.objs.get(d.mate); return x && x.fig && x.rig === 'human' && !x._preview && x.data.motion && x.data.motion.duo && x.data.motion.duo.mate === e.data.id ? x : null; };
@@ -3664,16 +3665,17 @@ export function tool3d(app) {
       };
       const gone = (id, files = []) => { for (const k of files) L.models.delete(k); const rt = runtimes.get(L), x = rt.objs.get(id); if (x) { x.node.removeFromParent(); rt.objs.delete(id); } L.scene3d.objects = L.scene3d.objects.filter((o) => o.id !== id); };
       // fists in a fight, hands closed round the hilt in a sword fight
-      const holds = (m) => m.hand || (m.group === 'Two people: fights' ? 'Fist' : m.group === SWORDS ? 'Grip' : undefined), SWORDS = 'Two people: sword fights';
-      // swords for a sword fight: one in each right hand (a figure that holds something keeps that)
+      const holds = (m) => m.hand || (m.group === 'Two people: fights' ? 'Fist' : m.group === SWORDS || m.prop ? 'Grip' : undefined), SWORDS = 'Two people: sword fights';
+      // what a motion is done with, hand by hand (a figure that already holds something there keeps it)
+      const PROPS = { sword: [['sword', 'R']], shield: [['roundshield', 'L'], ['sword', 'R']], shieldL: [['roundshield', 'L']], shieldR: [['roundshield', 'R']], pistol: [['pistol', 'R']], rifle: [['rifle', 'R']], bow: [['bow', 'L']], axe: [['axe', 'R']] }, propOf = (m) => PROPS[m.prop || (m.group === SWORDS ? 'sword' : '')];
       let blades = [], bladeSel = store.prefs.get('mocapSwords', 'fit');
       let bladeRun = 0;
       const bladesOut = () => { bladeRun++; for (const id of blades) gone(id); blades = []; };
       const bladesIn = async () => {
-        bladesOut(); if (!cur || cur.group !== SWORDS || !mate || bladeSel === 'none') return; const run = bladeRun, rt = runtimes.get(L), kind = bladeSel === 'fit' ? (/^sword|^struck|^cut down|^pushed|^low dodge/i.test(cur.title) ? 'katana' : 'longsword') : bladeSel;
-        for (const x of [e, mate.e]) {
-          if (L.scene3d.objects.some((o) => o.attach && o.attach.to === x.data.id && (o.attach.side === 'R' || o.attach.part === 'handR'))) continue;
-          const o = { id: uid(), kind: 'weapon', weapon: kind, name: WD.WEAPONS[kind].label, scale: +(x.fig.H / 1.72).toPrecision(4), color: '#cccccc', attach: { to: x.data.id, side: 'R' }, ...gripIn(x.fig, 'R', WD.WEAPONS[kind].grip) };
+        bladesOut(); const want = cur && propOf(cur); if (!want || (cur.duo && !mate) || bladeSel === 'none') return; const run = bladeRun, rt = runtimes.get(L), blade = bladeSel === 'fit' ? (cur.duo && /^sword |^struck|^cut down|^pushed|^low dodge/i.test(cur.title) ? 'katana' : 'longsword') : bladeSel;
+        for (const x of cur.duo ? [e, mate.e] : [e]) for (const [what, side] of want) {
+          if (L.scene3d.objects.some((o) => o.attach && o.attach.to === x.data.id && (o.attach.side === side || o.attach.part === 'hand' + side))) continue;
+          const kind = what === 'sword' ? blade : what, W = WD.WEAPONS[kind], o = { id: uid(), kind: 'weapon', weapon: kind, name: W.label, scale: +(x.fig.H / 1.72).toPrecision(4), color: '#cccccc', attach: { to: x.data.id, side }, ...gripIn(x.fig, side, kind) };
           L.scene3d.objects.push(o); blades.push(o.id); await buildObject(L, rt, o);
           if (run !== bladeRun) { gone(o.id); return; } // another choice came in meanwhile
         }
@@ -3739,7 +3741,7 @@ export function tool3d(app) {
             const w = await M.bvhTrackAsync(v2, mate.e.fig, { hand: holds(m), duo: share(mate.e) }, off); if (!w || off()) return; mate.track = mate.raw = w;
           }
           const had = m.duo ? null : motionTracks.get(motionKey(e, m)), t = had ? had.poses : await M.bvhTrackAsync(bvh, e.fig, { hand: holds(m), noFeet: !!m.noFeet, duo: m.duo ? share(e) : null }, off); if (!t || off()) return;
-          track = raw0 = t;
+          track = raw0 = t; if (!m.duo) await bladesIn(); if (off()) { if (closed) bladesOut(); return; }
           if (m.duo) {
             const C = await touchesOf(...(turned ? [m.duo, m.file] : [m.file, m.duo]), v, v2, e.fig, duo.yaw, off); if (!C || off()) return; const at0 = (x) => share(x).place;
             if (!m.heads) duo.meet = TC.stepIn(C, [asPair(e, t, at0(e)), asPair(mate.e, mate.raw, at0(mate.e))], M.jointsOf);
@@ -3749,7 +3751,7 @@ export function tool3d(app) {
           if (had) ready = t; beat = beatsOf(e, had || { poses: raw0, ft: bvh.frameTime }); punch = !m.duo && !!m.dyn && HARD.has(m.group); if (m.duo) { const b2 = beatsOf(mate.e, { poses: mate.raw, ft: bvh.frameTime }); beat = { from: Math.min(beat.from, b2.from), to: Math.max(beat.to, b2.to), tm: null }; } punchRow.style.display = goRow.style.display = m.duo ? 'none' : ''; punchRow.querySelector('.switch').classList.toggle('on', punch);
         } catch (err) { console.warn('motion', err); toast('Could not load this motion: ' + err.message, 4000); return; }
         go = false; if (!m.duo) go = pathOf({ poses: track }, cut()).size < 1.3; goRow.querySelector('.switch').classList.toggle('on', go);
-        mateRow.style.display = m.duo ? '' : 'none'; bladeRow.style.display = m.group === SWORDS ? '' : 'none'; if (m.duo) mateMenu();
+        mateRow.style.display = m.duo ? '' : 'none'; bladeRow.style.display = propOf(m) ? '' : 'none'; if (m.duo) mateMenu();
         k = 0; player.style.display = ''; title.textContent = m.title; show();
         // plays as soon as the arms are sorted out, which is a moment; a slow device starts without
         if (!ready) await Promise.race([prepare(), new Promise((r) => setTimeout(r, 900))]); if (!off() && !timer) { show(); play(); }
@@ -3785,7 +3787,7 @@ export function tool3d(app) {
       const again = async (fn) => { if (!cur || !cur.duo || changing) return; changing = true; mateRow.classList.add('busy'); stop(); fn(); try { await pick(cur); } finally { changing = false; mateRow.classList.remove('busy'); } }; let changing = false;
       mateSelect.onchange = () => again(() => { mateOut(); mateSel = mateSelect.value; if (!mateSel.startsWith('o:')) store.prefs.set('mocapMate', mateSel); });
       const mateRow = h('div', { class: 'mocap-ctl mocap-mate', style: { display: 'none' } }, h('span', {}, 'Second figure'), mateSelect, h('button', { class: 'small-btn', title: 'The two figures trade parts', onclick: () => again(() => { swap = !swap; }) }, '⇄ Swap parts'));
-      const bladeSelect = h('select', { class: 'text-in', title: 'What they fight with', style: { flex: 1 } }, ...[['fit', 'Swords that suit the fight'], ['katana', 'Katana'], ['longsword', 'Longsword'], ['energysword', 'Energy sword'], ['none', 'Empty hands']].map(([v, t]) => h('option', { value: v, selected: v === bladeSel }, t)));
+      const bladeSelect = h('select', { class: 'text-in', title: 'What they fight with', style: { flex: 1 } }, ...[['fit', 'What suits the motion'], ['katana', 'Katana'], ['longsword', 'Longsword'], ['energysword', 'Energy sword'], ['none', 'Empty hands']].map(([v, t]) => h('option', { value: v, selected: v === bladeSel }, t)));
       bladeSelect.onchange = async () => { bladeSel = bladeSelect.value; store.prefs.set('mocapSwords', bladeSel); try { await bladesIn(); } catch (err) { console.warn('swords', err); } show(); };
       const bladeRow = h('div', { class: 'mocap-ctl', style: { display: 'none' } }, h('span', {}, 'Weapons'), bladeSelect);
       const player = h('div', { class: 'mocap-player', style: { display: 'none' } }, title, slider, h('div', { class: 'mocap-ctl' }, playBtn, speed, label), mateRow, bladeRow, camRow, punchRow, goRow);
@@ -3799,8 +3801,8 @@ export function tool3d(app) {
         // the shots, timed for the timeline they go on
         const fps = anim ? app.doc.anim.fps : 24, total = motionLen(m, fps); let shots = null;
         if (cam !== 'mine' && SH.moves.size) { const part = (x, tr, mm) => ({ e: x, pose: (f) => clipPose({ poses: tr }, mm, motionAt(mm, f, fps)), hits: hitFrames(x, { poses: tr, ft: m.ft, beats: beat }, mm, fps) }); shots = this.shotsFor(subjectFrom([part(e, raw, m), ...(q ? [part(q.e, q.track, m2)] : [])], fps, start + total, 130), cam, start, total, seed, !!q); }
-        if (q) { m.duo.mate = q.e.data.id; m2.duo.mate = e.data.id; } back(!!q);
-        if (!anim) { const scene = JSON.parse(JSON.stringify(L.scene3d)); delete scene.shots; if (shots) { scene.camFree = scene.camera; scene.shots = shots; } const put = [[e.data.id, m]], lent = q && q.made ? q.files.map((k) => [k, L.models.get(k)]) : []; if (q) { put.push([q.e.data.id, m2]); mateOut(); } for (const [k, f] of lent) L.models.set(k, f); try { await motionCanvas(app, L, scene, put, hide); } finally { for (const [k] of lent) L.models.delete(k); } return; }
+        if (q) { m.duo.mate = q.e.data.id; m2.duo.mate = e.data.id; } back(true);
+        if (!anim) { const scene = JSON.parse(JSON.stringify(L.scene3d)); delete scene.shots; if (shots) { scene.camFree = scene.camera; scene.shots = shots; } const put = [[e.data.id, m]], lent = q && q.made ? q.files.map((k) => [k, L.models.get(k)]) : []; if (q) put.push([q.e.data.id, m2]); mateOut(); for (const [k, f] of lent) L.models.set(k, f); try { await motionCanvas(app, L, scene, put, hide); } finally { for (const [k] of lent) L.models.delete(k); } return; }
         e.data.motion = m; e.data.hidden = false; if (q) { q.e._preview = false; q.e.data.motion = m2; q.e.data.hidden = false; q.e._mt = null; q.e._mkey = motionKey(q.e); if (q.ready) keepTrack(q.e._mkey, { file: m2.file, poses: q.ready, ft: m.ft, raw: q.raw, fitted: true }); else q.e._mkey = null; }
         // what was fitted for the preview is what plays
         if (raw) { e._mkey = motionKey(e); e._mt = null; if (done) keepTrack(e._mkey, { file: m.file, poses: done, ft: m.ft, ...(q ? { raw: raw0, fitted: true } : {}) }); else e._mkey = null; }
@@ -4046,7 +4048,7 @@ export function tool3d(app) {
       const o = { id: uid(), kind: 'weapon', weapon: kind, name: def.label, pos: [L.scene3d.objects.length * 0.5, 0.9, 0], quat: [0, 0, 0, 1], scale: 1, color: '#cccccc' };
       if (host) {
         const side = def.grip === 'shield' ? 'L' : 'R';
-        Object.assign(o, { attach: { to: host.data.id, side } }, gripIn(host.fig, side, def.grip));
+        Object.assign(o, { attach: { to: host.data.id, side } }, gripIn(host.fig, side, kind));
         host.data.pose = M.tuckThumbs(host.fig, { ...host.data.pose, ...M.poseFromDegrees(M.handPose('Grip', side, !!(host.fig && host.fig.planarHands))) });
       }
       await this.addObject(o, 'Add ' + def.label);
@@ -4071,7 +4073,7 @@ export function tool3d(app) {
           const m = /^hand([LR])$/.exec(part), j = fig.joints[part];
           if (!j) { toast('This figure has no such part'); return; }
           e.data.attach = { to: fig.data.id, part, side: m ? m[1] : undefined };
-          if (m && def) { Object.assign(e.data, gripIn(fig.fig, m[1], def.grip)); fig.data.pose = M.tuckThumbs(fig.fig, { ...fig.data.pose, ...M.poseFromDegrees(M.handPose('Grip', m[1], !!(fig.fig && fig.fig.planarHands))) }); }
+          if (m && def) { Object.assign(e.data, gripIn(fig.fig, m[1], e.data.weapon)); fig.data.pose = M.tuckThumbs(fig.fig, { ...fig.data.pose, ...M.poseFromDegrees(M.handPose('Grip', m[1], !!(fig.fig && fig.fig.planarHands))) }); }
           else if (m) { e.data.pos = [(m[1] === 'L' ? 1 : -1) * fig.fig.H * 0.045, 0, 0]; e.data.quat = [0, 0, 0, 1]; } // in the palm, pointing with the hand
           else {
             // on the part, a little outside it, keeping the way it is turned in the scene
