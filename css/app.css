@@ -1237,6 +1237,9 @@ body.border-eraser .ico.tool[data-tool="eraser"] { box-shadow: inset 0 0 0 2px #
 .mocap-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 5px; max-height: 34vh; overflow-y: auto; }
 .mocap-item { display: flex; align-items: stretch; border-radius: 9px; background: rgba(255,255,255,0.06); font-size: 13px; min-width: 0; }
 .mocap-go { flex: 1; min-width: 0; display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 8px 2px 8px 10px; border: 0; background: none; color: inherit; text-align: left; font: inherit; }
+.mocap-go { padding-left: 4px; justify-content: flex-start; }
+.mocap-go span { flex: 1; min-width: 0; }
+.mocap-pic { flex: none; width: 44px; height: 44px; margin: -4px 0; border-radius: 7px; background: rgba(0,0,0,0.22); }
 .mocap-star { flex: none; width: 34px; border: 0; background: none; color: var(--muted); font-size: 17px; }
 .mocap-star.on, .pose-star.on { color: #ffc83d; }
 .pose-tile { position: relative; display: grid; min-width: 0; }
@@ -1246,7 +1249,7 @@ body.border-eraser .ico.tool[data-tool="eraser"] { box-shadow: inset 0 0 0 2px #
 .shot-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; margin: 8px 0; }
 .shot-f { display: grid; gap: 2px; font-size: 12px; color: var(--muted); min-width: 0; }
 .shot-f select { width: 100%; min-width: 0; }
-.mocap-item small { color: var(--muted); flex: none; max-width: 52%; text-align: right; }
+.mocap-item small { display: block; color: var(--muted); font-size: 11px; margin-top: 1px; }
 .mocap-item.on { background: var(--accent); color: #fff; }
 .mocap-item.on small { color: #fff; }
 .mocap-player { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.1); }

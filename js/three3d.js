@@ -3,6 +3,7 @@
 // move / rotate / scale, per-joint posing, lighting and outlines. The scene is rendered with
 // WebGL into the layer's canvas, so it composites like any other layer (and can be clipped
 // to or rasterized). three.js is loaded only when a 3D layer is first edited.
+import { Previews, loadPreviews } from './previews.js';
 import { h, toast, dialog, field, switchRow, seg, uid, clamp, pickFile, makeCanvas, canvasToBlob, promptDialog } from './util.js';
 import { Doc, Layer } from './doc.js';
 import { touch } from './history.js';
@@ -3731,8 +3732,11 @@ export function tool3d(app) {
         timer = requestAnimationFrame(step);
       };
       const prepare = async () => { ready = null; const tr = track; const r = await settleTrack(e, tr, () => tr !== track || closed); if (r && tr === track) ready = r; const q = mate; if (duo && q && q.track && tr === track) { const w = q.track, r2 = await settleTrack(q.e, w, () => q !== mate || w !== q.track || closed); if (r2 && q.track === w) q.ready = r2; } };
-      const pick = async (m) => {
-        stop(); cur = m; track = null; ready = null; renderList(); cam = camNow(); camSel.value = cam; camAgain();
+      const pick = async (m) => { // (the little figures rest while a motion loads)
+        pics.hold = m; title.textContent = 'Loading “' + m.title + '”…'; try { await load(m); } finally { if (pics.hold === m) { pics.hold = null; title.textContent = m.title; } }
+      };
+      const load = async (m) => {
+        stop(); cur = m; track = null; ready = null; mark(); cam = camNow(); camSel.value = cam; camAgain();
         const off = () => cur !== m || closed; if (!m.duo) mateOut();
         try {
           let v = await mocapBVH(m.file), v2 = m.duo && await mocapBVH(m.duo); if (off()) return;
@@ -3767,15 +3771,16 @@ export function tool3d(app) {
       let typing = false;
       const find = h('input', { class: 'text-in', type: 'search', placeholder: 'Search all motions', autocapitalize: 'off' });
       find.oninput = () => { typing = true; renderList(); typing = false; list.scrollTop = 0; };
-      const tabs = h('div', { class: 'mocap-tabs' }), list = h('div', { class: 'mocap-list' });
+      const tabs = h('div', { class: 'mocap-tabs' }), list = h('div', { class: 'mocap-list' }), pics = new Previews(list); loadPreviews();
+      const mark = () => { for (const x of list.children) x.classList.toggle('on', !!cur && x.dataset.file === cur.file); };
       const renderList = () => {
-        tabs.innerHTML = ''; const keepY = list.scrollTop; list.innerHTML = '';
+        tabs.innerHTML = ''; const keepY = list.scrollTop; pics.clear(); list.innerHTML = '';
         const words = find.value.toLowerCase().split(/\s+/).filter(Boolean);
         const sel = h('select', { class: 'text-in' }, ...groups.map((g) => h('option', { value: g, selected: g === group }, `${g} (${inGroup(g).length})`)));
         sel.onchange = () => { group = sel.value; find.value = ''; store.prefs.set('mocapGroup', group); renderList(); list.scrollTop = 0; };
         tabs.append(sel, find);
         const hits = words.length ? man.filter((x) => words.every((w) => (x.title + ' ' + x.group + (x.dyn ? ' dynamic action' : '')).toLowerCase().includes(w))) : inGroup(group);
-        for (const m of hits) list.append(h('div', { class: 'mocap-item' + (cur === m ? ' on' : '') }, h('button', { class: 'mocap-go', onclick: () => pick(m) }, h('span', {}, m.title), h('small', {}, words.length ? m.group : m.seconds + ' s')), h('button', { class: 'mocap-star' + (favs.has(m.file) ? ' on' : ''), title: 'Favourite', 'aria-label': 'Favourite ' + m.title, 'aria-pressed': String(favs.has(m.file)), onclick: () => star(m) }, favs.has(m.file) ? '★' : '☆')));
+        for (const m of hits) list.append(h('div', { class: 'mocap-item' + (cur === m ? ' on' : ''), 'data-file': m.file }, h('button', { class: 'mocap-go', onclick: () => pick(m) }, pics.canvas(m), h('span', {}, m.title, h('small', {}, words.length ? m.group : m.seconds + ' s'))), h('button', { class: 'mocap-star' + (favs.has(m.file) ? ' on' : ''), title: 'Favourite', 'aria-label': 'Favourite ' + m.title, 'aria-pressed': String(favs.has(m.file)), onclick: () => star(m) }, favs.has(m.file) ? '★' : '☆')));
         if (!hits.length) list.append(h('p', { class: 'hint' }, words.length ? 'No motion with that name.' : 'Tap the ☆ next to a motion to keep it here.'));
         list.scrollTop = keepY; if (typing) find.focus({ preventScroll: true });
       };
