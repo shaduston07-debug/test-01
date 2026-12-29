@@ -90,11 +90,11 @@ export function toast(msg, ms = 2200) {
   toastTimer = setTimeout(() => (t.hidden = true), ms);
 }
 
-export function dialog({ title, body, actions = [{ label: 'OK', primary: true }], wide = false, onClose }) {
+export function dialog({ title, body, actions = [{ label: 'OK', primary: true }], wide = false, docked = false, onClose }) {
   const root = $('#modal-root');
   const foot = h('div', { class: 'modal-foot' });
-  const box = h('div', { class: 'modal' + (wide ? ' wide' : '') }, title ? h('h2', {}, title) : null, h('div', { class: 'modal-body' }, body), foot);
-  const bg = h('div', { class: 'modal-bg' }, box);
+  const box = h('div', { class: 'modal' + (wide ? ' wide' : '') + (docked ? ' docked' : '') }, title ? h('h2', {}, title) : null, h('div', { class: 'modal-body' }, body), foot);
+  const bg = h('div', { class: 'modal-bg' + (docked ? ' docked-bg' : '') }, box);
   let closed = false;
   const close = (val) => {
     if (closed) return; closed = true;

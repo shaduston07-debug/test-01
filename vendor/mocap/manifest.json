@@ -1,0 +1,492 @@
+[
+{
+"file": "16_55-run.bvh",
+"title": "Run",
+"group": "Running",
+"seconds": 1.5,
+"cmu": "16_55"
+},
+{
+"file": "16_42-run-jog-90-degree-left-turn.bvh",
+"title": "Run/jog, 90-degree left turn",
+"group": "Running",
+"seconds": 1.7,
+"cmu": "16_42"
+},
+{
+"file": "16_44-run-jog-90-degree-right-turn.bvh",
+"title": "Run/jog, 90-degree right turn",
+"group": "Running",
+"seconds": 1.8,
+"cmu": "16_44"
+},
+{
+"file": "16_08-run-jog-sudden-stop.bvh",
+"title": "Run/jog, sudden stop",
+"group": "Running",
+"seconds": 2,
+"cmu": "16_08"
+},
+{
+"file": "16_27-walk-90-degree-left-turn.bvh",
+"title": "Walk, 90-degree left turn",
+"group": "Walking",
+"seconds": 2.0,
+"cmu": "16_27"
+},
+{
+"file": "07_12-brisk-walk.bvh",
+"title": "Brisk walk",
+"group": "Walking",
+"seconds": 2.2,
+"cmu": "07_12"
+},
+{
+"file": "16_30-walk-90-degree-right-turn.bvh",
+"title": "Walk, 90-degree right turn",
+"group": "Walking",
+"seconds": 2.2,
+"cmu": "16_30"
+},
+{
+"file": "16_26-walk-veer-right.bvh",
+"title": "Walk, veer right",
+"group": "Walking",
+"seconds": 2.2,
+"cmu": "16_26"
+},
+{
+"file": "08_01-walk.bvh",
+"title": "Walk",
+"group": "Walking",
+"seconds": 2.3,
+"cmu": "08_01"
+},
+{
+"file": "16_33-slow-walk-stop.bvh",
+"title": "Slow walk, stop",
+"group": "Walking",
+"seconds": 2.4,
+"cmu": "16_33"
+},
+{
+"file": "16_05-forward-jump.bvh",
+"title": "Forward jump",
+"group": "Jumping",
+"seconds": 2.5,
+"cmu": "16_05"
+},
+{
+"file": "13_40-jump.bvh",
+"title": "Jump",
+"group": "Jumping",
+"seconds": 2.7,
+"cmu": "13_40"
+},
+{
+"file": "10_03-soccer-kick-ball.bvh",
+"title": "Soccer - kick ball",
+"group": "Sports",
+"seconds": 3.0,
+"cmu": "10_03"
+},
+{
+"file": "16_04-high-jump.bvh",
+"title": "High jump",
+"group": "Jumping",
+"seconds": 3.2,
+"cmu": "16_04"
+},
+{
+"file": "06_05-basketball-forward-dribble.bvh",
+"title": "Basketball - forward dribble",
+"group": "Sports",
+"seconds": 3.2,
+"cmu": "06_05"
+},
+{
+"file": "06_06-basketball-backward-dribble.bvh",
+"title": "Basketball - backward dribble",
+"group": "Sports",
+"seconds": 3.4,
+"cmu": "06_06"
+},
+{
+"file": "05_03-dance-sideways-arabesque-turn-step-folding-arms.bvh",
+"title": "Dance - sideways arabesque, turn step, folding arms",
+"group": "Dance",
+"seconds": 3.6,
+"cmu": "05_03"
+},
+{
+"file": "49_07-cartwheel.bvh",
+"title": "Cartwheel",
+"group": "Sports",
+"seconds": 3.9,
+"cmu": "49_07"
+},
+{
+"file": "06_14-basketball-crossover-dribble-shoot.bvh",
+"title": "Basketball - crossover dribble, shoot",
+"group": "Sports",
+"seconds": 4,
+"cmu": "06_14"
+},
+{
+"file": "14_37-drink-soda.bvh",
+"title": "Drink soda",
+"group": "Everyday",
+"seconds": 4.3,
+"cmu": "14_37"
+},
+{
+"file": "49_13-dance-fold-in-from-side-arabesque-curl-inwards.bvh",
+"title": "Dance - fold in from side arabesque, curl inwards",
+"group": "Dance",
+"seconds": 4.4,
+"cmu": "49_13"
+},
+{
+"file": "26_11-bend-lift.bvh",
+"title": "Bend, lift",
+"group": "Everyday",
+"seconds": 4.6,
+"cmu": "26_11"
+},
+{
+"file": "05_11-dance-sideways-steps-pirouette.bvh",
+"title": "Dance - sideways steps, pirouette",
+"group": "Dance",
+"seconds": 4.9,
+"cmu": "05_11"
+},
+{
+"file": "49_14-dance-lean-forward-bring-back-leg-forward-archin.bvh",
+"title": "Dance - lean forward, bring back leg forward, arching arms",
+"group": "Dance",
+"seconds": 5.2,
+"cmu": "49_14"
+},
+{
+"file": "05_14-dance-retire-derriere-attitude-arabesque.bvh",
+"title": "Dance - retire derriere, attitude/arabesque",
+"group": "Dance",
+"seconds": 5.3,
+"cmu": "05_14"
+},
+{
+"file": "05_08-dance-rond-de-jambe-in-the-air-jete-turn.bvh",
+"title": "Dance - rond de jambe in the air, jete, turn",
+"group": "Dance",
+"seconds": 6.0,
+"cmu": "05_08"
+},
+{
+"file": "14_04-drink-soda-screw-on-bottlecap.bvh",
+"title": "Drink soda, screw on bottlecap",
+"group": "Everyday",
+"seconds": 6.3,
+"cmu": "14_04"
+},
+{
+"file": "05_10-dance-glissade-devant-glissade-derriere-attitude.bvh",
+"title": "Dance - glissade devant, glissade derriere, attitude/arabesque",
+"group": "Dance",
+"seconds": 6.8,
+"cmu": "05_10"
+},
+{
+"file": "43_03-playground-grip-bar-swing-body.bvh",
+"title": "Playground - grip bar, swing body",
+"group": "Climbing",
+"seconds": 7,
+"cmu": "43_03"
+},
+{
+"file": "14_05-unscrew-bottlecap-drink-soda.bvh",
+"title": "Unscrew bottlecap, drink soda",
+"group": "Everyday",
+"seconds": 7.1,
+"cmu": "14_05"
+},
+{
+"file": "49_20-balance-on-one-leg-outstretched-arms.bvh",
+"title": "Balance on one leg, outstretched arms",
+"group": "Exercise & stretching",
+"seconds": 7.5,
+"cmu": "49_20"
+},
+{
+"file": "05_05-dance-quasi-cou-de-pied-raised-leg-above-hip-hei.bvh",
+"title": "Dance - quasi-cou-de-pied, raised leg above hip-height, jete en tourant",
+"group": "Dance",
+"seconds": 7.6,
+"cmu": "05_05"
+},
+{
+"file": "30_05-nursery-rhyme-cock-robin.bvh",
+"title": "Nursery rhyme - Cock Robin",
+"group": "Acting & animal mimes",
+"seconds": 8.1,
+"cmu": "30_05"
+},
+{
+"file": "02_09-swordplay.bvh",
+"title": "Swordplay",
+"group": "Fighting",
+"seconds": 8.6,
+"cmu": "02_09"
+},
+{
+"file": "54_05-pterosaur-human-subject.bvh",
+"title": "Pterosaur ()",
+"group": "Acting & animal mimes",
+"seconds": 8.9,
+"cmu": "54_05"
+},
+{
+"file": "13_35-climb-3-steps.bvh",
+"title": "Climb 3 steps",
+"group": "Everyday",
+"seconds": 10.0,
+"cmu": "13_35"
+},
+{
+"file": "55_10-hummingbird-human-subject.bvh",
+"title": "Hummingbird ()",
+"group": "Acting & animal mimes",
+"seconds": 11.3,
+"cmu": "55_10"
+},
+{
+"file": "14_33-climb-ladder.bvh",
+"title": "Climb ladder",
+"group": "Everyday",
+"seconds": 11.6,
+"cmu": "14_33"
+},
+{
+"file": "13_08-unscrew-bottlecap-drink-soda-screw-on-bottlecap.bvh",
+"title": "Unscrew bottlecap, drink soda, screw on bottlecap",
+"group": "Everyday",
+"seconds": 13.4,
+"cmu": "13_08"
+},
+{
+"file": "25_01-nursery-rhyme-i-m-a-little-teapot.bvh",
+"title": "Nursery rhyme - \"I'm a little teapot...\"",
+"group": "Acting & animal mimes",
+"seconds": 13.5,
+"cmu": "25_01"
+},
+{
+"file": "28_09-prairie-dog-human-subject.bvh",
+"title": "Prairie dog ()",
+"group": "Acting & animal mimes",
+"seconds": 14.3,
+"cmu": "28_09"
+},
+{
+"file": "02_05-punch-strike.bvh",
+"title": "Punch/strike",
+"group": "Fighting",
+"seconds": 15.4,
+"cmu": "02_05"
+},
+{
+"file": "54_01-monkey-human-subject.bvh",
+"title": "Monkey ()",
+"group": "Acting & animal mimes",
+"seconds": 16.0,
+"cmu": "54_01"
+},
+{
+"file": "54_09-insect-praying-mantis-human-subject.bvh",
+"title": "Insect/praying mantis ()",
+"group": "Acting & animal mimes",
+"seconds": 16.1,
+"cmu": "54_09"
+},
+{
+"file": "54_26-chicken-human-subject.bvh",
+"title": "Chicken ()",
+"group": "Acting & animal mimes",
+"seconds": 16.4,
+"cmu": "54_26"
+},
+{
+"file": "54_18-squirrel-human-subject.bvh",
+"title": "Squirrel ()",
+"group": "Acting & animal mimes",
+"seconds": 16.9,
+"cmu": "54_18"
+},
+{
+"file": "32_21-snake-human-subject.bvh",
+"title": "Snake ()",
+"group": "Acting & animal mimes",
+"seconds": 17.0,
+"cmu": "32_21"
+},
+{
+"file": "14_28-sit-on-high-stool-stand-up.bvh",
+"title": "Sit on high stool, stand up",
+"group": "Everyday",
+"seconds": 17.1,
+"cmu": "14_28"
+},
+{
+"file": "55_12-dancing-bear-human-subject.bvh",
+"title": "Dancing bear ()",
+"group": "Acting & animal mimes",
+"seconds": 17.3,
+"cmu": "55_12"
+},
+{
+"file": "14_31-sit-on-stepstool-stand-up.bvh",
+"title": "Sit on stepstool, stand up",
+"group": "Everyday",
+"seconds": 17.4,
+"cmu": "14_31"
+},
+{
+"file": "14_07-jump-up-to-grab-reach-for-tiptoe.bvh",
+"title": "Jump up to grab, reach for, tiptoe",
+"group": "Everyday",
+"seconds": 18.5,
+"cmu": "14_07"
+},
+{
+"file": "02_06-bend-over-scoop-up-rise-lift-arm.bvh",
+"title": "Bend over, scoop up, rise, lift arm",
+"group": "Everyday",
+"seconds": 18.6,
+"cmu": "02_06"
+},
+{
+"file": "42_01-stretch-rotate-head-shoulders-arms-legs.bvh",
+"title": "Stretch - rotate head, shoulders, arms, legs",
+"group": "Exercise & stretching",
+"seconds": 18.9,
+"cmu": "42_01"
+},
+{
+"file": "13_16-laugh.bvh",
+"title": "Laugh",
+"group": "Everyday",
+"seconds": 19.0,
+"cmu": "13_16"
+},
+{
+"file": "01_14-playground-climb-jump-down-dangle-legs-push-off.bvh",
+"title": "Playground - climb, jump down, dangle, legs push off against",
+"group": "Climbing",
+"seconds": 19.5,
+"cmu": "01_14"
+},
+{
+"file": "13_30-jumping-jacks-side-twists-squats-jog.bvh",
+"title": "Jumping jacks, side twists, squats, jog",
+"group": "Exercise & stretching",
+"seconds": 20.6,
+"cmu": "13_30"
+},
+{
+"file": "30_14-whale-human-subject.bvh",
+"title": "Whale ()",
+"group": "Acting & animal mimes",
+"seconds": 21.5,
+"cmu": "30_14"
+},
+{
+"file": "01_08-playground-climb-sit-dangle-legs-rock-back-lower.bvh",
+"title": "Playground - climb, sit, dangle legs, rock back, lower self to ground",
+"group": "Climbing",
+"seconds": 21.8,
+"cmu": "01_08"
+},
+{
+"file": "32_14-bear-human-subject.bvh",
+"title": "Bear ()",
+"group": "Acting & animal mimes",
+"seconds": 22.2,
+"cmu": "32_14"
+},
+{
+"file": "54_03-penguin-human-subject.bvh",
+"title": "Penguin ()",
+"group": "Acting & animal mimes",
+"seconds": 23.1,
+"cmu": "54_03"
+},
+{
+"file": "17_10-boxing.bvh",
+"title": "Boxing",
+"group": "Fighting",
+"seconds": 23.2,
+"cmu": "17_10"
+},
+{
+"file": "27_06-basketball-signals.bvh",
+"title": "Basketball signals",
+"group": "Gestures & signals",
+"seconds": 23.9,
+"cmu": "27_06"
+},
+{
+"file": "13_31-jumping-jacks-side-twists-bend-over-jog.bvh",
+"title": "Jumping jacks, side twists, bend over, jog",
+"group": "Exercise & stretching",
+"seconds": 25.1,
+"cmu": "13_31"
+},
+{
+"file": "13_26-direct-traffic-wave.bvh",
+"title": "Direct traffic, wave",
+"group": "Gestures & signals",
+"seconds": 25.2,
+"cmu": "13_26"
+},
+{
+"file": "14_24-direct-traffic-wave-point.bvh",
+"title": "Direct traffic, wave, point",
+"group": "Gestures & signals",
+"seconds": 30,
+"cmu": "14_24"
+},
+{
+"file": "15_08-hand-signals-horizontally-revolve-forearms.bvh",
+"title": "Hand signals - horizontally revolve forearms",
+"group": "Gestures & signals",
+"seconds": 30,
+"cmu": "15_08"
+},
+{
+"file": "13_29-jumping-jacks-side-twists-bend-over-squats.bvh",
+"title": "Jumping jacks, side twists, bend over, squats",
+"group": "Exercise & stretching",
+"seconds": 30,
+"cmu": "13_29"
+},
+{
+"file": "15_12-wash-windows-basketball-dribble-lay-up-shot-pass.bvh",
+"title": "Wash windows; basketball - dribble, lay-up shot, pass; throw ball; dance - Egyptian walk, the Dive, the Twist; strew",
+"group": "Everyday",
+"seconds": 30,
+"cmu": "15_12"
+},
+{
+"file": "15_11-wash-windows-paint-figure-eights-hand-signals.bvh",
+"title": "Wash windows, paint figure eights; hand signals",
+"group": "Everyday",
+"seconds": 30,
+"cmu": "15_11"
+},
+{
+"file": "12_04-tai-chi.bvh",
+"title": "Tai chi",
+"group": "Fighting",
+"seconds": 30,
+"cmu": "12_04"
+}
+]

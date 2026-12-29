@@ -2348,7 +2348,7 @@ export function tool3d(app) {
           switchRow('Guide lines (face & body centre, eye line)', b.guides !== false, (v) => { const m = e.fig && e.fig.mesh; this.edit('Guide lines', () => { b.guides = v; if (m && m.userData.setGuides) m.userData.setGuides(v); }); })));
       }
       if (e.joints) {
-        out.push(sec('Pose', grid(btn('Poses…', () => this.poseMenu()), btn('Save pose…', () => this.savePose()), human && btn('Hands…', () => this.handMenu()), human && btn('Mirror', () => this.mirrorPose()), human && btn('BVH…', () => this.bvhMenu()), btn('Original pose', () => this.resetPose()),
+        out.push(sec('Pose', grid(btn('Poses…', () => this.poseMenu()), btn('Save pose…', () => this.savePose()), human && btn('Hands…', () => this.handMenu()), human && btn('Mirror', () => this.mirrorPose()), human && btn('Motion library…', () => this.motionLibrary()), human && btn('BVH…', () => this.bvhMenu()), btn('Original pose', () => this.resetPose()),
             // an auto-rigged model whose facing was guessed wrong: turn it a quarter and rig it again
             o.kind === 'model' && o.autorig && btn('Fix the arms…', () => this.armFixStart(e)),
             o.kind === 'model' && o.autorig && btn('Turn ¼ to face the front', async () => { const b = this.snapshot(); o.faceTurn = (o.faceTurn || 0) % 360 + 90; delete o.armHints; /* tapped arms belong to the old facing */ /* 360: as modelled, no automatic turn */ await this.rebuild(e); this.commit('Turn to face front', b); this.redraw(1); this.panelRefresh(); })),
@@ -3173,6 +3173,62 @@ export function tool3d(app) {
       await buildObject(L, rt, e.data);
       attachAll(rt);
       this.highlight(null);
+    },
+    // Motion library: real motion capture (CMU Graphics Lab, see Credits) put on the figure. Pick a
+    // motion, play or scrub it, and keep the frame you want to draw over as the pose.
+    async motionLibrary() {
+      const e = this.poseTarget(); if (!e || e.rig !== 'human') { toast('Select a human figure first'); return; }
+      let man;
+      try { man = await (await fetch('vendor/mocap/manifest.json')).json(); } catch { toast('The motion library could not be loaded'); return; }
+      const snap = this.snapshot(), cache = this._mocap || (this._mocap = new Map());
+      const groups = [...new Set(man.map((m) => m.group))];
+      let group = store.prefs.get('mocapGroup', groups[0]); if (!groups.includes(group)) group = groups[0];
+      let cur = null, bvh = null, k = 0, timer = 0, busy = false;
+      const show = () => {
+        if (!bvh || busy) return; busy = true;
+        try { e.data.pose = M.retargetBVH(bvh, k, e.fig); syncObject(e); this.redraw(this.previewScale()); } catch (err) { toast(err.message, 4000); }
+        busy = false; slider.value = String(k); label.textContent = `${(k * bvh.frameTime).toFixed(1)} s · frame ${k + 1} of ${bvh.frames.length}`;
+      };
+      const stop = () => { if (timer) clearInterval(timer); timer = 0; playBtn.textContent = '▶ Play'; };
+      const play = () => {
+        if (!bvh) return; if (timer) { stop(); return; }
+        playBtn.textContent = '❚❚ Pause';
+        let last = performance.now();
+        timer = setInterval(() => {
+          const now = performance.now(), n = Math.max(1, Math.round(((now - last) / 1000) * (+speed.value || 1) / bvh.frameTime));
+          last += (n * bvh.frameTime * 1000) / (+speed.value || 1); k = (k + n) % bvh.frames.length; show();
+        }, 33);
+      };
+      const pick = async (m) => {
+        stop(); cur = m; renderList();
+        try {
+          if (!cache.has(m.file)) cache.set(m.file, M.parseBVH(await (await fetch('vendor/mocap/' + m.file)).text()));
+          bvh = cache.get(m.file);
+        } catch (err) { toast('Could not load this motion: ' + err.message, 4000); return; }
+        slider.max = String(bvh.frames.length - 1); k = Math.floor(bvh.frames.length / 3); player.style.display = ''; title.textContent = m.title; show();
+      };
+      const tabs = h('div', { class: 'mocap-tabs' }), list = h('div', { class: 'mocap-list' });
+      const renderList = () => {
+        tabs.innerHTML = ''; list.innerHTML = '';
+        const sel = h('select', { class: 'text-in' }, ...groups.map((g) => h('option', { value: g, selected: g === group }, `${g} (${man.filter((x) => x.group === g).length})`)));
+        sel.onchange = () => { group = sel.value; store.prefs.set('mocapGroup', group); renderList(); };
+        tabs.append(sel);
+        for (const m of man.filter((x) => x.group === group)) list.append(h('button', { class: 'mocap-item' + (cur === m ? ' on' : ''), onclick: () => pick(m) }, h('span', {}, m.title), h('small', {}, m.seconds + ' s')));
+      };
+      const title = h('b', {}, ''), label = h('span', { class: 'hint' }, '');
+      const slider = h('input', { type: 'range', min: 0, max: 1, step: 1, value: '0', style: { width: '100%' } });
+      slider.oninput = () => { stop(); k = +slider.value; show(); };
+      const playBtn = h('button', { class: 'small-btn on', onclick: play }, '▶ Play');
+      const stepBtn = (d, t) => h('button', { class: 'small-btn', onclick: () => { if (!bvh) return; stop(); k = Math.max(0, Math.min(bvh.frames.length - 1, k + d)); show(); } }, t);
+      const speed = h('select', { class: 'text-in', style: { width: 'auto' } }, ...[['0.25', '¼ speed'], ['0.5', '½ speed'], ['1', 'Normal speed']].map(([v, t]) => h('option', { value: v, selected: v === '1' }, t)));
+      speed.onchange = () => { if (timer) { stop(); play(); } };
+      const player = h('div', { class: 'mocap-player', style: { display: 'none' } }, title, slider, label, h('div', { class: 'mocap-ctl' }, stepBtn(-10, '−10'), stepBtn(-1, '‹'), playBtn, stepBtn(1, '›'), stepBtn(10, '+10'), speed));
+      renderList();
+      dialog({ title: `Motion library (${man.length} motions)`, docked: true, body: h('div', {}, h('p', { class: 'hint' }, 'Real motion capture. Pick a motion, play or scrub it, and keep the frame you want to draw over. Orbit the camera to see it from any side.'), tabs, list, player), actions: [
+        { label: 'Credits', onClick: async () => { const L = await import('./learn/learn.js'); L.creditsDialog(); return false; } },
+        { label: 'Cancel', onClick: () => { stop(); const s0 = JSON.parse(snap); e.data.pose = s0.objects.find((x) => x.id === e.data.id)?.pose || {}; syncObject(e); this.redraw(1); } },
+        { label: 'Keep this pose', primary: true, onClick: () => { stop(); this.commit(cur ? 'Motion: ' + cur.title : 'Motion', snap); this.redraw(1); } },
+      ], onClose: () => stop() });
     },
     bvhMenu() {
       const e = this.poseTarget(); if (!e || e.rig !== 'human') return;
