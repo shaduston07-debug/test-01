@@ -245,6 +245,8 @@ function addOutlines(root, widthRef, opts = {}) {
       c.onBeforeRender = () => { c.matrixWorld.decompose(new T.Vector3(), new T.Quaternion(), wv); const sc = Math.max(1e-6, (Math.abs(wv.x) + Math.abs(wv.y) + Math.abs(wv.z)) / 3); ref.value = (widthRef.value * (opts.k ? opts.k() : 1)) / sc; };
     }
     if (o.isSkinnedMesh) c.bind(o.skeleton, o.bindMatrix);
+    // a posed or walking figure leaves the bounds it was made with: never skip its line for that
+    c.frustumCulled = o.isSkinnedMesh ? false : o.frustumCulled;
     c.userData.outline = true; c.raycast = () => {};
     c.position.copy(o.position); c.quaternion.copy(o.quaternion); c.scale.copy(o.scale);
     if (!o.matrixAutoUpdate) { c.matrixAutoUpdate = false; c.matrix.copy(o.matrix); }
