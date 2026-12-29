@@ -711,6 +711,28 @@ export function openColor(app, anchor, target = null) {
 
   // ── harmony: colours that go with the current one (complementary, triadic…), the same hue
   // family in other values / saturations, and a 70 / 25 / 5 mood · support · accent split ──
+  // OKLab / OKLCH (perceptual): equal steps look equal, and equal L looks equally bright
+  const lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const gam = (c) => 255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
+  const toLch = (hx) => {
+    const [r, g, b] = hexToRgb(hx).map(lin);
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), q = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * q, A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * q, B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * q;
+    return [L, Math.hypot(A, B), ((Math.atan2(B, A) * 180) / Math.PI + 360) % 360];
+  };
+  const lchRgb = (L, C, H) => {
+    const A = C * Math.cos((H * Math.PI) / 180), B = C * Math.sin((H * Math.PI) / 180);
+    const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3, m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3, q = (L - 0.0894841775 * A - 1.291485548 * B) ** 3;
+    return [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * q, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * q, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * q];
+  };
+  // OKLCH → hex, lowering the chroma until it fits on screen (keeps lightness and hue)
+  const fromLch = (L, C, H) => {
+    L = clamp(L, 0, 1); let lo = 0, hi = C, rgb = lchRgb(L, C, H);
+    const ok = (c) => c.every((x) => x >= -0.0005 && x <= 1.0005);
+    if (!ok(rgb)) { for (let k = 0; k < 18; k++) { const mid = (lo + hi) / 2; if (ok(lchRgb(L, mid, H))) lo = mid; else hi = mid; } rgb = lchRgb(L, lo, H); }
+    return rgbToHex(...rgb.map((x) => Math.round(clamp(gam(clamp(x, 0, 1)), 0, 255))));
+  };
+  const valueOf = (hx) => Math.round(toLch(hx)[0] * 100); // perceived lightness 0–100
   const HARMONIES = [
     ['comp', 'Complementary', [180]], ['split', 'Split comp.', [150, 210]], ['analog', 'Analogous', [-30, 30]],
     ['triad', 'Triadic', [120, 240]], ['tetrad', 'Square', [90, 180, 270]], ['rect', 'Rectangle', [60, 180, 240]],
@@ -726,13 +748,22 @@ export function openColor(app, anchor, target = null) {
   };
   const buildHarmony = () => {
     let kind = store.prefs.get('colorHarmony', 'comp');
-    const sw = (c, big, label) => { const b = swatchBtn(c); b.className = 'harm-sw' + (big ? ' main' : '') + (c.toLowerCase() === hex().toLowerCase() ? ' on' : ''); if (label) b.title = label; return b; };
+    const sw = (c, big, label, showV) => { const b = swatchBtn(c); b.className = 'harm-sw' + (big ? ' main' : '') + (c.toLowerCase() === hex().toLowerCase() ? ' on' : ''); if (label) b.title = label; if (showV) b.append(h('span', { class: 'harm-v' }, String(valueOf(c)))); return b; };
+    const ramp = h('div', { class: 'harm-fam' });
     const chips = h('div', { class: 'harm-kinds' }), row = h('div', { class: 'harm-row' }), fam = h('div', { class: 'harm-fam' }), split = h('div', { class: 'harm-split' }), note = h('p', { class: 'hint harm-note' });
-    const colorsOf = () => harmonyHues(kind).map((hu) => rgbToHex(...hsvToRgb(hu, s, v)));
+    let even = store.prefs.get('colorHarmonyEven', true);
+    // even lightness: the harmony is turned on the perceptual wheel, so every colour looks as
+    // bright as the current one (a plain wheel makes yellow glare next to its blue complement)
+    const colorsOf = () => {
+      if (!even) return harmonyHues(kind).map((hu) => rgbToHex(...hsvToRgb(hu, s, v)));
+      const [L, C, H0] = toLch(hex()), hsvH0 = hh;
+      return harmonyHues(kind).map((hu) => fromLch(L, C, (H0 + (hu - hsvH0) + 360) % 360));
+    };
+    const ringHue = (c) => rgbToHsv(...hexToRgb(c))[0];
     const disc = buildTriangle('square', (x, { TS, R, RI }) => {
       // the harmony colours as smaller rings on the hue ring, joined to the current one
       const mr = (R + RI) / 2, pt = (hu) => { const a = (hu - 90) * Math.PI / 180; return [(TS / 2 + Math.cos(a) * mr) * 2, (TS / 2 + Math.sin(a) * mr) * 2]; };
-      const hs = harmonyHues(kind); if (!hs.length) return;
+      const cs0 = colorsOf(), hs = cs0.map((c, i) => (even && rgbToHsv(...hexToRgb(c))[1] > 0.04 ? ringHue(c) : harmonyHues(kind)[i])); if (!hs.length) return;
       x.save(); x.lineWidth = 2; x.strokeStyle = 'rgba(255,255,255,0.55)'; x.setLineDash([6, 6]);
       x.beginPath(); const p0 = pt(hh); x.moveTo(...p0); for (const hu of hs) x.lineTo(...pt(hu)); x.closePath(); x.stroke(); x.restore();
       for (const hu of hs) { const [px, py] = pt(hu); x.beginPath(); x.arc(px, py, 11, 0, Math.PI * 2); x.fillStyle = rgbToHex(...hsvToRgb(hu, 1, 1)); x.fill(); x.lineWidth = 4; x.strokeStyle = '#fff'; x.stroke(); }
@@ -751,7 +782,20 @@ export function openColor(app, anchor, target = null) {
       chips.innerHTML = '';
       for (const [k, l] of HARMONIES) chips.append(h('button', { class: 'pill' + (k === kind ? ' primary' : ''), onclick: () => { kind = k; store.prefs.set('colorHarmony', k); render(); disc.draw(); } }, l));
       const cs = colorsOf();
-      row.innerHTML = ''; row.append(sw(hex(), true, 'Current colour'), ...cs.map((c) => sw(c)));
+      row.innerHTML = ''; row.append(sw(hex(), true, 'Current colour', true), ...cs.map((c) => sw(c, false, '', true)));
+      const vs = [hex(), ...cs].map(valueOf), spread = Math.max(...vs) - Math.min(...vs);
+      // shading ramp: darker steps lean cool (towards blue-violet), lighter steps warm (towards
+      // yellow), with the colour strongest in the middle — painters' hue shifting
+      const [L0, C0, H0] = toLch(hex()), shiftTo = (goal, amt) => { const d = ((goal - H0 + 540) % 360) - 180; return (H0 + Math.sign(d) * Math.min(Math.abs(d), amt) + 360) % 360; };
+      const steps = [-3, -2, -1, 0, 1, 2, 3].map((k) => {
+        if (!k) return hex();
+        const L = k < 0 ? L0 + (L0 - 0.08) * (k / 3.4) : L0 + (0.985 - L0) * (k / 3.4);
+        const Hs = k < 0 ? shiftTo(275, -k * 9) : shiftTo(95, k * 7);
+        return fromLch(L, C0 * (1 - Math.abs(k) * 0.12), Hs);
+      });
+      ramp.innerHTML = '';
+      ramp.append(h('div', { class: 'col-sec' }, h('span', null, 'Shading ramp · cool shadows, warm lights')),
+        h('div', { class: 'harm-line' }, h('small', {}, 'Shadow'), h('div', { class: 'harm-shades' }, ...steps.map((c) => sw(c))), h('small', {}, 'Light')));
       // same hue family: different values, different saturations
       fam.innerHTML = '';
       const vals = [0.18, 0.32, 0.46, 0.6, 0.74, 0.88, 1].map((vv) => rgbToHex(...hsvToRgb(hh, s, vv)));
@@ -771,9 +815,11 @@ export function openColor(app, anchor, target = null) {
       split.append(h('div', { class: 'col-sec' }, h('span', null, '70 / 25 / 5 — mood · support · accent')),
         h('div', { class: 'harm-bar' }, seg(hex(), 70, 'Mood'), seg(support, 25, 'Support'), seg(accent, 5, 'Accent')),
         h('div', { class: 'harm-actions' }, h('button', { class: 'pill', onclick: () => { const pal = addPalette(HARMONIES.find((x) => x[0] === kind)[1] + ' · ' + hex().toUpperCase(), [hex(), ...cs, support, accent, ...vals.filter((_, i) => i % 2 === 0)]); toast(`Saved as the palette “${pal.name}”`); } }, '＋ Save as palette')));
-      note.textContent = NOTES[kind] || '';
+      note.textContent = (NOTES[kind] || '') + (cs.length ? (spread < 12 ? ' The numbers are each colour’s value: these are close, so set them apart with light and dark too.' : ' The numbers are each colour’s value (0 dark – 100 light).') : '');
+      evenBtn.classList.toggle('primary', even);
     };
-    const el = h('div', { class: 'harmony' }, disc.el, chips, row, note, fam, split);
+    const evenBtn = h('button', { class: 'pill harm-even', title: 'Harmony colours as bright as the current one, by eye (a perceptual colour wheel)', onclick: () => { even = !even; store.prefs.set('colorHarmonyEven', even); render(); disc.draw(); } }, 'Even lightness');
+    const el = h('div', { class: 'harmony' }, h('div', { class: 'harm-disc' }, disc.el), chips, h('div', { class: 'harm-opts' }, evenBtn), row, note, fam, ramp, split);
     let last = '';
     return { el, draw: () => { disc.draw(); const k = kind + hex(); if (k !== last) { last = k; render(); } } };
   };
