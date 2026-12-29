@@ -14,8 +14,9 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
-    timeout-minutes: 40
+    # Intel Macs: the Apple-silicon ones are often out of capacity and the job is dropped
+    runs-on: macos-15-intel
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,6 +29,13 @@ jobs:
         run: |
           echo "export const VERSION = { version: '1.0.${GITHUB_RUN_NUMBER}', build: '${GITHUB_RUN_NUMBER}', commit: '${GITHUB_SHA::7}', date: '$(date -u +%Y-%m-%d)' };" > js/version.js
       - run: npm run build && npx cap sync ios
+      # the newest Xcode on the machine (the app was built with 26 until now)
+      - name: Pick Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$X" ] || X=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$X/Contents/Developer" && xcodebuild -version && xcodebuild -showsdks
       - name: Build (unsigned)
         run: |
           xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
