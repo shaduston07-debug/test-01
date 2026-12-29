@@ -1254,6 +1254,7 @@ body.border-eraser .ico.tool[data-tool="eraser"] { box-shadow: inset 0 0 0 2px #
 
 /* a dialog that leaves the canvas visible and usable (Motion library) */
 .modal-bg.docked-bg { background: none; pointer-events: none; align-items: flex-end; justify-content: flex-start; padding: 0 0 70px 76px; backdrop-filter: none; -webkit-backdrop-filter: none; }
-.modal.docked { pointer-events: auto; width: min(430px, calc(100vw - 100px)); max-height: 62vh; display: flex; flex-direction: column; }
+.modal.docked { pointer-events: auto; width: min(430px, calc(100vw - 100px)); max-height: max(62vh, calc(100vh - 146px)); display: flex; flex-direction: column; }
 .modal.docked .modal-body { overflow-y: auto; }
-.modal.docked .mocap-list { max-height: 18vh; grid-template-columns: 1fr 1fr; }
+.modal.docked .mocap-list { max-height: 26vh; grid-template-columns: 1fr 1fr; }
+.modal.docked .mocap-list:has(+ .mocap-player[style*="none"]) { max-height: 42vh; } /* nothing chosen yet: more of the list */
