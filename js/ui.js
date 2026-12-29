@@ -19,7 +19,7 @@ import * as Platform from './platform.js';
 import * as X from './exporters.js';
 import { encodeVideo, hevcSupported } from './video.js';
 import { QUALITIES as TL_QUALITIES } from './timelapse.js';
-import { ADJUSTMENTS, FloatingTransform, alphaBounds, wandMask, wandRegion, regionToCanvas, GRADIENT_PRESETS, gaussian } from './tools.js';
+import { ADJUSTMENTS, FloatingTransform, alphaBounds, wandMask, wandRegion, regionToCanvas, GRADIENT_PRESETS, gaussian, curveLUT } from './tools.js';
 import { FILTER_LOOKS, runLook } from './looks.js';
 import { parallelAdjust, wandRegionAsync } from './pool.js';
 import * as store from './storage.js';
@@ -1739,13 +1739,97 @@ export function openAdjustments(app, anchor) {
   if (cancelEditPopover()) return;
   app.finishTransient();
   const body = h('div');
-  body.append(menuItem('adjust', 'Filters (one-tap looks)…', () => { closePopover(); setTimeout(() => openFilters(app, anchor), 0); }));
-  body.append(menuItem('adjust', 'Lighting (light the drawing like a 3D model)…', () => openAdjust(app, 'lighting', anchor)));
-  body.append(menuItem('adjust', 'Liquify', () => { closePopover(); app.setTool('liquify'); }));
-  body.append(menuItem('adjust', 'Outline', () => { closePopover(); setTimeout(() => openOutline(app, anchor), 0); }));
-  body.append(menuItem('adjust', 'Colouring stacks (layer presets)', () => { closePopover(); setTimeout(() => openStacks(app, anchor), 0); }));
-  for (const [k, a] of Object.entries(ADJUSTMENTS)) if (!a.hidden) body.append(menuItem('adjust', a.name, () => openAdjust(app, k, anchor)));
+  // two tabs so the list isn't one long column: colouring tools, and filters / effects
+  let tab = store.prefs.get('adjTab', 'colour');
+  const tabs = h('div', { class: 'sheet-seg adj-tabs' }), list = h('div');
+  const COLOUR = ['hsb', 'balance', 'curves', 'invert', 'posterize', 'threshold', 'lineColor'];
+  const render = () => {
+    tabs.innerHTML = ''; list.innerHTML = '';
+    for (const [k, l] of [['colour', 'Colour'], ['effects', 'Filters & effects']]) tabs.append(h('button', { class: tab === k ? 'on' : '', onclick: () => { tab = k; store.prefs.set('adjTab', k); render(); } }, l));
+    if (tab === 'colour') {
+      list.append(menuItem('adjust', 'Curves (tone graph)…', () => openAdjust(app, 'toneCurve', anchor)));
+      list.append(menuItem('adjust', 'Gradient Map', () => openAdjust(app, 'gradientMap', anchor)));
+      list.append(menuItem('adjust', 'Colouring stacks (layer presets)', () => { closePopover(); setTimeout(() => openStacks(app, anchor), 0); }));
+      for (const k of COLOUR) if (ADJUSTMENTS[k]) list.append(menuItem('adjust', ADJUSTMENTS[k].name, () => openAdjust(app, k, anchor)));
+    } else {
+      list.append(menuItem('adjust', 'Filters (one-tap looks)…', () => { closePopover(); setTimeout(() => openFilters(app, anchor), 0); }));
+      list.append(menuItem('adjust', 'Lighting (light the drawing like a 3D model)…', () => openAdjust(app, 'lighting', anchor)));
+      list.append(menuItem('adjust', 'Liquify', () => { closePopover(); app.setTool('liquify'); }));
+      list.append(menuItem('adjust', 'Outline', () => { closePopover(); setTimeout(() => openOutline(app, anchor), 0); }));
+      for (const [k, a] of Object.entries(ADJUSTMENTS)) if (!a.hidden && k !== 'gradientMap' && !COLOUR.includes(k)) list.append(menuItem('adjust', a.name, () => openAdjust(app, k, anchor)));
+    }
+  };
+  render();
+  body.append(tabs, list);
   openPopover(anchor, { title: 'Adjustments', body, width: 330 });
+}
+
+// Curves: a tone graph. Tap to add a point, drag to move it, drag it off the side (or double-tap)
+// to remove it. RGB shapes all channels; R, G and B each colour on its own. A histogram of the
+// layer sits behind the graph.
+const CURVE_PRESETS = [
+  ['Reset', null], ['Contrast (S)', [[0, 0], [0.25, 0.18], [0.75, 0.84], [1, 1]]], ['Soft contrast', [[0, 0], [0.3, 0.26], [0.7, 0.75], [1, 1]]],
+  ['Fade (matte)', [[0, 0.12], [0.5, 0.52], [1, 0.95]]], ['Brighter', [[0, 0], [0.45, 0.6], [1, 1]]], ['Darker', [[0, 0], [0.55, 0.4], [1, 1]]], ['Invert', [[0, 1], [1, 0]]],
+];
+function curveEditor(params, run, data) {
+  params.curves = { rgb: [], r: [], g: [], b: [] }; // starts straight each time
+  let ch = 'rgb', sel = -1;
+  const S = 260, c = h('canvas', { class: 'curve-graph', width: S * 2, height: S * 2, style: { width: S + 'px', height: S + 'px', touchAction: 'none' } });
+  const x = c.getContext('2d');
+  // histogram (brightness) of the layer, sampled
+  const hist = new Float32Array(64);
+  if (data) { const step = Math.max(4, Math.floor(data.length / 4 / 200000) * 4); for (let i = 0; i < data.length; i += step) if (data[i + 3] > 8) hist[Math.min(63, (data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114) >> 2)]++; }
+  const hmax = Math.max(1, ...hist);
+  const COL = { rgb: '#ffffff', r: '#ff453a', g: '#32d74b', b: '#0a84ff' };
+  const pts = () => { const p = params.curves[ch]; if (!p.length) p.push([0, 0], [1, 1]); return p; };
+  const draw = () => {
+    const W = S * 2; x.clearRect(0, 0, W, W);
+    x.fillStyle = 'rgba(255,255,255,0.04)'; x.fillRect(0, 0, W, W);
+    x.fillStyle = 'rgba(255,255,255,0.13)';
+    for (let i = 0; i < 64; i++) { const hh = (hist[i] / hmax) * W * 0.9; x.fillRect((i / 64) * W, W - hh, W / 64 + 0.5, hh); }
+    x.strokeStyle = 'rgba(255,255,255,0.12)'; x.lineWidth = 1;
+    for (let i = 1; i < 4; i++) { x.beginPath(); x.moveTo((i / 4) * W, 0); x.lineTo((i / 4) * W, W); x.moveTo(0, (i / 4) * W); x.lineTo(W, (i / 4) * W); x.stroke(); }
+    x.beginPath(); x.moveTo(0, W); x.lineTo(W, 0); x.strokeStyle = 'rgba(255,255,255,0.2)'; x.setLineDash([6, 6]); x.stroke(); x.setLineDash([]);
+    // the other channels faintly, the chosen one bright
+    for (const k of ['r', 'g', 'b', 'rgb']) {
+      if (k === ch || !params.curves[k].length) continue;
+      const lut = curveLUT(params.curves[k]); x.beginPath(); for (let v = 0; v < 256; v++) { const px = (v / 255) * W, py = W - (lut[v] / 255) * W; v ? x.lineTo(px, py) : x.moveTo(px, py); }
+      x.strokeStyle = COL[k] + '55'; x.lineWidth = 2; x.stroke();
+    }
+    const lut = curveLUT(pts()); x.beginPath(); for (let v = 0; v < 256; v++) { const px = (v / 255) * W, py = W - (lut[v] / 255) * W; v ? x.lineTo(px, py) : x.moveTo(px, py); }
+    x.strokeStyle = COL[ch]; x.lineWidth = 4; x.stroke();
+    pts().forEach(([px, py], i) => { x.beginPath(); x.arc(px * W, W - py * W, i === sel ? 15 : 11, 0, Math.PI * 2); x.fillStyle = i === sel ? COL[ch] : '#1c1c1e'; x.fill(); x.lineWidth = 4; x.strokeStyle = COL[ch]; x.stroke(); });
+  };
+  const at = (e) => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, 1 - (e.clientY - r.top) / r.height]; };
+  let drag = -1, lastTap = 0, moved = false;
+  const update = () => { draw(); run(); };
+  c.addEventListener('pointerdown', (e) => {
+    try { c.setPointerCapture(e.pointerId); } catch {}
+    const [u, v] = at(e), P = pts();
+    let best = -1, bd = 0.06;
+    P.forEach(([px, py], i) => { const d = Math.hypot(px - u, py - v); if (d < bd) { bd = d; best = i; } });
+    const now = performance.now();
+    if (best >= 0 && now - lastTap < 320 && best === sel && P.length > 2) { P.splice(best, 1); sel = -1; drag = -1; update(); return; }
+    lastTap = now; moved = false;
+    if (best < 0) { P.push([clamp(u, 0, 1), clamp(v, 0, 1)]); P.sort((a, b) => a[0] - b[0]); best = P.findIndex((p) => p[0] === clamp(u, 0, 1)); }
+    drag = sel = best; update();
+  });
+  c.addEventListener('pointermove', (e) => {
+    if (drag < 0) return;
+    const [u, v] = at(e), P = pts(); moved = true;
+    // dragged well off the graph: removed (the two ends stay)
+    if ((u < -0.12 || u > 1.12) && P.length > 2) { P.splice(drag, 1); drag = sel = -1; update(); return; }
+    const lo = drag > 0 ? P[drag - 1][0] + 0.01 : 0, hi = drag < P.length - 1 ? P[drag + 1][0] - 0.01 : 1;
+    P[drag] = [clamp(u, lo, hi), clamp(v, 0, 1)]; update();
+  });
+  const up = () => { drag = -1; };
+  c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
+  const chans = h('div', { class: 'sheet-seg curve-chans' });
+  const renderCh = () => { chans.innerHTML = ''; for (const [k, l] of [['rgb', 'RGB'], ['r', 'Red'], ['g', 'Green'], ['b', 'Blue']]) chans.append(h('button', { class: ch === k ? 'on' : '', onclick: () => { ch = k; sel = -1; renderCh(); draw(); } }, l)); };
+  renderCh();
+  const presets = h('div', { class: 'curve-presets' }, ...CURVE_PRESETS.map(([n, p]) => h('button', { class: 'pill', onclick: () => { params.curves[ch] = p ? p.map((q) => [...q]) : []; if (n === 'Reset' && ch === 'rgb') params.curves = { rgb: [], r: [], g: [], b: [] }; sel = -1; update(); } }, n)));
+  draw();
+  return h('div', { class: 'curve-ed' }, chans, c, h('p', { class: 'hint' }, 'Tap to add a point · drag to move · double-tap or drag off the side to remove. Left = shadows, right = highlights; up = lighter. Reset on RGB clears every channel.'), presets);
 }
 
 // Lighting: a round pad — drag the light around it (its direction), nearer the middle = higher
@@ -1964,6 +2048,7 @@ function openAdjust(app, key, anchor, init = {}) {
   for (const [k, label, min, max, def, step] of adj.params) body.append(field(label, { min, max, step, value: def, fmt: (v) => (step < 1 ? (+v).toFixed(2) : Math.round(v)), onInput: (v) => { params[k] = v; run(); } }));
   if (key === 'gradientMap') { params.stops = store.prefs.get('gmapStops', GRADIENT_PRESETS[0].stops); body.append(gradientEditor(params, run)); }
   if (key === 'lighting') body.prepend(lightPad(params, run));
+  if (key === 'toneCurve') body.prepend(curveEditor(params, run, T[0] && T[0].orig.data));
   if (!adj.params.length) body.append(h('p', { class: 'hint' }, 'Preview shown on canvas.'));
   if (init.back) body.append(h('button', { class: 'small-btn', style: { marginTop: '8px' }, onclick: () => { cancel(); closePopover(); setTimeout(init.back, 0); } }, '‹ Other filters'));
   if (app.selection.active) body.append(h('p', { class: 'hint' }, 'Limited to the current selection.'));

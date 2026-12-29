@@ -1133,3 +1133,12 @@ body.border-eraser .ico.tool[data-tool="eraser"] { box-shadow: inset 0 0 0 2px #
 .harm-seg { display: flex; align-items: flex-end; justify-content: center; min-width: 22px; padding-bottom: 3px; }
 .harm-seg span { font-size: 10px; font-weight: 700; color: #fff; text-shadow: 0 0 3px rgba(0,0,0,0.8); }
 .harm-actions { display: flex; justify-content: flex-end; margin-top: 6px; }
+
+.adj-tabs { display: flex; margin-bottom: 8px; }
+.adj-tabs button { flex: 1; }
+.curve-ed { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-bottom: 6px; }
+.curve-graph { border-radius: 10px; background: #111114; }
+.curve-chans { display: flex; width: 100%; }
+.curve-chans button { flex: 1; }
+.curve-presets { display: flex; flex-wrap: wrap; gap: 5px; justify-content: center; }
+.curve-presets .pill { padding: 3px 10px; font-size: 11px; }

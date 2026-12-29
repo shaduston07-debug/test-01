@@ -673,6 +673,19 @@ export const ADJUSTMENTS = {
     name: 'Change line color (uses current color)', params: [],
     run(d, p) { const [r, g, b] = hexToRgb(p.color); for (let i = 0; i < d.length; i += 4) { d[i] = r; d[i + 1] = g; d[i + 2] = b; } },
   },
+  // Curves: drag points on a graph to remap tones — p.curves = { rgb, r, g, b }, each a list of
+  // [x, y] points (0–1); RGB first, then each colour channel on its own
+  toneCurve: {
+    name: 'Curves', hidden: true,
+    params: [['mix', 'Strength', 0, 100, 100, 1]],
+    run(d, p) {
+      const C = p.curves || {}, m = (p.mix ?? 100) / 100;
+      const all = curveLUT(C.rgb), lr = curveLUT(C.r), lg = curveLUT(C.g), lb = curveLUT(C.b);
+      const R = new Uint8ClampedArray(256), G = new Uint8ClampedArray(256), B = new Uint8ClampedArray(256);
+      for (let v = 0; v < 256; v++) { R[v] = v + (lr[all[v]] - v) * m; G[v] = v + (lg[all[v]] - v) * m; B[v] = v + (lb[all[v]] - v) * m; }
+      for (let i = 0; i < d.length; i += 4) { d[i] = R[d[i]]; d[i + 1] = G[d[i + 1]]; d[i + 2] = B[d[i + 2]]; }
+    },
+  },
   // a light on a flat drawing (see lighting.js); its direction / colour come from the light pad
   lighting: {
     name: 'Lighting', hidden: true, full: true,
@@ -693,6 +706,33 @@ export const ADJUSTMENTS = {
     },
   },
 };
+
+// A smooth curve through the points (monotone cubic, so it never overshoots into wobbles), as
+// a 256-entry lookup table. Points are [x, y] in 0–1; no points = a straight line.
+export function curveLUT(pts) {
+  const lut = new Uint8ClampedArray(256);
+  const P = (pts && pts.length ? pts : [[0, 0], [1, 1]]).slice().sort((a, b) => a[0] - b[0]);
+  if (P[0][0] > 0) P.unshift([0, P[0][1]]);
+  if (P[P.length - 1][0] < 1) P.push([1, P[P.length - 1][1]]);
+  const n = P.length, dx = [], sl = [], t = new Array(n);
+  for (let i = 0; i < n - 1; i++) { dx[i] = Math.max(1e-6, P[i + 1][0] - P[i][0]); sl[i] = (P[i + 1][1] - P[i][1]) / dx[i]; }
+  t[0] = sl[0]; t[n - 1] = sl[n - 2];
+  for (let i = 1; i < n - 1; i++) t[i] = sl[i - 1] * sl[i] <= 0 ? 0 : (sl[i - 1] + sl[i]) / 2;
+  for (let i = 0; i < n - 1; i++) {
+    if (sl[i] === 0) { t[i] = t[i + 1] = 0; continue; }
+    const a = t[i] / sl[i], b = t[i + 1] / sl[i], q = a * a + b * b;
+    if (q > 9) { const k = 3 / Math.sqrt(q); t[i] = k * a * sl[i]; t[i + 1] = k * b * sl[i]; }
+  }
+  let k = 0;
+  for (let v = 0; v < 256; v++) {
+    const x = v / 255;
+    while (k < n - 2 && x > P[k + 1][0]) k++;
+    const h = dx[k], u = clamp((x - P[k][0]) / h, 0, 1), u2 = u * u, u3 = u2 * u;
+    const y = (2 * u3 - 3 * u2 + 1) * P[k][1] + (u3 - 2 * u2 + u) * h * t[k] + (-2 * u3 + 3 * u2) * P[k + 1][1] + (u3 - u2) * h * t[k + 1];
+    lut[v] = clamp(y, 0, 1) * 255;
+  }
+  return lut;
+}
 
 // 256-entry RGB lookup table for a gradient (stops sorted by position)
 export function gradientLUT(stops) {
