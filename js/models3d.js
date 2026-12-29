@@ -1098,7 +1098,10 @@ function anatomy(fig, pose, o = {}) {
     if (up && fo) {
       const ax = X.clone().multiplyScalar(sx), d = ax.clone().applyQuaternion(fo), bend = Math.acos(clip(d.dot(ax), -1, 1));
       // the elbow closes forwards: turn the upper arm about itself until the forearm lies that way
-      const turn = -Math.atan2(d.y, d.z) * st(12 * rad, 35 * rad, bend), R = rot(X, turn);
+      let turn; const wa = st(12 * rad, 35 * rad, bend), ta = -Math.atan2(d.y, d.z);
+      if (o.trk) turn = o.trk[S].arm; else turn = ta * wa;
+      if (o.rec) o.rec[S].arm = [Math.cos(ta) * wa, Math.sin(ta) * wa];
+      const R = rot(X, turn);
       up = up.multiply(R); fo = R.clone().invert().multiply(fo);
       // the forearm = its hinge bend, then a turn about its own length
       const d2 = ax.clone().applyQuaternion(fo), hinge = new T.Quaternion().setFromUnitVectors(ax, d2);
@@ -1106,8 +1109,10 @@ function anatomy(fig, pose, o = {}) {
       if (ha) {
         const hd = ax.clone().applyQuaternion(ha), swing = new T.Quaternion().setFromUnitVectors(ax, hd), th = twistOf(swing.clone().invert().multiply(ha), 0);
         // the hand's whole turn from the elbow: from palm down (a little past) round to palm up
-        let all = tf + th; const w = st(12 * rad, 35 * rad, bend); while (all > 95 * rad) all -= 2 * Math.PI; while (all < -265 * rad) all += 2 * Math.PI;
-        all += (clip(all, -170 * rad, 20 * rad) - all) * w;
+        let all = tf + th; while (all > 95 * rad) all -= 2 * Math.PI; while (all < -265 * rad) all += 2 * Math.PI;
+        if (o.rec) o.rec[S].all = all;
+        if (o.trk && o.trk[S].all !== undefined) all = o.trk[S].all;
+        all += (clip(all, -170 * rad, 20 * rad) - all) * (o.trk ? 1 : wa);
         const keep = clip(all * 0.4, -38 * rad, 38 * rad); tf = all - keep;
         // bend of the wrist: up / down and sideways (towards the little finger more than the thumb)
         let ud = Math.asin(clip(hd.y, -1, 1)), side = Math.atan2(hd.z, Math.max(0.05, hd.x * sx));
@@ -1115,6 +1120,8 @@ function anatomy(fig, pose, o = {}) {
         const c = Math.cos(tf - twistOf(hinge.clone().invert().multiply(fo), 0)), s0 = Math.sin(tf - twistOf(hinge.clone().invert().multiply(fo), 0));
         [ud, side] = [ud * c + side * s0, side * c - ud * s0];
         ud = clip(ud, -65 * rad, 60 * rad); side = clip(side, -26 * rad, 22 * rad);
+        if (o.rec) { o.rec[S].ud = ud; o.rec[S].side = side; }
+        if (o.trk && o.trk[S].ud !== undefined) { ud = o.trk[S].ud; side = o.trk[S].side; }
         const nd = new T.Vector3(sx * Math.cos(ud) * Math.cos(side), Math.sin(ud), Math.cos(ud) * Math.sin(side));
         ha = new T.Quaternion().setFromUnitVectors(ax, nd).multiply(rot(X, keep));
         if (o.palm && o.palm[S]) { ha = o.palm[S].half.clone().invert().multiply(ha).multiply(o.palm[S].full); }
@@ -1129,13 +1136,14 @@ function anatomy(fig, pose, o = {}) {
       const tl = fig.world['knee' + S].clone().sub(fig.world['hip' + S]).normalize(), sl = fig.world['foot' + S].clone().sub(fig.world['knee' + S]).normalize();
       const d = sl.clone().applyQuaternion(sh), bend = Math.acos(clip(d.dot(tl), -1, 1));
       const off = Math.atan2(d.x - tl.x, -(d.z - tl.z)); // 0: the shin folds straight back
-      let turn = -off * st(12 * rad, 30 * rad, bend);
-      if (o.noFeet && bend < 30 * rad) { // nothing recorded but the bone itself: a straight leg faces with the hips
-        const f = Z.clone().applyQuaternion(th.clone().invert()); turn += Math.atan2(f.x, f.z) * (1 - st(12 * rad, 30 * rad, bend));
-      }
+      const wl = st(12 * rad, 30 * rad, bend); let turn = -off * wl, face = 0;
+      if (o.noFeet) { const f = Z.clone().applyQuaternion(th.clone().invert()); face = Math.atan2(f.x, f.z); if (bend < 30 * rad) turn += face * (1 - wl); } // nothing recorded but the bone itself: a straight leg faces with the hips
+      if (o.rec) { const k = o.noFeet ? 0.25 * (1 - wl) : 0; o.rec[S].leg = [Math.cos(off) * wl + Math.cos(face) * k, -Math.sin(off) * wl + Math.sin(face) * k]; }
+      if (o.trk) turn = o.trk[S].leg;
       const R = rot(tl.clone().negate(), turn);
       th = th.multiply(R); sh = R.clone().invert().multiply(sh);
-      const d2 = sl.clone().applyQuaternion(sh), hinge = new T.Quaternion().setFromUnitVectors(sl, d2), tw = twistOf(hinge.clone().invert().multiply(sh), 1), sh0 = sh;
+      const d2 = sl.clone().applyQuaternion(sh); { const fwd = d2.z - tl.z, m = Math.sin(3 * rad); if (fwd > m) { d2.z = tl.z + m; d2.normalize(); } } // a knee doesn't bend forwards
+      const hinge = new T.Quaternion().setFromUnitVectors(sl, d2), tw = twistOf(hinge.clone().invert().multiply(sh), 1), sh0 = sh;
       sh = hinge.multiply(rot(Y, clip(tw, -10 * rad, 10 * rad)));
       if (ft) ft = sh.clone().invert().multiply(sh0).multiply(ft);
       pose['hip' + S] = th.toArray(); pose['knee' + S] = sh.toArray();
@@ -1148,6 +1156,8 @@ function anatomy(fig, pose, o = {}) {
           const dn = Y.clone().negate().applyQuaternion(chain), tilt = Math.acos(clip(-dn.y, -1, 1)); px = clip(-Math.asin(clip(-Z.clone().applyQuaternion(chain).y, -1, 1)), -30 * rad, 45 * rad); px += (26 * rad - px) * st(35 * rad, 70 * rad, tilt); y = 6 * rad; r = 0;
         }
         px = clip(px, -34 * rad, 52 * rad); y = clip(y, -18 * rad, 30 * rad); r = clip(r, -16 * rad, 16 * rad);
+        if (o.rec) Object.assign(o.rec[S], { px, y, r });
+        if (o.trk && o.trk[S].px !== undefined) ({ px, y, r } = o.trk[S]);
         pose['foot' + S] = new T.Quaternion().setFromEuler(new T.Euler(px, y * sx, r * sx, 'YXZ')).toArray();
       }
     }
@@ -1169,7 +1179,8 @@ export function retargetBVH(bvh, frameIndex, fig, opt = {}) {
   yaw.multiply(upFix);
   // a still pose faces the front whichever way the performer was heading (cur only, not the rest)
   let face = new T.Quaternion();
-  if (opt.face && map.hipL && map.hipR) {
+  if (opt.faceQ) face = opt.faceQ;
+  else if (opt.face && map.hipL && map.hipR) {
     const l = cur.get(map.hipL).p.clone().sub(cur.get(map.hipR).p).applyQuaternion(yaw); l.y = 0;
     if (l.length() > 0.35 * rest.get(map.hipL).p.distanceTo(rest.get(map.hipR).p)) face.setFromAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(l.z, l.x));
   }
@@ -1222,7 +1233,6 @@ export function retargetBVH(bvh, frameIndex, fig, opt = {}) {
       worldRot[n] = pw.clone().multiply(lq);
     }
   }
-  anatomy(fig, pose, { noFeet: opt.noFeet, palm });
   // height: lift / lower the pelvis by the same proportion
   if (map.hipL && map.footL) {
     const legB = rest.get(map.hipL).p.distanceTo(rest.get(map.footL).p), legO = fig.world.hipL.distanceTo(fig.world.footL), k = legO / (legB || 1);
@@ -1231,7 +1241,93 @@ export function retargetBVH(bvh, frameIndex, fig, opt = {}) {
   }
   // a recording without fingers: a natural hand (or the grip / fist the motion needs), not a flat one
   for (const S of ['L', 'R']) if (!map['index' + S + 2]) Object.assign(pose, poseFromDegrees(handPose((opt.hands || {})[S] || opt.hand || 'Relaxed', S, !!fig.planarHands)));
+  fig.palmRoll = palm; if (opt.head) opt.head(P(map.hipL, cur).sub(P(map.hipR, cur)));
+  if (opt.raw) return pose;
+  anatomy(fig, pose, { noFeet: opt.noFeet, palm });
+  if (opt.ground) pose.$root = [0, ((pose.$root || [0, 0, 0])[1]) - lowest(fig, pose), 0];
   return pose;
+}
+// Height of the lowest part of a posed figure over the floor (in figure heights): the soles, and the
+// joints with the flesh around them.
+const FLESH = { pelvis: 0.062, chest: 0.06, head: 0.05, shoulderL: 0.035, shoulderR: 0.035, elbowL: 0.022, elbowR: 0.022, handL: 0.014, handR: 0.014, middleL2: 0.007, middleR2: 0.007, hipL: 0.055, hipR: 0.055, kneeL: 0.028, kneeR: 0.028 };
+export function lowest(fig, pose) {
+  const D = Math.PI / 180, q = {}, at = {}, H = fig.H; let lo = Infinity;
+  for (const n of humanJointNames()) {
+    if (!fig.joints[n] || !fig.world[n]) continue;
+    const par = fig.joints[n].parent && fig.joints[n].parent.name, has = par && q[par];
+    const e = (fig.rest || HUMAN_REST)[n] || [0, 0, 0], l = pose[n] ? new T.Quaternion(...pose[n]) : new T.Quaternion().setFromEuler(new T.Euler(e[0] * D, e[1] * D, e[2] * D));
+    q[n] = has ? q[par].clone().multiply(l) : l;
+    at[n] = has ? fig.world[n].clone().sub(fig.world[par]).applyQuaternion(q[par]).add(at[par]) : fig.world[n].clone().add(new T.Vector3(0, ((pose.$root || [0, 0, 0])[1]) * H, 0));
+    if (/^foot/.test(n)) { const h = fig.world[n].y; for (const z of [-0.025, 0.05, 0.1]) lo = Math.min(lo, new T.Vector3(0, -h + (z > 0.08 ? 0.004 * H : 0), z * H).applyQuaternion(q[n]).add(at[n]).y); }
+    else if (FLESH[n]) lo = Math.min(lo, at[n].y - FLESH[n] * H);
+  }
+  for (const S of ['L', 'R']) for (const f of ['index', 'middle', 'ring', 'thumb']) if (at[f + S + 3] && at[f + S + 2]) lo = Math.min(lo, at[f + S + 3].y + (at[f + S + 3].y - at[f + S + 2].y) * 1.1 - 0.005 * H, at[f + S + 2].y - 0.007 * H);
+  return lo / H;
+}
+// A whole recording at once. One frame alone can't tell which way a nearly straight arm or leg is
+// turned, so its elbow, knee or palm may flip from frame to frame; over the clip those turns are
+// smoothed (the bones' directions stay as recorded) and the feet rest on the floor.
+export function bvhTrack(bvh, fig, opt = {}) {
+  const n = bvh.frames.length, out = [];
+  // the clip faces you: turned as a whole by the way the performer mostly faces
+  { const l = new T.Vector3(), m = mapBVH(bvh); if (m.hipL && m.hipR) { for (let i = 0; i < 9; i++) retargetBVH(bvh, Math.round((n - 1) * i / 8), fig, { ...opt, raw: true, head: (v) => { v.y = 0; if (v.length() > 1e-6) l.add(v.normalize()); } }); if (l.length() > 2) opt = { ...opt, faceQ: new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(l.z, l.x)) }; } }
+  for (let k = 0; k < n; k++) out.push(retargetBVH(bvh, k, fig, { ...opt, raw: true }));
+  const palm = fig.palmRoll, sig = Math.max(1, 0.07 / (bvh.frameTime || 1 / 30)), W = Math.ceil(sig * 2.5), g = Array.from({ length: 2 * W + 1 }, (_, i) => Math.exp(-0.5 * ((i - W) / sig) ** 2));
+  const smooth = (f, s = 1) => Array.from({ length: n }, (_, k) => { let a = 0, b = 0; for (let i = -W; i <= W; i++) { const t = Math.max(0, Math.min(n - 1, k + i)), w = g[i + W] ** s; a += w * f(t); b += w; } return a / b; });
+  const med = (a) => a.map((_, k) => { const v = []; for (let i = -2; i <= 2; i++) v.push(a[Math.max(0, Math.min(n - 1, k + i))]); return v.sort((x, y) => x - y)[2]; });
+  const copy = (p) => ({ ...p }), blank = () => ({ L: {}, R: {} }), trk = out.map(blank);
+  const pass = () => out.map((p, k) => { const rec = blank(); anatomy(fig, copy(p), { noFeet: opt.noFeet, palm, rec, trk: k >= 0 && trk[k].L.arm !== undefined ? trk[k] : null }); return rec; });
+  // the recorded turn of an upper arm or thigh about itself can jump half round in one frame: carried
+  // through the clip without the jumps (what hangs on it stays where it is)
+  for (const S of ['L', 'R']) for (const [a, b] of [['shoulder', 'elbow'], ['hip', 'knee']]) {
+    if (!out[0][a + S] || !out[0][b + S]) continue;
+    const ax = fig.world[b + S].clone().sub(fig.world[a + S]).normalize(); let was = null, cum = 0;
+    for (let k = 0; k < n; k++) {
+      const q = new T.Quaternion(...out[k][a + S]);
+      if (was) { const d = was.clone().invert().multiply(q), tw = 2 * Math.atan2(d.x * ax.x + d.y * ax.y + d.z * ax.z, d.w), t = Math.atan2(Math.sin(tw), Math.cos(tw)); if (Math.abs(t) > 0.5) cum -= t; }
+      was = q.clone(); if (!cum) continue;
+      const R = new T.Quaternion().setFromAxisAngle(ax, cum); out[k][a + S] = q.multiply(R).toArray(); out[k][b + S] = R.invert().multiply(new T.Quaternion(...out[k][b + S])).toArray();
+    }
+  }
+  let rec = pass();
+  for (const S of ['L', 'R']) for (const key of ['arm', 'leg']) {
+    // direction averaged with its reliability; where nothing says otherwise, the plain rest turn
+    const v = (k) => (rec[k][S][key] || [0, 0]), x = smooth((k) => v(k)[0] + 0.02), y = smooth((k) => v(k)[1]);
+    // a far-off neighbour only counts little: hold the last sure direction through a straight stretch
+    let last = null; for (let k = 0; k < n; k++) { const m = Math.hypot(x[k], y[k]); if (m > 0.05) last = [x[k] / m, y[k] / m]; else if (last) { x[k] += last[0] * (0.05 - m); y[k] += last[1] * (0.05 - m); } trk[k][S][key] = Math.atan2(y[k], x[k]); }
+    const u = trk.map((t) => t[S][key]); for (let k = 1; k < n; k++) u[k] += Math.round((u[k - 1] - u[k]) / (2 * Math.PI)) * 2 * Math.PI;
+    const e = smooth((k) => u[k]); for (let k = 0; k < n; k++) trk[k][S][key] = e[k];
+  }
+  rec = pass();
+  const TAU = Math.PI * 2;
+  for (const S of ['L', 'R']) {
+    if (rec[0][S].all !== undefined) {
+      const a = rec.map((r) => r[S].all); for (let k = 1; k < n; k++) a[k] += Math.round((a[k - 1] - a[k]) / TAU) * TAU;
+      const mid = [...a].sort((x, y) => x - y)[n >> 1], sh = Math.round((-1.3 - mid) / TAU) * TAU, b = med(a.map((x) => x + sh)), c = smooth((k) => b[k], 3);
+      for (let k = 0; k < n; k++) trk[k][S].all = c[k];
+    }
+  }
+  rec = pass();
+  for (const S of ['L', 'R']) for (const key of ['ud', 'side', 'px', 'y', 'r']) {
+    if (rec[0][S][key] === undefined) continue;
+    const b = med(rec.map((r) => r[S][key])), c = smooth((k) => b[k], 3); for (let k = 0; k < n; k++) trk[k][S][key] = c[k];
+  }
+  const low = out.map((p, k) => { anatomy(fig, p, { noFeet: opt.noFeet, palm, trk: trk[k] }); return lowest(fig, p); });
+  // the floor: where the figure stands for most of the clip; never sunk into it
+  const base = [...low].sort((a, b) => a - b)[Math.floor(n * 0.15)], sink = low.map((l) => Math.max(0, base - l)), up = smooth((k) => Math.max(sink[Math.max(0, k - 1)], sink[k], sink[Math.min(n - 1, k + 1)]), 3);
+  out.forEach((p, k) => { p.$root = [0, ((p.$root || [0, 0, 0])[1]) - base + Math.max(up[k], 0), 0]; });
+  return out;
+}
+// Keeps a wrist within its range after an arm was moved (q: the hand's local rotation).
+export function limitWrist(q, S, fig) {
+  const rad = Math.PI / 180, sx = S === 'L' ? 1 : -1, ax = new T.Vector3(sx, 0, 0), pal = fig.palmRoll && fig.palmRoll[S], h = q.clone();
+  if (pal) h.premultiply(pal.half).multiply(pal.full.clone().invert());
+  const d = ax.clone().applyQuaternion(h), sw = new T.Quaternion().setFromUnitVectors(ax, d), tw = sw.clone().invert().multiply(h);
+  let ud = Math.asin(Math.max(-1, Math.min(1, d.y))), side = Math.atan2(d.z, Math.max(0.05, d.x * sx)); const u0 = ud, s0 = side;
+  ud = Math.max(-68 * rad, Math.min(62 * rad, ud)); side = Math.max(-30 * rad, Math.min(26 * rad, side)); if (u0 === ud && s0 === side) return q;
+  const nd = new T.Vector3(sx * Math.cos(ud) * Math.cos(side), Math.sin(ud), Math.cos(ud) * Math.sin(side));
+  const o = new T.Quaternion().setFromUnitVectors(ax, nd).multiply(tw); if (pal) o.premultiply(pal.half.clone().invert()).multiply(pal.full);
+  return o;
 }
 // Retarget a Clip Studio pose (world bone positions in cm + rotations, from clipfile.js) onto a
 // drawing figure. Every joint gets a full orientation, not just a direction:

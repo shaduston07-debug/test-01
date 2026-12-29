@@ -573,7 +573,9 @@ function armsOut(e) {
       e.fig.bodyShape = AC.measureBody(e.node, e.joints, e.fig.H); e.fig.bodyKey = key;
     }
     syncObject(e);
-    const r = AC.clearArms(e.node, e.joints, e.fig.bodyShape, e.fig.H); if (e.fig.drive) e.fig.drive();
+    const r = AC.clearArms(e.node, e.joints, e.fig.bodyShape, e.fig.H);
+    for (const S of ['L', 'R']) if (r.set['hand' + S]) { const j = e.joints['hand' + S]; j.quaternion.copy(M.limitWrist(j.quaternion, S, e.fig)); r.set['hand' + S] = j.quaternion.toArray(); }
+    if (e.fig.drive) e.fig.drive();
     return r;
   } catch (err) { console.warn('arms', err); syncObject(e); return null; }
 }
@@ -587,7 +589,28 @@ async function stillPoses() {
 const _stillBvh = new Map();
 function stillPose(p, lib, fig) {
   if (!_stillBvh.has(p)) _stillBvh.set(p, M.parseBVH(lib.sk[p.k] + 'MOTION\nFrames: 1\nFrame Time: 0.033333\n' + p.r + '\n'));
-  return M.retargetBVH(_stillBvh.get(p), 0, fig, { face: true, hand: p.h, noFeet: !!p.nf });
+  return M.retargetBVH(_stillBvh.get(p), 0, fig, { face: true, hand: p.h, noFeet: !!p.nf, ground: !p.air });
+}
+// A motion with its arms kept out of the body in every frame, the corrections eased from frame to
+// frame so a hand slides round the hip instead of jumping. Works in short slices; stopped() ends it.
+const ARM_J = ['shoulderL', 'elbowL', 'handL', 'shoulderR', 'elbowR', 'handR'];
+async function settleTrack(e, track, stopped = () => false) {
+  if (!store.prefs.get('armsOut', true) || e.rig !== 'human') return null;
+  const n = track.length, fix = [], keep = e.data.pose; let t0 = performance.now();
+  for (let k = 0; k < n; k++) {
+    e.data.pose = track[k]; const r = armsOut(e), f = {};
+    if (r) for (const j of ARM_J) if (r.set[j] && track[k][j]) { const d = new T.Quaternion(...track[k][j]).invert().multiply(new T.Quaternion(...r.set[j])); if (d.w < 0) d.set(-d.x, -d.y, -d.z, -d.w); f[j] = d; }
+    fix.push(f); e.data.pose = keep;
+    if (performance.now() - t0 > 10) { syncObject(e); await new Promise((r2) => setTimeout(r2, 0)); if (stopped()) return null; t0 = performance.now(); }
+  }
+  syncObject(e);
+  const out = track.map((p) => ({ ...p })), W = 5;
+  for (const j of ARM_J) for (let k = 0; k < n; k++) {
+    if (!track[k][j]) continue; let x = 0, y = 0, z = 0, w = 0, any = false;
+    for (let i = -W; i <= W; i++) { const d = fix[Math.max(0, Math.min(n - 1, k + i))][j], g = Math.exp(-0.5 * (i / 2.2) ** 2); if (d) { any = true; x += d.x * g; y += d.y * g; z += d.z * g; w += d.w * g; } else w += g; }
+    if (any) out[k][j] = new T.Quaternion(...track[k][j]).multiply(new T.Quaternion(x, y, z, w).normalize()).toArray();
+  }
+  return out;
 }
 function settlePose(e) { syncObject(e); const r = armsOut(e); if (r) e.data.pose = { ...e.data.pose, ...r.set }; return r; }
 
@@ -3225,7 +3248,8 @@ export function tool3d(app) {
     mirrorPose() { const e = this.poseTarget(); if (!e || e.rig !== 'human') return; const b = this.snapshot(); e.data.pose = M.mirrorStored(e.data.pose || {}); syncObject(e); this.commit('Mirror pose', b); this.redraw(1); },
     // back to the pose it came in (as modelled, or the figure's standing pose), hands included
     // (for tests) puts a pose on the selected figure the way the pose menus do
-    testPose(pose) { const e = this.selEntry(); e.data.pose = pose; return settlePose(e); },
+    testTrack(track) { return settleTrack(this.selEntry(), track); },
+    testPose(pose, raw) { if (raw) { const e = this.selEntry(); e.data.pose = pose; syncObject(e); return null; } const e = this.selEntry(); e.data.pose = pose; return settlePose(e); },
     resetPose() { const e = this.poseTarget(); if (!e) return; const b = this.snapshot(); e.data.pose = {}; delete e.data.hand; syncObject(e); this.commit('Original pose', b); this.redraw(1); this.panelRefresh && this.panelRefresh(); },
     // back to where this layer's camera started (the default view, or the framing a big scene got)
     resetCamera() { const L = this.layer(); if (!L) return; const s = L.scene3d, b = this.snapshot(); s.camera = JSON.parse(JSON.stringify(s.camHome || defaultScene().camera)); s.followPersp = false; this.commit('Original camera', b); this.redraw(1); this.panelRefresh && this.panelRefresh(); },
@@ -3246,10 +3270,10 @@ export function tool3d(app) {
       const snap = this.snapshot(), cache = this._mocap || (this._mocap = new Map());
       const groups = [...new Set(man.map((m) => m.group))];
       let group = store.prefs.get('mocapGroup', groups[0]); if (!groups.includes(group)) group = groups[0];
-      let cur = null, bvh = null, k = 0, timer = 0, busy = false;
+      let cur = null, bvh = null, track = null, ready = null, k = 0, timer = 0, busy = false, closed = false;
       const show = () => {
         if (!bvh || busy) return; busy = true;
-        try { e.data.pose = M.retargetBVH(bvh, k, e.fig, { hand: cur && cur.hand, noFeet: !!(cur && cur.noFeet) }); settlePose(e); this.redraw(this.previewScale()); } catch (err) { toast(err.message, 4000); }
+        try { if (ready) { e.data.pose = { ...ready[k] }; syncObject(e); } else { e.data.pose = { ...track[k] }; settlePose(e); } this.redraw(this.previewScale()); } catch (err) { toast(err.message, 4000); }
         busy = false; slider.value = String(k); label.textContent = `${(k * bvh.frameTime).toFixed(1)} s · frame ${k + 1} of ${bvh.frames.length}`;
       };
       const stop = () => { if (timer) clearInterval(timer); timer = 0; playBtn.textContent = '▶ Play'; };
@@ -3262,11 +3286,12 @@ export function tool3d(app) {
           last += (n * bvh.frameTime * 1000) / (+speed.value || 1); k = (k + n) % bvh.frames.length; show();
         }, 33);
       };
+      const prepare = async () => { ready = null; const tr = track; const r = await settleTrack(e, tr, () => tr !== track || closed); if (r && tr === track) ready = r; };
       const pick = async (m) => {
-        stop(); cur = m; renderList();
+        stop(); cur = m; ready = null; renderList();
         try {
           if (!cache.has(m.file)) cache.set(m.file, M.parseBVH(await (await fetch('vendor/mocap/' + m.file)).text()));
-          bvh = cache.get(m.file);
+          bvh = cache.get(m.file); track = M.bvhTrack(bvh, e.fig, { hand: m.hand, noFeet: !!m.noFeet }); prepare();
         } catch (err) { toast('Could not load this motion: ' + err.message, 4000); return; }
         slider.max = String(bvh.frames.length - 1); k = Math.floor(bvh.frames.length / 3); player.style.display = ''; title.textContent = m.title; show();
       };
@@ -3287,11 +3312,11 @@ export function tool3d(app) {
       speed.onchange = () => { if (timer) { stop(); play(); } };
       const player = h('div', { class: 'mocap-player', style: { display: 'none' } }, title, slider, label, h('div', { class: 'mocap-ctl' }, stepBtn(-10, '−10'), stepBtn(-1, '‹'), playBtn, stepBtn(1, '›'), stepBtn(10, '+10'), speed));
       renderList();
-      dialog({ title: `Motion library (${man.length} motions)`, docked: true, body: h('div', {}, h('p', { class: 'hint' }, 'Real motion capture. Pick a motion, play or scrub it, and keep the frame you want to draw over. Orbit the camera to see it from any side.'), tabs, list, switchRow('Keep arms out of the body', store.prefs.get('armsOut', true), (v) => { store.prefs.set('armsOut', v); show(); }), player), actions: [
+      dialog({ title: `Motion library (${man.length} motions)`, docked: true, body: h('div', {}, h('p', { class: 'hint' }, 'Real motion capture. Pick a motion, play or scrub it, and keep the frame you want to draw over. Orbit the camera to see it from any side.'), tabs, list, switchRow('Keep arms out of the body', store.prefs.get('armsOut', true), (v) => { store.prefs.set('armsOut', v); ready = null; if (track) { show(); prepare(); } }), player), actions: [
         { label: 'Credits', onClick: async () => { const L = await import('./learn/learn.js'); L.creditsDialog(); return false; } },
         { label: 'Cancel', onClick: () => { stop(); const s0 = JSON.parse(snap); e.data.pose = s0.objects.find((x) => x.id === e.data.id)?.pose || {}; syncObject(e); this.redraw(1); } },
         { label: 'Keep this pose', primary: true, onClick: () => { stop(); this.commit(cur ? 'Motion: ' + cur.title : 'Motion', snap); this.redraw(1); } },
-      ], onClose: () => stop() });
+      ], onClose: () => { closed = true; stop(); } });
     },
     bvhMenu() {
       const e = this.poseTarget(); if (!e || e.rig !== 'human') return;
@@ -3431,7 +3456,8 @@ export function tool3d(app) {
       const info = M.bvhInfo(bvh);
       if (!info.hasBody) { toast(`Only ${info.mapped} joints matched a human skeleton — this BVH may use unusual joint names`, 5000); if (!info.mapped) return; }
       const b = this.snapshot();
-      const show = (k) => { try { e.data.pose = M.retargetBVH(bvh, k, e.fig); settlePose(e); this.redraw(this.previewScale()); } catch (err) { toast(err.message, 4000); } };
+      let track = null; if (bvh.frames.length > 1 && bvh.frames.length <= 3000) { try { track = M.bvhTrack(bvh, e.fig); } catch (err) { console.warn('bvh track', err); } }
+      const show = (k) => { try { e.data.pose = track ? { ...track[k] } : M.retargetBVH(bvh, k, e.fig, { ground: true }); settlePose(e); this.redraw(this.previewScale()); } catch (err) { toast(err.message, 4000); } };
       show(0);
       if (bvh.frames.length === 1) { this.commit('Import BVH pose', b); this.redraw(1); toast(`Pose imported (${info.mapped} joints matched)`); return; }
       let k = 0;
