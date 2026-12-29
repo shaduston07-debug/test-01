@@ -89,7 +89,7 @@ function menus() {
       ['Tonal correction / Adjustments…', (e, b) => UI.openAdjustments(app, b)],
     ],
     Layer: [
-      ['New raster layer', () => { if (anim) { toast('Use ＋ Track in the timeline'); return; } if (app.canAddRaster()) { insertLayer(app, new Layer(d.width, d.height, { name: 'Layer ' + (d.layers.filter((l) => l.isRaster).length + 1), panelMask: d.mode === 'webtoon' })); rerenderLayers(); } }],
+      ['New raster layer', () => { if (anim) { app.timeline.addTrack(); return; } if (app.canAddRaster()) { insertLayer(app, new Layer(d.width, d.height, { name: 'Layer ' + (d.layers.filter((l) => l.isRaster).length + 1), panelMask: d.mode === 'webtoon' })); rerenderLayers(); } }],
       ['New layer folder', () => { if (anim) return; const g = new Layer(d.width, d.height, { type: 'group', name: 'Folder' }); insertLayer(app, g); rerenderLayers(); }, '', anim],
       ['Duplicate layer', () => duplicateActive(), '', anim],
       '-',

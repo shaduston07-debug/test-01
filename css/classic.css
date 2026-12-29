@@ -132,7 +132,7 @@ body.classic-ui .float-win[data-key=color] { top: var(--cs-top) !important; heig
 .cs-layerbar .cs-vb { padding-top: 2px; }
 .cs-blend { width: 100%; height: 26px; background: #1f1f22; color: #e8e8ec; border: 1px solid #141416; border-radius: 2px; padding: 0 6px; font-size: 12.5px; }
 body.classic-ui .float-win[data-key=layers] { top: calc(42% + 100px) !important; bottom: 0; height: auto; max-height: none !important; }
-body.classic-ui.mode-animate .float-win[data-key=layers] { bottom: 200px; }
+body.classic-ui.mode-animate .float-win[data-key=layers] { bottom: 0; }
 body.classic-ui .float-win[data-key=color] .pop-body, body.classic-ui .float-win[data-key=layers] .pop-body { max-height: none; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 body.classic-ui .float-win[data-key=color] .float-head, body.classic-ui .float-win[data-key=layers] .float-head { cursor: default; padding: 3px 8px; min-height: 26px; background: #2a2a2d; border-bottom: 1px solid #1c1c1e; }
 body.classic-ui .float-win[data-key=color] .float-close, body.classic-ui .float-win[data-key=layers] .float-close, body.classic-ui .float-win[data-key] .float-grip { display: none; }
@@ -142,7 +142,7 @@ body.classic-ui .layer-row { margin: 0; border-bottom: 1px solid #2a2a2c; border
 body.classic-ui .layer-row.on { background: var(--accent); box-shadow: none; }
 /* status bar under the canvas */
 .cs-status { position: absolute; bottom: var(--safe-b); left: calc(var(--c-tools) + var(--cs-left) + var(--safe-l)); right: var(--c-dock); height: var(--cs-status); display: flex; align-items: center; gap: 4px; padding: 0 8px; background: #2a2a2d; border-top: 1px solid #1a1a1c; color: #c8c8ce; overflow: hidden; }
-body.classic-ui.mode-animate .cs-status { bottom: calc(200px + var(--safe-b)); }
+body.classic-ui.mode-animate .cs-status { bottom: calc(var(--tl-h, 108px) - 8px + var(--safe-b)); }
 .cs-status button { min-width: 24px; height: 22px; padding: 0 5px; border-radius: 3px; background: #3a3a3e; font-size: 12px; flex: none; }
 .cs-status .cs-zs { width: 230px; flex: none; padding: 0; grid-template-columns: 22px 1fr 22px; }
 .cs-status .cs-zs label { display: none; }
@@ -150,7 +150,7 @@ body.classic-ui.mode-animate .cs-status { bottom: calc(200px + var(--safe-b)); }
 .cs-sep { width: 1px; height: 16px; background: #46464a; margin: 0 4px; flex: none; }
 .cs-docinfo { margin-left: auto; color: #8d8d94; white-space: nowrap; }
 /* timeline spans the canvas area */
-body.classic-ui #timeline { left: calc(var(--c-tools) + var(--cs-left) + var(--safe-l)); right: 0; bottom: 0; border-radius: 0; border-width: 1px 0 0 0; box-shadow: none; }
+body.classic-ui #timeline { left: calc(var(--c-tools) + var(--cs-left) + var(--safe-l)); right: var(--c-dock); width: auto; max-width: none; margin: 0; bottom: 0; border-radius: 0; border-width: 1px 0 0 0; box-shadow: none; }
 body.classic-ui #hud { top: calc(var(--cs-top) + var(--cs-opts) + 10px); }
 @media (max-width: 1000px) { body.classic-ui { --cs-left: 204px; --c-dock: 240px; } .cs-vb { grid-template-columns: 70px 18px 1fr 18px; } .cs-size-grid { grid-template-columns: repeat(6, 1fr); } }
 

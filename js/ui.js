@@ -2630,7 +2630,7 @@ export function moveTool(app) {
       };
       const key = tr.keys.find((k) => k.f === f);
       return [
-        h('span', { class: 'cb-label' }, 'Drag canvas to move · arm ● Perform & play to record'),
+        h('span', { class: 'cb-label' }, 'Drag canvas to move'), cbBtn('● Perform', () => { app.timeline.toggleRecord(); app.updateCtxBar(); }, app.timeline.recording),
         ...rng('Scale', 0.1, 4, 0.01, 's', (v) => Math.round(v * 100) + '%'),
         ...rng('Rotate', -360, 360, 1, 'r', (v) => Math.round(v) + '°'),
         ...rng('Opacity', 0, 1, 0.01, 'o', pct), cbSep(),

@@ -566,17 +566,22 @@ class App {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.dpr = dpr;
     const r = this.canvas.getBoundingClientRect();
+    const fitted = this.isFitted(), w0 = this.vw, h0 = this.vh;
     this.vw = r.width || innerWidth; this.vh = r.height || innerHeight;
     const W = Math.round(this.vw * dpr), H = Math.round(this.vh * dpr);
     if (this.canvas.width !== W || this.canvas.height !== H) { this.canvas.width = W; this.canvas.height = H; }
+    if (fitted && w0 && (w0 !== this.vw || h0 !== this.vh) && !this.active) this.fitView(); // turned, or the window resized
     this.requestRender('view');
   }
+  // the view is still the one that fits the page (nobody zoomed or moved it since)
+  isFitted() { const v = this.view, f = this._fit; return !!(f && v && this.doc && this.doc.id === f.id && this.doc.mode !== 'webtoon' && v.x === f.x && v.y === f.y && v.zoom === f.zoom && v.rot === f.rot); }
+  refit() { if (this.isFitted() && !this.active) this.fitView(); }
 
   fitView(o = {}) {
     if (!this.doc) return;
     // the classic layout docks panels around the canvas: fit into what is left
     const cl = !!this.settings.classicUI, wide = this.vw > 900;
-    const d = this.doc, top = cl ? 124 : 70, bottom = (d.mode === 'animate' ? 210 : 20) + (cl ? 34 : 0), side = 70;
+    const d = this.doc, top = cl ? 124 : 70, bottom = (d.mode === 'animate' ? (this.timeline.height || 100) + 20 : 20) + (cl ? 34 : 0), side = 70;
     const sideL = cl ? (wide ? 300 : 268) : side, sideR = cl ? (wide ? 304 : 252) : side;
     // webtoon: fit the width but stay at the part of the strip being worked on
     const keepY = o.keepPlace && d.mode === 'webtoon' && this.view ? this.screenToDoc(this.vw / 2, (o.at && o.at.y) || this.vh / 2).y : null;
@@ -589,6 +594,7 @@ class App {
     if (d.mode === 'webtoon' && keepY != null) this.setViewAt({ x: d.width / 2, y: clamp(keepY, 0, d.height) }, { x: cx, y: (o.at && o.at.y) || this.vh / 2 });
     else if (d.mode === 'webtoon') this.setViewAt({ x: d.width / 2, y: 0 }, { x: cx, y: top + 10 });
     else this.setViewAt({ x: d.width / 2, y: d.height / 2 }, { x: cx, y: cy });
+    this._fit = { ...this.view, id: d.id };
     this.requestRender('view');
   }
 
