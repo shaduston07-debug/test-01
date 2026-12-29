@@ -15,7 +15,8 @@ import * as WD from './world3d.js';
 import * as MH from './mhbody.js';
 import * as AC from './armclear.js';
 import * as AS from './assets3d.js';
-import { hooks as motionHooks, motionLayers, motionLen, motionAt, motionSpan } from './motion.js';
+import { hooks as motionHooks, motionLayers, motionLen, motionAt, motionSpan, recorded } from './motion.js';
+import { beats } from './beats.js';
 import * as store from './storage.js';
 import { openFloating, closeFloat, isFloating, openPopover, closePopover } from './ui.js';
 
@@ -1289,7 +1290,8 @@ function motionTrack(e) {
     e._mready = new Promise((done) => { e._mtimer = setTimeout(async () => {
       try {
         const bvh = await mocapBVH(m.file); if (e._mkey !== key || !e.data.motion) return;
-        const n = keepTrack(key, { file: m.file, poses: M.bvhTrack(bvh, e.fig, { hand: m.hand, noFeet: !!m.noFeet }) }); e._mt = n; motionRefresh();
+        const poses = await M.bvhTrackAsync(bvh, e.fig, { hand: m.hand, noFeet: !!m.noFeet }, () => e._mkey !== key || !e.data.motion); if (!poses) return;
+        const n = keepTrack(key, { file: m.file, poses, ft: bvh.frameTime }); e._mt = n; motionRefresh();
         const r = await settleTrack(e, n.poses, () => e._mkey !== key || !e.data.motion); if (r) { n.poses = r; motionRefresh(); }
       } catch (err) { console.warn('motion', err); toast('This motion could not be loaded: ' + err.message, 4000); }
       finally { done(); }
@@ -1309,14 +1311,54 @@ function mixPose(a, b, w) {
   }
   return out;
 }
-function poseAt(poses, k) { const i = Math.max(0, Math.min(poses.length - 1, Math.floor(k))), f = k - i; return mixPose(poses[i], f > 0.02 ? poses[i + 1] : null, f); }
+// The pose between two recorded frames, on a curve through the frames around it (not a straight
+// line from one to the next, which would change speed at every recorded frame).
+function poseAt(poses, k) {
+  const n = poses.length, i = Math.max(0, Math.min(n - 1, Math.floor(k))), f = Math.min(1, k - i), P1 = poses[i], P2 = poses[i + 1]; if (!P2 || f < 0.001) return { ...P1 };
+  const P0 = poses[i - 1] || P1, P3 = poses[i + 2] || P2, f2 = f * f, f3 = f2 * f, w0 = (-f3 + 2 * f2 - f) / 2, w1 = (3 * f3 - 5 * f2 + 2) / 2, w2 = (-3 * f3 + 4 * f2 + f) / 2, w3 = (f3 - f2) / 2, out = {};
+  for (const j in P1) {
+    const a = P1[j], b = P2[j]; if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) { out[j] = a; continue; }
+    const z = P0[j] || a, c = P3[j] || b; let sz = 1, sb = 1, sc = 1; const L = a.length;
+    if (L === 4) {
+      if (a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3]) { out[j] = a; continue; } // fingers mostly rest
+      sb = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] < 0 ? -1 : 1; sz = a[0] * z[0] + a[1] * z[1] + a[2] * z[2] + a[3] * z[3] < 0 ? -1 : 1; sc = b[0] * c[0] + b[1] * c[1] + b[2] * c[2] + b[3] * c[3] < 0 ? -sb : sb;
+    }
+    const r = new Array(L); let l = 0; for (let q = 0; q < L; q++) { r[q] = sz * z[q] * w0 + a[q] * w1 + sb * b[q] * w2 + sc * c[q] * w3; l += r[q] * r[q]; }
+    if (L === 4) { l = Math.sqrt(l) || 1; for (let q = 0; q < 4; q++) r[q] /= l; }
+    out[j] = r;
+  }
+  return out;
+}
+// The way over the floor of a clip that travels: the recorded path from its first frame, turned
+// like the figure, each repeat going on from where the last one got to; centred on the figure's place.
+function pathOf(t, m) {
+  const s = motionSpan(m), d = seamTurn(t, m), key = [m.from, m.to, s.r, !!m.tm].join('|'); if (t.path && t.path.key === key && t.path.poses === t.poses) return t.path;
+  const drift = Math.abs(d) < 0.8, at = (k) => (t.poses[Math.min(m.to, k)] || {}).$path || [0, 0], rot = (x, z, a) => [Math.cos(a) * x + Math.sin(a) * z, Math.cos(a) * z - Math.sin(a) * x];
+  const loc = [[0, 0]]; const N = m.to - m.from + 1, when = (u) => (m.tm ? m.tm[m.from + u] - m.tm[m.from] : u); for (let u = 1; u < N; u++) { const a = at(m.from + u), b = at(m.from + u - 1), v = rot(a[0] - b[0], a[1] - b[1], drift ? -d * (when(u) / s.period) : 0), l = loc[u - 1]; loc.push([l[0] + v[0], l[1] + v[1]]); }
+  const h = Math.floor(s.blend / 2), off = [[0, 0]], turn = (i) => (drift ? 0 : i * d), put = (i, x) => { const u = recorded(m, x) - m.from, f = Math.floor(u), g = u - f, a = loc[Math.min(N - 1, f)], b = loc[Math.min(N - 1, f + 1)], v = rot(a[0] + (b[0] - a[0]) * g, a[1] + (b[1] - a[1]) * g, turn(i)); return [off[i][0] + v[0], off[i][1] + v[1]]; };
+  for (let i = 1; i < s.r; i++) { const a = put(i - 1, Math.min(s.n - 1, h + s.period)); off.push([0, 0]); const b = put(i, h); off[i] = [a[0] - b[0], a[1] - b[1]]; }
+  let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9; for (let i = 0; i < s.r; i++) for (let u = 0; u < s.n; u += 2) { const p = put(i, u); x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); z0 = Math.min(z0, p[1]); z1 = Math.max(z1, p[1]); }
+  const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+  return (t.path = { key, poses: t.poses, size: Math.max(x1 - x0, z1 - z0), at: (i, u) => { const p = put(i, u); return [p[0] - cx, p[1] - cz]; } });
+}
+// what is worth playing of a fitted recording, and its punchier timing
+function beatsOf(e, t) {
+  if (t.beats) return t.beats; const H = e.fig.H, J = ['pelvis', 'handL', 'handR', 'footL', 'footR', 'shoulderL', 'shoulderR'];
+  return (t.beats = beats(t.poses.map((p) => { const g = {}; M.lowest(e.fig, p, g); const o = {}, w = p.$path || [0, 0]; for (const j of J) o[j] = { x: g.at[j].x / H + w[0], y: g.at[j].y / H, z: g.at[j].z / H + w[1] }; return o; }), t.ft || 1 / 30));
+}
+// the finished pose at a place in the clip (from motionAt)
+function clipPose(t, m, at) {
+  const d = seamTurn(t, m), per = motionSpan(m).period, drift = Math.abs(d) < 0.8, go = m.travel ? pathOf(t, m) : null;
+  const one = (k, i, u) => { const p = turnPose(poseAt(t.poses, k), drift ? -d * (u / per) : i * d); if (go) { const w = go.at(i, u), r = p.$root || [0, 0, 0]; p.$root = [r[0] + w[0], r[1], r[2] + w[1]]; } delete p.$path; return p; };
+  const p = one(at.k, at.i, at.u); return at.prev != null ? mixPose(one(at.prev, at.i - 1, at.u + per), p, at.w) : p;
+}
 // Repeats go on the way the performer ended up facing: after a turn the next round starts from
 // there; a small drift is taken back evenly over the clip, so a walk keeps its direction.
 const yawOf = (p) => { const q = p && p.pelvis; return q && 1 - 2 * (q[0] * q[0] + q[2] * q[2]) > 0.5 ? 2 * Math.atan2(q[1], q[3]) : null; };
 function seamTurn(t, m) {
   const s = motionSpan(m); if (s.r < 2) return 0;
-  const key = m.from + '|' + m.to; if (t.seam && t.seam.key === key && t.seam.poses === t.poses) return t.seam.d;
-  const h = Math.floor(s.blend / 2), a = yawOf(t.poses[m.from + h]), b = yawOf(t.poses[Math.min(m.to, m.from + s.period + h)]);
+  const key = m.from + '|' + m.to + '|' + !!m.tm; if (t.seam && t.seam.key === key && t.seam.poses === t.poses) return t.seam.d;
+  const h = Math.floor(s.blend / 2), at = (u) => t.poses[Math.min(m.to, Math.round(recorded(m, u)))], a = yawOf(at(h)), b = yawOf(at(s.period + h));
   let d = a == null || b == null ? 0 : b - a; d = Math.atan2(Math.sin(d), Math.cos(d));
   t.seam = { key, poses: t.poses, d }; return d;
 }
@@ -1331,9 +1373,7 @@ function applyMotions(layer, doc, rt, frame) {
   for (const e of rt.objs.values()) {
     const m = e.data.motion; if (!m || !e.fig || e.rig !== 'human' || e._preview) continue;
     const t = motionTrack(e); if (!t) continue;
-    const at = motionAt(m, frame, doc.anim.fps), d = seamTurn(t, m), per = motionSpan(m).period, drift = Math.abs(d) < 0.8;
-    const turn = (i, u) => (drift ? -d * (u / per) : i * d), p = turnPose(poseAt(t.poses, at.k), turn(at.i, at.u));
-    e.data.pose = at.prev != null ? mixPose(turnPose(poseAt(t.poses, at.prev), turn(at.i - 1, at.u + per)), p, at.w) : p; syncObject(e);
+    e.data.pose = clipPose(t, m, motionAt(m, frame, doc.anim.fps)); syncObject(e);
   }
 }
 // called by the compositor before a 3D layer is drawn for `frame`
@@ -1345,6 +1385,9 @@ motionHooks.frame3d = (L, doc, frame, o) => {
     return;
   }
   const tl = app.timeline, quick = !o.export && !!(tl.playing || tl.scrubbing);
+  // while it plays, the figure also moves between the frames (12 drawings a second would make a
+  // recording stutter); stopped, scrubbed and exported it is exactly on the frame
+  if (quick && tl.playing && frame === doc.playhead) frame += tl.phase || 0;
   if (L._mf === frame && (quick || !L._mlow)) return;
   const g = rt.gizmoTarget; if (quick || o.export) rt.gizmoTarget = null; // no handles while it plays
   try { renderNow(L, doc, rt, quick ? clamp(app.view.zoom * app.dpr * 0.8, 0.2, 0.65) : 1, quick && motionLayers(doc).length === 1, frame); } finally { rt.gizmoTarget = g; }
@@ -3382,29 +3425,48 @@ export function tool3d(app) {
       const DYN = 'Dynamic action', inGroup = (g) => (g === DYN ? man.filter((x) => x.dyn) : man.filter((x) => x.group === g));
       const groups = [DYN, ...new Set(man.map((m) => m.group))]; // the energetic ones of every folder together, first
       let group = store.prefs.get('mocapGroup', groups[0]); if (!groups.includes(group)) group = groups[0];
-      let cur = null, bvh = null, track = null, ready = null, k = 0, timer = 0, busy = false, closed = false;
-      const show = () => {
-        if (!bvh || busy) return; busy = true;
-        try { if (ready) { e.data.pose = { ...ready[k] }; syncObject(e); } else { e.data.pose = { ...track[k] }; settlePose(e); } this.redraw(this.previewScale()); } catch (err) { toast(err.message, 4000); }
-        busy = false; slider.value = String(k); label.textContent = `${(k * bvh.frameTime).toFixed(1)} s · frame ${k + 1} of ${bvh.frames.length}`;
+      let cur = null, bvh = null, track = null, ready = null, k = 0, timer = 0, busy = false, closed = false, go = false;
+      const fits = {}; // what is played: the poses with the path over the floor worked out for them
+      const HARD = new Set(['Fighting', 'Acrobatics & parkour', 'Jumping', 'Sports']); let punch = false, beat = null;
+      // the clip as it would go on the timeline; the slider and `k` run over its own length
+      const cut = () => ({ from: beat ? beat.from : 0, to: beat ? beat.to : bvh.frames.length - 1, ft: bvh.frameTime, ...(punch && beat && beat.tm ? { tm: beat.tm } : {}), ...(go ? { travel: true } : {}) });
+      const len = () => motionSpan(cut()).n;
+      const poseNow = () => {
+        const N = len(), P = ready || track, t = fits.poses === P ? fits.t : (fits.poses = P, fits.t = { poses: P });
+        const m = cut(), at = (x) => clipPose(t, m, { i: 0, u: x, k: recorded(m, x) });
+        if (k <= N - 1) return at(k); const w = clamp((k - N + 1) / gap(), 0, 1); return mixPose(at(N - 1), at(0), w * w * (3 - 2 * w)); // round again without a jump
       };
-      const stop = () => { if (timer) clearInterval(timer); timer = 0; playBtn.textContent = '▶ Play'; };
+      const gap = () => Math.max(1, 0.35 / bvh.frameTime);
+      const show = () => {
+        if (!bvh || !track || busy) return; busy = true;
+        try { e.data.pose = poseNow(); if (ready) syncObject(e); else settlePose(e); this.redraw(this.previewScale()); } catch (err) { toast(err.message, 4000); }
+        busy = false; const n = Math.ceil(len()), f = Math.min(n - 1, Math.round(k)); slider.max = String(n - 1); slider.value = String(f); label.textContent = `${(f * bvh.frameTime).toFixed(1)} of ${((n - 1) * bvh.frameTime).toFixed(1)} s`;
+      };
+      const stop = () => { if (timer) cancelAnimationFrame(timer); timer = 0; playBtn.textContent = '▶ Play'; if (bvh && track) k = Math.min(len() - 1, Math.round(k)); };
       const play = () => {
-        if (!bvh) return; if (timer) { stop(); return; }
+        if (!bvh || !track) return; if (timer) { stop(); show(); return; }
         playBtn.textContent = '❚❚ Pause';
         let last = performance.now();
-        timer = setInterval(() => {
-          const now = performance.now(), n = Math.max(1, Math.round(((now - last) / 1000) * (+speed.value || 1) / bvh.frameTime));
-          last += (n * bvh.frameTime * 1000) / (+speed.value || 1); k = (k + n) % bvh.frames.length; show();
-        }, 33);
+        const step = (now) => {
+          if (closed || !timer) return; timer = requestAnimationFrame(step);
+          const dt = Math.min(0.25, Math.max(0, (now - last) / 1000)); last = now; k += dt * (+speed.value || 1) / bvh.frameTime;
+          const L2 = len() - 1 + gap(); if (k >= L2) k %= L2; show();
+        };
+        timer = requestAnimationFrame(step);
       };
       const prepare = async () => { ready = null; const tr = track; const r = await settleTrack(e, tr, () => tr !== track || closed); if (r && tr === track) ready = r; };
       const pick = async (m) => {
-        stop(); cur = m; ready = null; renderList();
+        stop(); cur = m; track = null; ready = null; renderList();
+        const gone = () => cur !== m || closed;
         try {
-          bvh = await mocapBVH(m.file); if (cur !== m || closed) return; track = M.bvhTrack(bvh, e.fig, { hand: m.hand, noFeet: !!m.noFeet }); prepare();
+          bvh = await mocapBVH(m.file); if (gone()) return;
+          const key = motionKey(e, m), had = motionTracks.get(key), t = had ? had.poses : await M.bvhTrackAsync(bvh, e.fig, { hand: m.hand, noFeet: !!m.noFeet }, gone); if (!t || gone()) return;
+          track = t; if (had) ready = t; beat = beatsOf(e, had || { poses: t, ft: bvh.frameTime }); punch = !!m.dyn && HARD.has(m.group); punchRow.querySelector('.switch').classList.toggle('on', punch);
         } catch (err) { toast('Could not load this motion: ' + err.message, 4000); return; }
-        slider.max = String(bvh.frames.length - 1); k = 0; player.style.display = ''; title.textContent = m.title; show(); play();
+        go = false; go = pathOf({ poses: track }, cut()).size < 1.3; goRow.querySelector('.switch').classList.toggle('on', go);
+        k = 0; player.style.display = ''; title.textContent = m.title; show();
+        // plays as soon as the arms are sorted out, which is a moment; a slow device starts without
+        if (!ready) await Promise.race([prepare(), new Promise((r) => setTimeout(r, 900))]); if (!gone() && !timer) { show(); play(); }
       };
       let typing = false;
       const find = h('input', { class: 'text-in', type: 'search', placeholder: 'Search all motions', autocapitalize: 'off' });
@@ -3426,19 +3488,20 @@ export function tool3d(app) {
       slider.oninput = () => { stop(); k = +slider.value; show(); };
       const playBtn = h('button', { class: 'small-btn on', onclick: play }, '▶ Play');
       const speed = h('select', { class: 'text-in', style: { width: 'auto' } }, ...[['0.25', '¼ speed'], ['0.5', '½ speed'], ['1', 'Normal speed']].map(([v, t]) => h('option', { value: v, selected: v === '1' }, t)));
-      speed.onchange = () => { if (timer) { stop(); play(); } };
-      const player = h('div', { class: 'mocap-player', style: { display: 'none' } }, title, slider, h('div', { class: 'mocap-ctl' }, playBtn, speed, label));
+      const goRow = switchRow('Move across the floor', false, (v) => { go = v; show(); });
+      const punchRow = switchRow('Impact timing (no pauses, hits hold)', false, (v) => { const w = k / Math.max(1, len() - 1); punch = v; k = w * (len() - 1); show(); });
+      const player = h('div', { class: 'mocap-player', style: { display: 'none' } }, title, slider, h('div', { class: 'mocap-ctl' }, playBtn, speed, label), punchRow, goRow);
       renderList();
       let hide = store.prefs.get('motionPrivate', true);
       const back = () => { stop(); closed = true; e._preview = false; const s0 = JSON.parse(snap); e.data.pose = s0.objects.find((x) => x.id === e.data.id)?.pose || {}; syncObject(e); };
-      const clip = (start) => ({ file: cur.file, title: cur.title, start, from: 0, to: bvh.frames.length - 1, speed: +speed.value || 1, ft: bvh.frameTime, n: bvh.frames.length, ...(cur.hand ? { hand: cur.hand } : {}), ...(cur.noFeet ? { noFeet: true } : {}) });
+      const clip = (start) => ({ file: cur.file, title: cur.title, start, ...cut(), speed: +speed.value || 1, n: bvh.frames.length, ...(cur.hand ? { hand: cur.hand } : {}), ...(cur.noFeet ? { noFeet: true } : {}) });
       const toTimeline = async () => {
-        if (!cur || !bvh) { toast('Pick a motion first'); return false; }
+        if (!cur || !bvh || !track) { toast(cur ? 'One moment, the motion is loading' : 'Pick a motion first'); return false; }
         const done = ready, raw = track; back();
         if (!anim) { await motionCanvas(app, L, e.data.id, clip(0), hide); return; }
         const m = clip(e.data.motion ? e.data.motion.start : app.doc.playhead); e.data.motion = m; e.data.hidden = false;
         // what was fitted for the preview is what plays
-        if (raw) { e._mkey = motionKey(e); e._mt = null; if (done) keepTrack(e._mkey, { file: m.file, poses: done }); else e._mkey = null; }
+        if (raw) { e._mkey = motionKey(e); e._mt = null; if (done) keepTrack(e._mkey, { file: m.file, poses: done, ft: m.ft }); else e._mkey = null; }
         const a = app.doc.anim, end = m.start + motionLen(m, a.fps); if (end > a.length) a.length = end;
         if (hide !== !!L.private) this.setPrivate(L, hide, true);
         L.visible = true; app.doc.playhead = m.start;
@@ -3448,7 +3511,7 @@ export function tool3d(app) {
       };
       dialog({ title: `Motion library (${man.length} motions)`, docked: true, body: h('div', {}, h('p', { class: 'hint' }, anim ? 'Add a motion and it plays on the timeline like a video to draw over.' : 'Play a motion as an animation to draw over, or stop on a frame and keep the pose.'), tabs, list, player, switchRow('Hide it from the time-lapse', hide, (v) => { hide = v; store.prefs.set('motionPrivate', v); }), switchRow('Keep arms out of the body', store.prefs.get('armsOut', true), (v) => { store.prefs.set('armsOut', v); ready = null; if (track) { show(); prepare(); } }), h('button', { class: 'link-btn', onclick: async () => { const L2 = await import('./learn/learn.js'); L2.creditsDialog(); } }, 'Where the motions come from')), actions: [
         { label: 'Cancel', onClick: () => { back(); this.redraw(1); if (backTo) app.setTool(backTo); } },
-        { label: 'Keep pose', onClick: () => { if (!bvh) { toast('Pick a motion first'); return false; } stop(); closed = true; e._preview = false; delete e.data.motion; this.syncGizmo(); this.commit(cur ? 'Pose from ' + cur.title : 'Motion', snap); this.redraw(1); if (anim) app.timeline.refresh(); } },
+        { label: 'Keep pose', onClick: () => { if (!bvh || !track) { toast('Pick a motion first'); return false; } stop(); show(); closed = true; e._preview = false; delete e.data.motion; this.syncGizmo(); this.commit(cur ? 'Pose from ' + cur.title : 'Motion', snap); this.redraw(1); if (anim) app.timeline.refresh(); } },
         { label: anim ? 'Add to timeline' : 'Play in an animation', primary: true, onClick: toTimeline },
       ], onClose: () => { if (!closed) { back(); this.redraw(1); } } });
     },
@@ -3506,13 +3569,18 @@ export function tool3d(app) {
         field('Trim the end', { min: 0, max: total, step: 0.1, value: (m.to + 1) * m.ft, fmt: sec, onInput: (v) => { m.to = clamp(Math.round(v / m.ft) - 1, m.from, m.n - 1); show(true); } }),
         field('Repeat', { min: 1, max: 20, step: 1, value: m.repeat || 1, fmt: (v) => v + '×', onInput: (v) => { m.repeat = v; show(false); } }),
         field('Speed', { min: 0.1, max: 2, step: 0.05, value: m.speed || 1, fmt: (v) => v.toFixed(2) + '×', onInput: (v) => { m.speed = v; show(false); } }),
+        switchRow('Impact timing (no pauses, hits hold)', !!m.tm, (v) => {
+          if (!v) { delete m.tm; show(false); return; }
+          const rt = runtimes.get(L), e = rt && rt.objs.get(id), t = e && e.fig && motionTrack(e); if (!t) { toast('One moment, the motion is loading'); return; } m.tm = beatsOf(e, t).tm; if (!m.tm) delete m.tm; show(false); }),
+        switchRow('Move across the floor', !!m.travel, (v) => { if (v) m.travel = true; else delete m.travel; show(false); }),
+        switchRow('Smooth playback (moves between the frames)', store.prefs.get('motionSmooth', true), (v) => store.prefs.set('motionSmooth', v)),
         switchRow('Hide from the time-lapse', !!L.private, (v) => { store.prefs.set('motionPrivate', v); this.setPrivate(L, v, true); }),
         switchRow('Leave out of exports (GIF, video, frames)', !!L.draft, (v) => { L.draft = v; app.changed(); app.timeline.refresh(); }),
         h('div', { class: 'lib3d-grid' },
           h('button', { class: 'lib3d-item', onclick: async () => { put(); dlg.close(); this.selectFromTimeline(L, id); await render3D(L, app.doc, 1); this.motionLibrary(); } }, 'Another motion…'),
           h('button', { class: 'lib3d-item', onclick: () => { put(); dlg.close(); this.endMotion(L, id, true); } }, 'Keep this frame as a pose'),
           h('button', { class: 'lib3d-item', onclick: () => { put(); dlg.close(); this.endMotion(L, id, false); } }, 'Remove the motion'))),
-      actions: [{ label: 'Cancel', onClick: () => { put(); L._mf = null; app.timeline.refresh(); app.requestRender(); } }, { label: 'Done', primary: true, onClick: () => { put(); this.editMotion(L, id, 'Edit motion', (x) => Object.assign(x, m), before); } }],
+      actions: [{ label: 'Cancel', onClick: () => { put(); L._mf = null; app.timeline.refresh(); app.requestRender(); } }, { label: 'Done', primary: true, onClick: () => { put(); this.editMotion(L, id, 'Edit motion', (x) => { delete x.travel; delete x.tm; Object.assign(x, m); }, before); } }],
       onClose: () => { if (!done) { put(); L._mf = null; app.timeline.refresh(); app.requestRender(); } } });
     },
     bvhMenu() {

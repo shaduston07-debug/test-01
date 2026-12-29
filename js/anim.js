@@ -6,6 +6,7 @@ import { encodeGif } from './gif.js';
 import * as UI from './ui.js';
 import { Track } from './doc.js';
 import { hooks, motionLen, motionEnd } from './motion.js';
+import * as store from './storage.js';
 
 const CELL = 28;
 
@@ -366,11 +367,12 @@ export class Timeline {
     this.app.finishTransient();
     this.playing = true; this.dir = 1;
     if (this.doc.playhead >= this.playEnd() - 1) this.doc.playhead = 0; // start over from the top
-    let last = performance.now(), acc = 0;
+    let last = performance.now(), acc = 0, slow = 0, between = store.prefs.get('motionSmooth', true); this.phase = 0;
     const tick = (now) => {
       if (!this.playing) return;
       const d = this.doc, a = d.anim, spf = 1000 / a.fps, E = this.playEnd();
-      acc += now - last; last = now;
+      const dt = Math.max(0, now - last); acc += dt; last = now;
+      slow = slow * 0.95 + (dt > 42 ? 0.05 : 0); if (slow > 0.5) between = false; // can't keep up: one pose per frame
       while (acc >= spf) {
         acc -= spf;
         let f = d.playhead + this.dir;
@@ -382,6 +384,7 @@ export class Timeline {
         d.playhead = f;
         if (this.recording && this.app.active && this.app.active.tool === 'move') this.app.tools.move.tick();
       }
+      this.phase = between ? (acc / spf) * this.dir : 0;
       if (this.playheadEl) this.playheadEl.style.left = d.playhead * CELL + CELL / 2 - 1 + 'px';
       this.frameLbl.textContent = `${d.playhead + 1} / ${E}`;
       this.app.requestRender();
@@ -392,7 +395,7 @@ export class Timeline {
   }
   stop() {
     if (!this.playing) return;
-    this.playing = false;
+    this.playing = false; this.phase = 0;
     cancelAnimationFrame(this.raf);
     this.syncHead(); this.refresh(); this.app.requestRender(); this.app.updateCtxBar();
   }

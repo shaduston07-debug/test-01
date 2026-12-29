@@ -5,9 +5,16 @@
 export const hooks = { frame3d: null, prepare3d: null };
 export const motionLayers = (d) => (d && d.mode === 'animate' ? d.layers.filter((l) => l.type === '3d' && l.scene3d && l.scene3d.objects.some((o) => o.motion)) : []);
 // A repeated clip overlaps itself by about a third of a second, so the end flows into the start.
+// With `tm` the clip is retimed (see beats.js): tm[k] = when recorded frame k plays, in frames.
 export function motionSpan(m) {
-  const n = m.to - m.from + 1, r = Math.max(1, m.repeat || 1), blend = r > 1 ? Math.min(Math.round(0.35 / m.ft), Math.floor(n / 4)) : 0;
+  const n = (m.tm ? m.tm[m.to] - m.tm[m.from] : m.to - m.from) + 1, r = Math.max(1, m.repeat || 1), blend = r > 1 ? Math.min(Math.round(0.35 / m.ft), Math.floor(n / 4)) : 0; // (whole frames)
   return { n, r, blend, period: n - blend, total: (n - blend) * r + blend };
+}
+// the recorded frame (with a fraction) shown u frames into the clip
+export function recorded(m, u) {
+  if (!m.tm) return m.from + u; const t = m.tm, x = t[m.from] + u; let a = m.from, b = m.to; if (x >= t[b]) return b;
+  while (b - a > 1) { const c = (a + b) >> 1; if (t[c] <= x) a = c; else b = c; }
+  return a + Math.max(0, x - t[a]) / (t[b] - t[a] || 1);
 }
 // how many timeline frames a clip lasts
 export const motionLen = (m, fps) => Math.max(1, Math.round((motionSpan(m).total * m.ft * fps) / (m.speed || 1)));
@@ -17,8 +24,8 @@ export const motionLen = (m, fps) => Math.max(1, Math.round((motionSpan(m).total
 export function motionAt(m, f, fps) {
   const s = motionSpan(m), x = Math.max(0, Math.min(s.total - 1, ((f - m.start) / fps) * (m.speed || 1) / m.ft));
   const i = Math.min(s.r - 1, Math.floor(x / s.period)), u = Math.min(s.n - 1, x - i * s.period);
-  if (i > 0 && u < s.blend) { const w = u / s.blend; return { i, u, k: m.from + u, prev: Math.min(m.to, m.from + s.period + u), w: w * w * (3 - 2 * w) }; }
-  return { i, u, k: m.from + u };
+  if (i > 0 && u < s.blend) { const w = u / s.blend; return { i, u, k: recorded(m, u), prev: recorded(m, s.period + u), w: w * w * (3 - 2 * w) }; }
+  return { i, u, k: recorded(m, u) };
 }
 // the frame after the last one a shown clip plays on (0 = none)
 export function motionEnd(d, exporting = false) {

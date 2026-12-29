@@ -1241,6 +1241,7 @@ export function retargetBVH(bvh, frameIndex, fig, opt = {}) {
   }
   // a recording without fingers: a natural hand (or the grip / fist the motion needs), not a flat one
   for (const S of ['L', 'R']) if (!map['index' + S + 2]) Object.assign(pose, poseFromDegrees(handPose((opt.hands || {})[S] || opt.hand || 'Relaxed', S, !!fig.planarHands)));
+  if (opt.where) opt.where((j) => (map[j] ? P(map[j], cur) : null), rest.get(map.hipL || map.pelvis).p.distanceTo(rest.get(map.footL || map.pelvis).p));
   fig.palmRoll = palm; if (opt.head) opt.head(P(map.hipL, cur).sub(P(map.hipR, cur)));
   if (opt.raw) return pose;
   anatomy(fig, pose, { noFeet: opt.noFeet, palm });
@@ -1250,7 +1251,7 @@ export function retargetBVH(bvh, frameIndex, fig, opt = {}) {
 // Height of the lowest part of a posed figure over the floor (in figure heights): the soles, and the
 // joints with the flesh around them.
 const FLESH = { pelvis: 0.062, chest: 0.06, head: 0.05, shoulderL: 0.035, shoulderR: 0.035, elbowL: 0.022, elbowR: 0.022, handL: 0.014, handR: 0.014, middleL2: 0.007, middleR2: 0.007, hipL: 0.055, hipR: 0.055, kneeL: 0.028, kneeR: 0.028 };
-export function lowest(fig, pose) {
+export function lowest(fig, pose, got) {
   const D = Math.PI / 180, q = {}, at = {}, H = fig.H; let lo = Infinity;
   for (const n of humanJointNames()) {
     if (!fig.joints[n] || !fig.world[n]) continue;
@@ -1262,21 +1263,82 @@ export function lowest(fig, pose) {
     else if (FLESH[n]) lo = Math.min(lo, at[n].y - FLESH[n] * H);
   }
   for (const S of ['L', 'R']) for (const f of ['index', 'middle', 'ring', 'thumb']) if (at[f + S + 3] && at[f + S + 2]) lo = Math.min(lo, at[f + S + 3].y + (at[f + S + 3].y - at[f + S + 2].y) * 1.1 - 0.005 * H, at[f + S + 2].y - 0.007 * H);
+  if (got) got.at = at;
   return lo / H;
 }
 // A whole recording at once. One frame alone can't tell which way a nearly straight arm or leg is
 // turned, so its elbow, knee or palm may flip from frame to frame; over the clip those turns are
 // smoothed (the bones' directions stay as recorded) and the feet rest on the floor.
-export function bvhTrack(bvh, fig, opt = {}) {
-  const n = bvh.frames.length, out = [];
+export function bvhTrack(bvh, fig, opt = {}) { const it = trackSteps(bvh, fig, opt); let r; do r = it.next(); while (!r.done); return r.value; }
+// the same in short slices, so nothing on screen waits for it (null when `stopped`)
+export async function bvhTrackAsync(bvh, fig, opt = {}, stopped = () => false) {
+  const it = trackSteps(bvh, fig, opt); let t0 = performance.now();
+  for (;;) { const r = it.next(); if (r.done) return r.value; if (performance.now() - t0 > 8) { await new Promise((ok) => setTimeout(ok, 0)); if (stopped()) return null; t0 = performance.now(); } }
+}
+// Takes out the small trembling of a recording and leaves the movement: a turn within about a
+// degree of its neighbours' course follows that course, a real move (a kick, a landing) stays.
+const STEADY = ['pelvis', 'spine', 'chest', 'neck', 'head', 'shoulderL', 'elbowL', 'handL', 'shoulderR', 'elbowR', 'handR', 'hipL', 'kneeL', 'footL', 'hipR', 'kneeR', 'footR', 'collarL', 'collarR', 'clavL', 'clavR'];
+function steady(out, ft) {
+  const n = out.length, sig = 0.045 / ft, W = Math.ceil(sig * 2.5), g = Array.from({ length: 2 * W + 1 }, (_, i) => Math.exp(-0.5 * ((i - W) / sig) ** 2));
+  for (const j of STEADY) {
+    if (!out[0][j]) continue; const src = out.map((p) => p[j]);
+    // shaking to and fro on every frame is a fault of the recording (a punch goes out and back once)
+    const turnOf = (a, b) => { const s = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] < 0 ? -1 : 1; return b.map((v, c) => s * v - a[c]); }, d = []; for (let k = 1; k < n; k++) d.push(turnOf(src[k - 1], src[k]));
+    const rev = src.map((_, k) => { if (!k || k === n - 1) return false; const a = d[k - 1], b = d[k], la = Math.hypot(...a), lb = Math.hypot(...b); return la > 0.012 && lb > 0.012 && a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] < -0.4 * la * lb; });
+    const was = src.slice(); for (let k = 1; k < n - 1; k++) if (rev[k] && (rev[k - 1] || rev[k + 1])) { const m = was[k].map((v, c) => v + (d[k][c] - d[k - 1][c]) / 4), l = Math.hypot(...m) || 1; src[k] = m.map((v) => v / l); }
+    // no neck turns faster than about 500° a second: such a snap is carried over a few frames
+    if (j === 'neck' || j === 'head') {
+      const lim = 2 * Math.sin((500 * ft) / 57.3 / 4), snap = src.map((_, k) => (k && Math.hypot(...turnOf(src[k - 1], src[k])) > lim ? 1 : 0));
+      if (snap.some(Boolean)) {
+        const raw = src.slice(), w3 = 0.1 / ft, W3 = Math.ceil(w3 * 2.2);
+        for (let k = 0; k < n; k++) {
+          let near = 0; for (let i = -7; i <= 7; i++) if (snap[k + i]) near = Math.max(near, Math.min(1, (8 - Math.abs(i)) / 5)); if (!near) continue;
+          const q = raw[k], a = [0, 0, 0, 0]; for (let i = -W3; i <= W3; i++) { const o = raw[Math.max(0, Math.min(n - 1, k + i))], g3 = Math.exp(-0.5 * (i / w3) ** 2) * (q[0] * o[0] + q[1] * o[1] + q[2] * o[2] + q[3] * o[3] < 0 ? -1 : 1); for (let c = 0; c < 4; c++) a[c] += g3 * o[c]; }
+          const l = Math.hypot(...a) || 1, m = q.map((v, c) => v + (a[c] / l - v) * near), ml = Math.hypot(...m) || 1; src[k] = m.map((v) => v / ml);
+        }
+      }
+    }
+    for (let k = 0; k < n; k++) {
+      const q = src[k], a = [0, 0, 0, 0]; const R = Math.min(W, k, n - 1 - k); // even on both sides: no lag at the ends
+      for (let i = -R; i <= R; i++) { const o = src[k + i], w = (q[0] * o[0] + q[1] * o[1] + q[2] * o[2] + q[3] * o[3] < 0 ? -1 : 1) * g[i + W]; for (let c = 0; c < 4; c++) a[c] += w * o[c]; }
+      const l = Math.hypot(...a) || 1, dot = Math.min(1, (a[0] * q[0] + a[1] * q[1] + a[2] * q[2] + a[3] * q[3]) / l), off = 2 * Math.acos(dot) * 57.3;
+      const w = 1 / (1 + (off / 1.5) ** 4), m = q.map((v, c) => v + (a[c] / l - v) * w), ml = Math.hypot(...m) || 1;
+      out[k][j] = m.map((v) => v / ml);
+    }
+  }
+}
+// Where the figure goes over the floor, in heights: led by whatever stands on it (a foot, or a
+// hand in a cartwheel), so a planted foot stays planted on a body of any proportions; in the air
+// it follows the recorded hips.
+const TOUCH = ['footL', 'footR', 'toeL', 'toeR', 'handL', 'handR'];
+function travel(out, spots, src, legB, fig, ft) {
+  const n = out.length, H = fig.H, k = (fig.world.hipL ? fig.world.hipL.distanceTo(fig.world.footL) : H / 2) / (legB || 1) / H, floor = {};
+  for (const j of TOUCH) { const ys = src.map((s) => (s[j] ? s[j].y * k : null)).filter((y) => y != null).sort((a, b) => a - b); floor[j] = ys.length ? ys[Math.floor(ys.length * 0.05)] : null; }
+  const low = Math.min(...TOUCH.map((j) => (floor[j] == null ? Infinity : floor[j]))), vx = [0], vz = [0];
+  for (let f = 1; f < n; f++) {
+    let W = 0.02, x = 0, z = 0; const a = src[f - 1], b = src[f];
+    if (a.pelvis) { x = (b.pelvis.x - a.pelvis.x) * k * W; z = (b.pelvis.z - a.pelvis.z) * k * W; }
+    for (const j of TOUCH) {
+      if (!a[j] || !b[j] || !spots[f][j] || !spots[f - 1][j]) continue;
+      const dx = (b[j].x - a[j].x) * k, dz = (b[j].z - a[j].z) * k, v = Math.hypot(dx, dz, (b[j].y - a[j].y) * k) / ft, up = (Math.min(a[j].y, b[j].y) * k) - (/^hand/.test(j) ? low : floor[j]);
+      const w = Math.exp(-((v / 0.22) ** 2) - (Math.max(0, up) / 0.05) ** 2); if (w < 1e-4) continue;
+      W += w; x += w * (dx - (spots[f][j].x - spots[f - 1][j].x) / H); z += w * (dz - (spots[f][j].z - spots[f - 1][j].z) / H);
+    }
+    vx.push(x / W); vz.push(z / W);
+  }
+  const ease = (v) => v.map((_, i) => (i ? ((v[i - 1] || v[i]) + 2 * v[i] + (v[i + 1] ?? v[i])) / 4 : 0)), ex = ease(vx), ez = ease(vz);
+  let x = 0, z = 0; out.forEach((p, i) => { x += ex[i]; z += ez[i]; p.$path = [x, z]; });
+}
+function* trackSteps(bvh, fig, opt) {
+  const n = bvh.frames.length, out = [], src = []; let legB = 1;
   // the clip faces you: turned as a whole by the way the performer mostly faces
   { const l = new T.Vector3(), m = mapBVH(bvh); if (m.hipL && m.hipR) { for (let i = 0; i < 9; i++) retargetBVH(bvh, Math.round((n - 1) * i / 8), fig, { ...opt, raw: true, head: (v) => { v.y = 0; if (v.length() > 1e-6) l.add(v.normalize()); } }); if (l.length() > 2) opt = { ...opt, faceQ: new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(l.z, l.x)) }; } }
-  for (let k = 0; k < n; k++) out.push(retargetBVH(bvh, k, fig, { ...opt, raw: true }));
+  for (let k = 0; k < n; k++) { out.push(retargetBVH(bvh, k, fig, { ...opt, raw: true, where: (at, leg) => { legB = leg; const s = {}; for (const j of ['pelvis', ...TOUCH]) s[j] = at(j); src.push(s); } })); if (k % 4 === 3) yield; }
   const palm = fig.palmRoll, sig = Math.max(1, 0.07 / (bvh.frameTime || 1 / 30)), W = Math.ceil(sig * 2.5), g = Array.from({ length: 2 * W + 1 }, (_, i) => Math.exp(-0.5 * ((i - W) / sig) ** 2));
   const smooth = (f, s = 1) => Array.from({ length: n }, (_, k) => { let a = 0, b = 0; for (let i = -W; i <= W; i++) { const t = Math.max(0, Math.min(n - 1, k + i)), w = g[i + W] ** s; a += w * f(t); b += w; } return a / b; });
   const med = (a) => a.map((_, k) => { const v = []; for (let i = -2; i <= 2; i++) v.push(a[Math.max(0, Math.min(n - 1, k + i))]); return v.sort((x, y) => x - y)[2]; });
   const copy = (p) => ({ ...p }), blank = () => ({ L: {}, R: {} }), trk = out.map(blank);
-  const pass = () => out.map((p, k) => { const rec = blank(); anatomy(fig, copy(p), { noFeet: opt.noFeet, palm, rec, trk: k >= 0 && trk[k].L.arm !== undefined ? trk[k] : null }); return rec; });
+  const pass = function* () { const all = []; for (let k = 0; k < n; k++) { const rec = blank(); anatomy(fig, copy(out[k]), { noFeet: opt.noFeet, palm, rec, trk: trk[k].L.arm !== undefined ? trk[k] : null }); all.push(rec); if (k % 8 === 7) yield; } return all; };
   // the recorded turn of an upper arm or thigh about itself can jump half round in one frame: carried
   // through the clip without the jumps (what hangs on it stays where it is)
   for (const S of ['L', 'R']) for (const [a, b] of [['shoulder', 'elbow'], ['hip', 'knee']]) {
@@ -1289,7 +1351,7 @@ export function bvhTrack(bvh, fig, opt = {}) {
       const R = new T.Quaternion().setFromAxisAngle(ax, cum); out[k][a + S] = q.multiply(R).toArray(); out[k][b + S] = R.invert().multiply(new T.Quaternion(...out[k][b + S])).toArray();
     }
   }
-  let rec = pass();
+  let rec = yield* pass();
   for (const S of ['L', 'R']) for (const key of ['arm', 'leg']) {
     // direction averaged with its reliability; where nothing says otherwise, the plain rest turn
     const v = (k) => (rec[k][S][key] || [0, 0]), x = smooth((k) => v(k)[0] + 0.02), y = smooth((k) => v(k)[1]);
@@ -1298,7 +1360,7 @@ export function bvhTrack(bvh, fig, opt = {}) {
     const u = trk.map((t) => t[S][key]); for (let k = 1; k < n; k++) u[k] += Math.round((u[k - 1] - u[k]) / (2 * Math.PI)) * 2 * Math.PI;
     const e = smooth((k) => u[k]); for (let k = 0; k < n; k++) trk[k][S][key] = e[k];
   }
-  rec = pass();
+  rec = yield* pass();
   const TAU = Math.PI * 2;
   for (const S of ['L', 'R']) {
     if (rec[0][S].all !== undefined) {
@@ -1307,12 +1369,15 @@ export function bvhTrack(bvh, fig, opt = {}) {
       for (let k = 0; k < n; k++) trk[k][S].all = c[k];
     }
   }
-  rec = pass();
+  rec = yield* pass();
   for (const S of ['L', 'R']) for (const key of ['ud', 'side', 'px', 'y', 'r']) {
     if (rec[0][S][key] === undefined) continue;
     const b = med(rec.map((r) => r[S][key])), c = smooth((k) => b[k], 3); for (let k = 0; k < n; k++) trk[k][S][key] = c[k];
   }
-  const low = out.map((p, k) => { anatomy(fig, p, { noFeet: opt.noFeet, palm, trk: trk[k] }); return lowest(fig, p); });
+  for (let k = 0; k < n; k++) { anatomy(fig, out[k], { noFeet: opt.noFeet, palm, trk: trk[k] }); if (k % 8 === 7) yield; }
+  steady(out, bvh.frameTime || 1 / 30); yield;
+  const low = [], spots = []; for (let k = 0; k < n; k++) { const got = {}; low.push(lowest(fig, out[k], got)); spots.push(got.at); if (k % 8 === 7) yield; }
+  travel(out, spots, src, legB, fig, bvh.frameTime || 1 / 30);
   // the floor: where the figure stands for most of the clip; never sunk into it
   const base = [...low].sort((a, b) => a - b)[Math.floor(n * 0.15)], sink = low.map((l) => Math.max(0, base - l)), up = smooth((k) => Math.max(sink[Math.max(0, k - 1)], sink[k], sink[Math.min(n - 1, k + 1)]), 3);
   out.forEach((p, k) => { p.$root = [0, ((p.$root || [0, 0, 0])[1]) - base + Math.max(up[k], 0), 0]; });

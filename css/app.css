@@ -1156,7 +1156,7 @@ body.border-eraser .ico.tool[data-tool="eraser"] { box-shadow: inset 0 0 0 2px #
 .mocap-tabs .pill.on { background: var(--accent); color: #fff; }
 .mocap-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 5px; max-height: 34vh; overflow-y: auto; }
 .mocap-item { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 9px; background: rgba(255,255,255,0.06); text-align: left; font-size: 13px; }
-.mocap-item small { color: var(--muted); flex: none; }
+.mocap-item small { color: var(--muted); flex: none; max-width: 52%; text-align: right; }
 .mocap-item.on { background: var(--accent); color: #fff; }
 .mocap-item.on small { color: #fff; }
 .mocap-player { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.1); }
