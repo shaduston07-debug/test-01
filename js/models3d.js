@@ -1286,10 +1286,12 @@ export function duoMeet(duo, figA, trackA, figB, trackB, r = 1) {
   const a = at(figA, trackA[t.k], t.a, 1), b = at(figB, trackB[t.k], t.b, r), lim = 0.12 * figA.H, f = [0, 1].map((c) => (b[c] - a[c] - t.v[c]) / 2), l = Math.hypot(...f);
   return l > lim ? f.map((v) => v * lim / l) : f;
 }
+// how tall a recorded performer is: head to hips to foot, in the recording's own units
+export function bvhHeight(bvh) { const up = (re) => { let j = bvh.joints.find((x) => re.test(x.name)), l = 0; for (; j && j.parent; j = j.parent) l += Math.hypot(...j.offset); return l; }; return up(/head$/i) + up(/left_?foot$/i) || 1; }
 // Two performers recorded together: how to turn the pair so both are seen (one left, one right,
 // facing you where they face the same way), the common scale and the middle of where they go.
-export function duoFrame(a, b, figA, figB) {
-  const read = (bvh, fig) => { const at = [], all = [], side = new T.Vector3(); let leg = 1; for (let k = 0; k < bvh.frames.length; k += 3) retargetBVH(bvh, k, fig, { raw: true, where: (p, l) => { leg = l; at.push(p('pelvis')); all.push(Object.fromEntries(MEET.map((j) => [j, p(j)]))); }, head: (v) => { v.y = 0; if (v.length() > 1e-6) side.add(v.normalize()); } }); return { at, all, side: side.divideScalar(at.length), s: fig.world.hipL.distanceTo(fig.world.footL) / (leg || 1) }; };
+export function duoFrame(a, b, figA, figB, opt = {}) {
+  const read = (bvh, fig) => { const at = [], all = [], side = new T.Vector3(); let leg = 1; for (let k = 0; k < bvh.frames.length; k += 3) retargetBVH(bvh, k, fig, { raw: true, where: (p, l) => { leg = l; at.push(p('pelvis')); all.push(Object.fromEntries([...MEET, 'head'].map((j) => [j, p(j)]))); }, head: (v) => { v.y = 0; if (v.length() > 1e-6) side.add(v.normalize()); } }); return { at, all, side: side.divideScalar(at.length), s: fig.world.hipL.distanceTo(fig.world.footL) / (leg || 1) }; };
   const A = read(a, figA), B = read(b, figB), n = Math.min(A.at.length, B.at.length), d = new T.Vector3(), Y = new T.Vector3(0, 1, 0), s = (A.s + B.s) / 2;
   let c2 = 0, s2 = 0; for (let k = 0; k < n; k++) { const g = B.at[k].clone().sub(A.at[k]), t = 2 * Math.atan2(g.z, g.x), l = Math.hypot(g.x, g.z); d.add(g); c2 += l * Math.cos(t); s2 += l * Math.sin(t); }
   let yaw = Math.atan2(s2, c2) / 2; if (d.x * Math.cos(yaw) + d.z * Math.sin(yaw) < 0) yaw += Math.PI; // (the line between them, also when they change sides)
@@ -1302,6 +1304,8 @@ export function duoFrame(a, b, figA, figB) {
     near = l; const v = (flip ? p[i].clone().sub(q[j]) : q[j].clone().sub(p[i])).applyAxisAngle(Y, yaw).multiplyScalar(s); touch = { k: k * 3, a: flip ? j : i, b: flip ? i : j, v: [v.x, v.z] };
   }
   if (near * s > 0.28 * figA.H) touch = null;
+  // heads that come together (a kiss, forehead to forehead) matter more than the hands
+  if (opt.heads) { let l0 = Infinity; for (let k = 0; k < n; k++) { const p = A.all[k].head, q = B.all[k].head; if (!p || !q) continue; const l = p.distanceTo(q); if (l < l0) { l0 = l; const v = q.clone().sub(p).applyAxisAngle(Y, yaw).multiplyScalar(s * 0.8); touch = { k: k * 3, a: 'head', b: 'head', v: [v.x, v.z] }; } } }
   return { yaw, s, touch, mid: [(Math.min(...x) + Math.max(...x)) / 2, (Math.min(...z) + Math.max(...z)) / 2] };
 }
 function* trackSteps(bvh, fig, opt) {

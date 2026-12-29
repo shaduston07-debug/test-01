@@ -1219,9 +1219,10 @@ function reNormal(g, moved) {
   nA.needsUpdate = true;
 }
 // each model's own eye and opacity (set from the animation timeline's 3D rows). A see-through
-// model is drawn as a single ghost: its front surface writes depth first, so parts behind it
-// (the far arm, the inside of the ink shell) don't show through and only the silhouette's ink
-// line stays; whatever is behind the model still shows through it
+// model is drawn as a single ghost, the same strength all over: each mesh has a twin that draws
+// no colour but its depth, all of them before the first colour, so only the surface nearest to
+// the camera is painted and no limb, joint or back side shows through. What is behind the model
+// still does: see-through models are drawn one after the other, the farthest first
 function applyObjLook(rt) {
   for (const e of rt.objs.values()) {
     if (e.fig && e.fig.jointOfBone) { try { shapeModel(e); } catch (err) { console.warn('shape', err); } }
@@ -1231,9 +1232,12 @@ function applyObjLook(rt) {
       if (hb.userData._hs !== k) { hb.userData._hs = k; hb.scale.copy(e.fig.headScale0).multiplyScalar(k); e.node.updateMatrixWorld(true); }
     }
     const d = e.data, op = Math.max(0, Math.min(1, d.opacity ?? 1));
-    e.node.visible = !d.hidden;
+    e.node.visible = !d.hidden && op > 0;
+    if (e._ghosts) for (const [m, g] of e._ghosts) { if (g.geometry !== m.geometry) g.geometry = m.geometry; if (m.morphTargetInfluences) g.morphTargetInfluences = m.morphTargetInfluences; }
     if (e.node.userData._op === op) continue;
     e.node.userData._op = op;
+    if (e._ghosts) { for (const [, g] of e._ghosts) { g.removeFromParent(); [].concat(g.material).forEach((x) => x.dispose()); } e._ghosts = null; }
+    const twins = [];
     e.node.traverse((m) => {
       if (!m.isMesh || m.userData.overlay || m.userData.handle) return;
       const own = (mat) => {
@@ -1246,12 +1250,27 @@ function applyObjLook(rt) {
       const mats = [].concat(m.material).filter(Boolean).map(own);
       for (const mat of mats) {
         mat.opacity = mat.userData._baseOp * op; mat.transparent = mat.userData._baseTr || op < 1;
-        mat.depthWrite = op < 1 ? !m.userData.outline : mat.userData._baseDW; mat.needsUpdate = true;
+        mat.depthWrite = mat.userData._baseDW; mat.needsUpdate = true;
       }
       m.material = Array.isArray(m.material) ? mats : mats[0];
-      m.renderOrder = op < 1 ? (m.userData.outline ? 1 : 0) : 0;
+      m.renderOrder = 0; if (op < 1 && !mats.every((x) => x.userData._baseTr)) twins.push(m);
     });
+    if (twins.length) e._ghosts = twins.map((m) => [m, depthTwin(m)]);
   }
+}
+function depthTwin(m) {
+  const only = (mat) => { const c = mat.clone(); c.onBeforeCompile = mat.onBeforeCompile; c.customProgramCacheKey = mat.customProgramCacheKey; c.colorWrite = false; c.depthWrite = !mat.userData._baseTr; c.transparent = true; c.opacity = 1; return c; };
+  const mat = Array.isArray(m.material) ? m.material.map(only) : only(m.material);
+  const g = m.isSkinnedMesh ? new T.SkinnedMesh(m.geometry, mat) : new T.Mesh(m.geometry, mat);
+  if (m.isSkinnedMesh) { g.bindMode = m.bindMode; g.bind(m.skeleton, m.bindMatrix); }
+  if (m.morphTargetInfluences) { g.morphTargetInfluences = m.morphTargetInfluences; g.morphTargetDictionary = m.morphTargetDictionary; }
+  g.userData.overlay = g.userData.depthTwin = true; g.raycast = () => {}; g.frustumCulled = m.frustumCulled; g.castShadow = g.receiveShadow = false;
+  m.add(g); return g;
+}
+function orderGhosts(rt) {
+  if (rt.markMeshes) for (const m of rt.markMeshes.values()) m.renderOrder = 2;
+  const at = new T.Vector3(), list = [...rt.objs.values()].filter((e) => e._ghosts && e.node.visible).map((e) => { const sk = e._ghosts.find(([m]) => m.isSkinnedMesh); return [e, (sk ? sk[0].skeleton.bones[0] : e.node).getWorldPosition(at).distanceTo(rt.camera.position)]; }).sort((a, b) => b[1] - a[1]);
+  list.forEach(([e], i) => { const k = 10 + i * 4; for (const [m, g] of e._ghosts) { g.renderOrder = k; m.renderOrder = k + 1; } e.node.traverse((m) => { if (m.isMesh && m.userData.overlay && !m.userData.depthTwin) m.renderOrder = k + 2; }); const mk = rt.markMeshes && rt.markMeshes.get(e.data.id); if (mk) mk.renderOrder = k + 2; });
 }
 function applyMarkLook(rt) {
   if (!rt.markMeshes) return;
@@ -1264,6 +1283,9 @@ function applyMarkLook(rt) {
 // ───────── motions on the animation timeline ─────────
 // A figure with a motion takes the pose of the frame being drawn. The recording is fitted to the
 // figure once (and again when its body changes), then playing it is only a lookup per frame.
+const PAIR_FIGURES = [['Jointed mannequin, female', 'Jointed-Mannequin-Female.glb'], ['Jointed mannequin, male', 'Jointed-Mannequin-Male.glb'], ['Toon, female', 'Toon-Female-Base-Mesh.glb'], ['Toon, male', 'Male-Base-Mesh.glb']];
+// who plays opposite whom, when nothing else was chosen (by the start of the first one's name)
+const COUNTERPART = { 'Jointed mannequin (male': 'Jointed-Mannequin-Female.glb', 'Jointed mannequin (female': 'Jointed-Mannequin-Male.glb', 'Toon Female': 'Male-Base-Mesh.glb', 'Male Base Mesh': 'Toon-Female-Base-Mesh.glb' };
 const bvhCache = new Map(), motionTracks = new Map();
 async function mocapBVH(file) {
   if (!bvhCache.has(file)) {
@@ -1462,7 +1484,7 @@ function renderNow(layer, doc, rt, scale = 1, live = false, frame = doc.playhead
   applySceneSettings(layer, rt, doc);
   applyObjLook(rt);
   updateMarks(rt);
-  applyMarkLook(rt);
+  applyMarkLook(rt); orderGhosts(rt);
   placeGizmo(rt);
   getRenderer();
   const max = renderer.capabilities.maxRenderbufferSize || 8192;
@@ -3499,6 +3521,7 @@ export function tool3d(app) {
     // one movement for the whole length, or a sequence that cuts on the hits
     shotsFor(S, what, from, len, seed, two) {
       if (what === 'cuts') return SH.actionShots(S, from, len, seed, two);
+      if (what === 'follow') return [{ f: from, from: two ? 8 + (Math.cos(S.yaw[Math.min(S.yaw.length - 1, Math.round((from + 4) / S.step))]) < 0 ? 180 : 0) : 30, el: 5, fit: 1.05, fov: 32, stay: true, side: 1 }]; // a still camera that holds everybody, or goes along when they travel far
       const l = [...SH.moves.values()].filter((m) => m.g === what), m = l[(seed - 1) % l.length]; return m ? [{ f: from, mv: m.id, from: two ? 16 : 35, el: SH.startAt(m), fit: 1, fov: 35, side: seed % 2 ? 1 : -1 }] : [];
     },
     async shotsDialog(L0, at) {
@@ -3542,23 +3565,47 @@ export function tool3d(app) {
       const snap = this.snapshot(); e._preview = true;
       const DYN = 'Dynamic action', inGroup = (g) => (g === FAV ? man.filter((x) => favs.has(x.file)) : g === DYN ? man.filter((x) => x.dyn) : man.filter((x) => x.group === g));
       const FAV = '★ Favourites', favs = new Set(store.prefs.get('favMotions', [])), star = (m) => { if (favs.has(m.file)) favs.delete(m.file); else favs.add(m.file); store.prefs.set('favMotions', [...favs]); renderList(); };
-      const groups = [FAV, DYN, 'Two people', ...new Set(man.map((m) => m.group).filter((g) => g !== 'Two people'))]; // the energetic ones of every folder together, first
+      const all = [...new Set(man.map((m) => m.group))], pairs = all.filter((g) => g.startsWith('Two people')), groups = [FAV, DYN, ...pairs, ...all.filter((g) => !pairs.includes(g))]; // the energetic ones of every folder together, first
       let group = store.prefs.get('mocapGroup', DYN); if (!groups.includes(group) || (group === FAV && !favs.size)) group = DYN;
       let cur = null, bvh = null, track = null, ready = null, k = 0, timer = 0, busy = false, closed = false, go = false;
-      // the partner in a two-person motion: another figure of this layer, or a copy of this one
-      let mate = null, duo = null;
-      const mateIn = async () => {
-        if (mate) return; const rt = runtimes.get(L), was = e.data.motion && e.data.motion.duo && rt.objs.get(e.data.motion.duo.mate);
-        let x = was && was.fig ? was : [...rt.objs.values()].find((q) => q !== e && q.rig === 'human' && q.fig && !q.data.hidden), made = false;
-        if (!x) {
-          const o = JSON.parse(JSON.stringify(e.data)); o.id = uid(); o.name = (o.name || 'Figure') + ' 2'; delete o.motion; delete o.attach; made = true;
-          L.scene3d.objects.push(o); await buildObject(L, rt, o); attachAll(rt); x = rt.objs.get(o.id); if (!x || !x.fig) { gone(o.id); throw new Error('no partner figure'); }
+      // the partner in a two-person motion: another figure of this layer, a copy of this one, a
+      // mannequin or a saved / downloaded model. `mateSel` says which, `swap` who plays which part
+      let mate = null, duo = null, swap = false, turned = false;
+      const near = (x) => x !== e && x.rig === 'human' && x.fig && !x.data.hidden, others = () => [...runtimes.get(L).objs.values()].filter((x) => near(x) && !(mate && mate.made && mate.e === x));
+      const stored = await store.listAssets().catch(() => []), presets = stored.filter((a) => a.kind === 'preset' && a.obj), models = stored.filter((a) => a.kind === 'model' && a.bytes && (AS.modelRigged(a) || a.autorig));
+      const firstName = (e.data.modelId && L.models.get(e.data.modelId)?.name) || e.data.name || '';
+      const usual = () => { const was = e.data.motion && e.data.motion.duo && others().find((x) => x.data.id === e.data.motion.duo.mate), x = was || others()[0]; if (x) return 'o:' + x.data.id; const last = store.prefs.get('mocapMate', ''); if (last && mateList().some(([, l]) => l.some(([v]) => v === last))) return last; const c = Object.entries(COUNTERPART).find(([n]) => firstName.startsWith(n)); return c ? 'f:' + c[1] : 'copy'; };
+      const mateList = () => [['In the scene', others().map((x) => ['o:' + x.data.id, x.data.name || 'Figure'])], ['Add', [['copy', 'The same model again'], ...PAIR_FIGURES.map(([t, f]) => ['f:' + f, t])]], ['My models', presets.map((a) => ['p:' + a.id, a.name])], ['Downloaded', models.map((a) => ['a:' + a.id, a.name])]];
+      let mateSel = null;
+      // the new partner's data; a model's file goes into the layer (and out again when it isn't kept)
+      const newMate = async () => {
+        const id = uid(), [kind, key] = [mateSel.slice(0, 1), mateSel.slice(2)], files = [], file = (k, f) => { if (!L.models.has(k)) { L.models.set(k, { id: k, ...f }); files.push(k); } };
+        if (mateSel !== 'copy' && kind === 'p') {
+          const rec = presets.find((a) => a.id === key), o = JSON.parse(JSON.stringify(rec.obj)); for (const [k, f] of Object.entries(rec.files || {})) { const nk = o.modelId === k ? uid() : k; if (o.modelId === k) o.modelId = nk; file(nk, { ext: f.ext, name: f.name, real: f.real, fit: f.fit, blob: new Blob([f.bytes], { type: f.type || '' }) }); }
+          return [Object.assign(o, { id, name: rec.name, motion: undefined }), files, false];
         }
-        mate = { e: x, made, old: JSON.stringify({ pos: x.data.pos, quat: x.data.quat, pose: x.data.pose }), fits: {}, track: null, ready: null }; x._preview = true;
+        if (mateSel !== 'copy') {
+          let rec = models.find((a) => kind === 'a' && a.id === key); if (!rec) { const lib = await (await fetch('vendor/lookalikes/manifest.json')).json(), q = lib.find((x) => x.file === key), res = await fetch('vendor/lookalikes/' + key); if (!q || !res.ok) throw new Error('model not found'); rec = { ...q, ext: 'glb', bytes: await res.arrayBuffer() }; }
+          const mid = uid(); file(mid, { ext: rec.ext || 'glb', name: rec.name, real: true, ...(rec.fit ? { fit: rec.fit } : {}), blob: new Blob([rec.bytes]) });
+          const o = { id, kind: 'model', modelId: mid, name: rec.name, pos: [0, 0, 0], quat: [0, 0, 0, 1], scale: 1 }; for (const k of ['autorig', 'parts', 'faceTurn', 'armHints']) if (rec[k]) o[k] = rec[k];
+          return [o, files, true];
+        }
+        const o = JSON.parse(JSON.stringify(e.data)); o.id = id; o.name = (o.name || 'Figure') + ' 2'; delete o.motion; delete o.attach; if (!o.color || o.color === e.data.color) o.color = '#a9bfe6'; return [o, files, false]; // (a little blue, so the two can be told apart)
+      };
+      const mateIn = async () => {
+        if (mate) return; const rt = runtimes.get(L); if (!mateSel) mateSel = usual();
+        let x = mateSel.startsWith('o:') ? rt.objs.get(mateSel.slice(2)) : null, made = false, files = [], fit = false; if (x && !near(x)) x = null;
+        if (!x) {
+          if (mateSel.startsWith('o:')) mateSel = 'copy'; let o; [o, files, fit] = await newMate(); made = true;
+          L.scene3d.objects.push(o); try { await buildObject(L, rt, o); } catch (err) { gone(o.id, files); throw err; } attachAll(rt); x = rt.objs.get(o.id);
+          if (!x || !x.fig || x.rig !== 'human') { gone(o.id, files); if (mateSel === 'copy') throw new Error('no partner figure'); toast('That model has no human skeleton, so it can’t play a motion', 4000); mateSel = 'copy'; return mateIn(); }
+          if (fit) { x.node.updateMatrixWorld(true); const z = new T.Box3().setFromObject(x.node).getSize(new T.Vector3()), big = Math.max(z.x, z.y, z.z); if (big > 0 && (big > 6 || big < 0.25)) { o.scale = +(1.8 / big).toPrecision(4); syncObject(x); } }
+        }
+        mate = { e: x, made, files, old: JSON.stringify({ pos: x.data.pos, quat: x.data.quat, pose: x.data.pose }), fits: {}, track: null, ready: null }; x._preview = true;
         x.data.pos = e.data.pos.slice(); x.data.quat = e.data.quat.slice();
       };
-      const gone = (id) => { const rt = runtimes.get(L), x = rt.objs.get(id); if (x) { rt.scene.remove(x.node); rt.objs.delete(id); } L.scene3d.objects = L.scene3d.objects.filter((o) => o.id !== id); };
-      const mateOut = () => { const q = mate; mate = null; duo = null; if (!q) return; q.e._preview = false; if (q.made) gone(q.e.data.id); else { Object.assign(q.e.data, JSON.parse(q.old)); syncObject(q.e); } };
+      const gone = (id, files = []) => { for (const k of files) L.models.delete(k); const rt = runtimes.get(L), x = rt.objs.get(id); if (x) { rt.scene.remove(x.node); rt.objs.delete(id); } L.scene3d.objects = L.scene3d.objects.filter((o) => o.id !== id); };
+      const mateOut = () => { const q = mate; mate = null; duo = null; if (!q) return; q.e._preview = false; if (q.made) gone(q.e.data.id, q.files); else { Object.assign(q.e.data, JSON.parse(q.old)); syncObject(q.e); } };
       // each figure's share of the frame of the pair: scale and middle in its own heights
       const share = (x) => { const k = (e.data.scale || 1) / (x.data.scale || 1), g = x === e ? -1 : 1, f = duo.meet || [0, 0]; return { yaw: duo.yaw, s: duo.s * k, place: [(duo.mid[0] + g * f[0]) * k / x.fig.H, (duo.mid[1] + g * f[1]) * k / x.fig.H] }; };
       const fits = {}; // what is played: the poses with the path over the floor worked out for them
@@ -3573,10 +3620,10 @@ export function tool3d(app) {
       };
       const gap = () => Math.max(1, 0.35 / bvh.frameTime);
       // the camera while it plays here, and what goes on the timeline with it
-      let cam = store.prefs.get('mocapCam', 'mine'), seed = 1, pv = null; const V = 24;
+      const camPref = () => (cur && cur.duo ? 'mocapCam2' : 'mocapCam'), camNow = () => store.prefs.get(camPref(), cur && cur.duo ? 'follow' : 'mine'); let cam = store.prefs.get('mocapCam', 'mine'), seed = 1, pv = null; const V = 24;
       const film = () => {
         L._shotPrev = cam !== 'mine'; L._shot = null; if (!L._shotPrev || !SH.moves.size) return;
-        const m = { ...cut(), start: 0, speed: 1 }, n = Math.max(2, Math.round(len() * m.ft * V)), key = [cur.file, cam, seed, JSON.stringify([m.from, m.to, !!m.tm, m.travel]), !!duo].join('|');
+        const m = { ...cut(), start: 0, speed: 1 }, n = Math.max(2, Math.round(len() * m.ft * V)), key = [cur.file, turned, mateSel, cam, seed, JSON.stringify([m.from, m.to, !!m.tm, m.travel]), !!duo].join('|');
         if (!pv || pv.key !== key) {
           const part = (x, tr, mm) => ({ e: x, pose: (f) => { const u = Math.min(len() - 1, f / V / m.ft); return clipPose({ poses: tr }, mm, { i: 0, u, k: recorded(mm, u) }); }, hits: hitFrames(x, { poses: tr, ft: m.ft, beats: beat }, mm, V) });
           const S = subjectFrom([part(e, track, m), ...(duo ? [part(mate.e, mate.track, { ...m, duo: share(mate.e) })] : [])], V, n, 130); pv = { key, S, shots: this.shotsFor(S, cam, 0, n, seed, !!duo) };
@@ -3602,19 +3649,26 @@ export function tool3d(app) {
       };
       const prepare = async () => { ready = null; const tr = track; const r = await settleTrack(e, tr, () => tr !== track || closed); if (r && tr === track) ready = r; const q = mate; if (duo && q && q.track && tr === track) { const w = q.track, r2 = await settleTrack(q.e, w, () => q !== mate || w !== q.track || closed); if (r2 && q.track === w) q.ready = r2; } };
       const pick = async (m) => {
-        stop(); cur = m; track = null; ready = null; renderList();
+        stop(); cur = m; track = null; ready = null; renderList(); cam = camNow(); camSel.value = cam; camAgain();
         const off = () => cur !== m || closed; if (!m.duo) mateOut();
         try {
-          const v = await mocapBVH(m.file); if (off()) return; bvh = v;
+          let v = await mocapBVH(m.file), v2 = m.duo && await mocapBVH(m.duo); if (off()) return;
           if (m.duo) {
-            const v2 = await mocapBVH(m.duo); if (off()) return; duo = null; await mateIn(); if (off()) { if (closed) mateOut(); return; }
-            mate.track = mate.ready = null; mate.bvh = v2; duo = M.duoFrame(v, v2, e.fig, mate.e.fig);
+            duo = null; await mateIn(); if (off()) { if (closed) mateOut(); return; }
+            // the taller figure gets the taller performer's part; "Swap parts" turns that round
+            const size = (x) => x.fig.H * (x.data.scale || 1), by = size(mate.e) / size(e), was = m.tall ? (m.tall === 'a' ? 0.9 : 1.1) : M.bvhHeight(v2) / M.bvhHeight(v);
+            turned = swap !== ((by > 1.03 && was < 0.97) || (by < 0.97 && was > 1.03)); if (turned) [v, v2] = [v2, v];
+          }
+          bvh = v;
+          if (m.duo) {
+            mate.track = mate.ready = null; mate.bvh = v2; duo = M.duoFrame(v, v2, e.fig, mate.e.fig, { heads: !!m.heads });
             const w = await M.bvhTrackAsync(v2, mate.e.fig, { duo: share(mate.e) }, off); if (!w || off()) return; mate.track = w;
           }
           const had = m.duo ? null : motionTracks.get(motionKey(e, m)), t = had ? had.poses : await M.bvhTrackAsync(bvh, e.fig, { hand: m.hand, noFeet: !!m.noFeet, duo: m.duo ? share(e) : null }, off); if (!t || off()) return;
           track = t; if (m.duo) duo.meet = M.duoMeet(duo, e.fig, t, mate.e.fig, mate.track, (mate.e.data.scale || 1) / (e.data.scale || 1)); if (had) ready = t; beat = beatsOf(e, had || { poses: t, ft: bvh.frameTime }); punch = !m.duo && !!m.dyn && HARD.has(m.group); if (m.duo) { const b2 = beatsOf(mate.e, { poses: mate.track, ft: bvh.frameTime }); beat = { from: Math.min(beat.from, b2.from), to: Math.max(beat.to, b2.to), tm: null }; } punchRow.style.display = goRow.style.display = m.duo ? 'none' : ''; punchRow.querySelector('.switch').classList.toggle('on', punch);
         } catch (err) { console.warn('motion', err); toast('Could not load this motion: ' + err.message, 4000); return; }
         go = false; if (!m.duo) go = pathOf({ poses: track }, cut()).size < 1.3; goRow.querySelector('.switch').classList.toggle('on', go);
+        mateRow.style.display = m.duo ? '' : 'none'; if (m.duo) mateMenu();
         k = 0; player.style.display = ''; title.textContent = m.title; show();
         // plays as soon as the arms are sorted out, which is a moment; a slow device starts without
         if (!ready) await Promise.race([prepare(), new Promise((r) => setTimeout(r, 900))]); if (!off() && !timer) { show(); play(); }
@@ -3641,22 +3695,28 @@ export function tool3d(app) {
       const speed = h('select', { class: 'text-in', style: { width: 'auto' } }, ...[['0.25', '¼ speed'], ['0.5', '½ speed'], ['1', 'Normal speed']].map(([v, t]) => h('option', { value: v, selected: v === '1' }, t)));
       const goRow = switchRow('Move across the floor', false, (v) => { go = v; show(); });
       const camSel = h('select', { class: 'text-in', title: 'Camera', style: { flex: 1 } }), camRow = h('div', { class: 'mocap-ctl' }, h('span', {}, 'Camera'), camSel, h('button', { class: 'small-btn', title: 'Another version of these shots', onclick: () => { seed++; if (timer) k = 0; show(); } }, 'Another take'));
-      SH.loadMoves().catch(() => {}).then(() => { camSel.replaceChildren(...[['mine', 'As it is now'], ['cuts', 'Action cuts (a new angle on each hit)'], ...SH.moveGroups().map((g) => [g, g + ' (film move)'])].map(([v, t]) => h('option', { value: v, selected: v === cam }, t))); camRow.lastChild.style.display = cam === 'mine' ? 'none' : ''; if (track) show(); });
-      camSel.onchange = () => { cam = camSel.value; seed = 1; store.prefs.set('mocapCam', cam); camRow.lastChild.style.display = cam === 'mine' ? 'none' : ''; k = 0; show(); if (track && !timer) play(); };
+      const camAgain = () => { camRow.lastChild.style.display = cam === 'mine' || cam === 'follow' ? 'none' : ''; };
+      SH.loadMoves().catch(() => {}).then(() => { camSel.replaceChildren(...[['mine', 'As it is now'], ['follow', 'Keep it all in view'], ['cuts', 'Action cuts (a new angle on each hit)'], ...SH.moveGroups().map((g) => [g, g + ' (film move)'])].map(([v, t]) => h('option', { value: v, selected: v === cam }, t))); camAgain(); if (track) show(); });
+      camSel.onchange = () => { cam = camSel.value; seed = 1; store.prefs.set(camPref(), cam); camAgain(); k = 0; show(); if (track && !timer) play(); };
       const punchRow = switchRow('Impact timing (no pauses, hits hold)', false, (v) => { const w = k / Math.max(1, len() - 1); punch = v; k = w * (len() - 1); show(); });
-      const player = h('div', { class: 'mocap-player', style: { display: 'none' } }, title, slider, h('div', { class: 'mocap-ctl' }, playBtn, speed, label), camRow, punchRow, goRow);
+      const mateSelect = h('select', { class: 'text-in', title: 'Who plays the second part', 'aria-label': 'Second figure', style: { flex: 1 } });
+      const mateMenu = () => mateSelect.replaceChildren(...mateList().filter(([, l]) => l.length).map(([g, l]) => h('optgroup', { label: g }, ...l.map(([v, t]) => h('option', { value: v, selected: v === mateSel }, t)))));
+      const again = async (fn) => { if (!cur || !cur.duo || changing) return; changing = true; mateRow.classList.add('busy'); stop(); fn(); try { await pick(cur); } finally { changing = false; mateRow.classList.remove('busy'); } }; let changing = false;
+      mateSelect.onchange = () => again(() => { mateOut(); mateSel = mateSelect.value; if (!mateSel.startsWith('o:')) store.prefs.set('mocapMate', mateSel); });
+      const mateRow = h('div', { class: 'mocap-ctl mocap-mate', style: { display: 'none' } }, h('span', {}, 'Second figure'), mateSelect, h('button', { class: 'small-btn', title: 'The two figures trade parts', onclick: () => again(() => { swap = !swap; }) }, '⇄ Swap parts'));
+      const player = h('div', { class: 'mocap-player', style: { display: 'none' } }, title, slider, h('div', { class: 'mocap-ctl' }, playBtn, speed, label), mateRow, camRow, punchRow, goRow);
       renderList();
       let hide = store.prefs.get('motionPrivate', true);
       const back = (keepMate = false) => { stop(); closed = true; L._shotPrev = false; L._shot = null; e._preview = false; if (!keepMate) mateOut(); const s0 = JSON.parse(snap); e.data.pose = s0.objects.find((x) => x.id === e.data.id)?.pose || {}; syncObject(e); };
-      const clip = (start) => ({ file: cur.file, title: cur.title, start, ...cut(), speed: +speed.value || 1, n: bvh.frames.length, ...(cur.hand ? { hand: cur.hand } : {}), ...(cur.noFeet ? { noFeet: true } : {}) });
+      const clip = (start) => ({ file: duo && turned ? cur.duo : cur.file, title: cur.title, start, ...cut(), speed: +speed.value || 1, n: bvh.frames.length, ...(cur.hand ? { hand: cur.hand } : {}), ...(cur.noFeet ? { noFeet: true } : {}) });
       const toTimeline = async () => {
         if (!cur || !bvh || !track) { toast(cur ? 'One moment, the motion is loading' : 'Pick a motion first'); return false; }
-        const done = ready, raw = track, q = duo ? mate : null, start = !anim ? 0 : e.data.motion ? e.data.motion.start : app.doc.playhead, m = clip(start), m2 = q ? { ...m, file: cur.duo, duo: share(q.e) } : null;
+        const done = ready, raw = track, q = duo ? mate : null, start = !anim ? 0 : e.data.motion ? e.data.motion.start : app.doc.playhead, m = clip(start), m2 = q ? { ...m, file: turned ? cur.file : cur.duo, duo: share(q.e) } : null;
         // the shots, timed for the timeline they go on
         const fps = anim ? app.doc.anim.fps : 24, total = motionLen(m, fps); let shots = null;
         if (cam !== 'mine' && SH.moves.size) { const part = (x, tr, mm) => ({ e: x, pose: (f) => clipPose({ poses: tr }, mm, motionAt(mm, f, fps)), hits: hitFrames(x, { poses: tr, ft: m.ft, beats: beat }, mm, fps) }); shots = this.shotsFor(subjectFrom([part(e, raw, m), ...(q ? [part(q.e, q.track, m2)] : [])], fps, start + total, 130), cam, start, total, seed, !!q); }
         if (q) { m.duo.mate = q.e.data.id; m2.duo.mate = e.data.id; delete m2.hand; } back(!!q);
-        if (!anim) { const scene = JSON.parse(JSON.stringify(L.scene3d)); delete scene.shots; if (shots) { scene.camFree = scene.camera; scene.shots = shots; } const put = [[e.data.id, m]]; if (q) { put.push([q.e.data.id, m2]); mateOut(); } await motionCanvas(app, L, scene, put, hide); return; }
+        if (!anim) { const scene = JSON.parse(JSON.stringify(L.scene3d)); delete scene.shots; if (shots) { scene.camFree = scene.camera; scene.shots = shots; } const put = [[e.data.id, m]], lent = q && q.made ? q.files.map((k) => [k, L.models.get(k)]) : []; if (q) { put.push([q.e.data.id, m2]); mateOut(); } for (const [k, f] of lent) L.models.set(k, f); try { await motionCanvas(app, L, scene, put, hide); } finally { for (const [k] of lent) L.models.delete(k); } return; }
         e.data.motion = m; e.data.hidden = false; if (q) { q.e._preview = false; q.e.data.motion = m2; q.e.data.hidden = false; q.e._mt = null; q.e._mkey = motionKey(q.e); if (q.ready) keepTrack(q.e._mkey, { file: m2.file, poses: q.ready, ft: m.ft }); else q.e._mkey = null; }
         // what was fitted for the preview is what plays
         if (raw) { e._mkey = motionKey(e); e._mt = null; if (done) keepTrack(e._mkey, { file: m.file, poses: done, ft: m.ft }); else e._mkey = null; }
@@ -3684,7 +3744,7 @@ export function tool3d(app) {
       if (!human().length) {
         const ok = await new Promise((res) => {
           const pickOne = async (file) => { dlg.close('ok'); try { const man = await (await fetch('vendor/lookalikes/manifest.json')).json(), rec = man.find((x) => x.file === file); await this.addAssetModel({ ...rec, ext: 'glb', bytes: await (await fetch('vendor/lookalikes/' + file)).arrayBuffer() }); res(true); } catch (err) { toast('Could not add the figure: ' + err.message, 4000); res(false); } };
-          const dlg = dialog({ title: 'Who plays the motion?', body: h('div', { class: 'lib3d-grid' }, ...[['Jointed mannequin, female', 'Jointed-Mannequin-Female.glb'], ['Jointed mannequin, male', 'Jointed-Mannequin-Male.glb'], ['Toon, female', 'Toon-Female-Base-Mesh.glb'], ['Toon, male', 'Male-Base-Mesh.glb']].map(([t, f]) => h('button', { class: 'lib3d-item', onclick: () => pickOne(f) }, t))), actions: [{ label: 'Cancel' }], onClose: (v) => { if (v !== 'ok') res(false); } });
+          const dlg = dialog({ title: 'Who plays the motion?', body: h('div', { class: 'lib3d-grid' }, ...PAIR_FIGURES.map(([t, f]) => h('button', { class: 'lib3d-item', onclick: () => pickOne(f) }, t))), actions: [{ label: 'Cancel' }], onClose: (v) => { if (v !== 'ok') res(false); } });
         });
         if (!ok || !human().length) return;
       }
