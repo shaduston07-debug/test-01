@@ -3379,7 +3379,8 @@ export function tool3d(app) {
       try { man = await (await fetch('vendor/mocap/manifest.json')).json(); } catch { toast('The motion library could not be loaded'); return; }
       const L = this.layer(), anim = app.doc.mode === 'animate'; if (anim) app.timeline.stop();
       const snap = this.snapshot(); e._preview = true;
-      const groups = [...new Set(man.map((m) => m.group))];
+      const DYN = 'Dynamic action', inGroup = (g) => (g === DYN ? man.filter((x) => x.dyn) : man.filter((x) => x.group === g));
+      const groups = [DYN, ...new Set(man.map((m) => m.group))]; // the energetic ones of every folder together, first
       let group = store.prefs.get('mocapGroup', groups[0]); if (!groups.includes(group)) group = groups[0];
       let cur = null, bvh = null, track = null, ready = null, k = 0, timer = 0, busy = false, closed = false;
       const show = () => {
@@ -3412,10 +3413,10 @@ export function tool3d(app) {
       const renderList = () => {
         tabs.innerHTML = ''; const keepY = list.scrollTop; list.innerHTML = '';
         const words = find.value.toLowerCase().split(/\s+/).filter(Boolean);
-        const sel = h('select', { class: 'text-in' }, ...groups.map((g) => h('option', { value: g, selected: g === group }, `${g} (${man.filter((x) => x.group === g).length})`)));
+        const sel = h('select', { class: 'text-in' }, ...groups.map((g) => h('option', { value: g, selected: g === group }, `${g} (${inGroup(g).length})`)));
         sel.onchange = () => { group = sel.value; find.value = ''; store.prefs.set('mocapGroup', group); renderList(); list.scrollTop = 0; };
         tabs.append(sel, find);
-        const hits = words.length ? man.filter((x) => words.every((w) => (x.title + ' ' + x.group).toLowerCase().includes(w))) : man.filter((x) => x.group === group);
+        const hits = words.length ? man.filter((x) => words.every((w) => (x.title + ' ' + x.group + (x.dyn ? ' dynamic action' : '')).toLowerCase().includes(w))) : inGroup(group);
         for (const m of hits) list.append(h('button', { class: 'mocap-item' + (cur === m ? ' on' : ''), onclick: () => pick(m) }, h('span', {}, m.title), h('small', {}, words.length ? m.group : m.seconds + ' s')));
         if (!hits.length) list.append(h('p', { class: 'hint' }, 'No motion with that name.'));
         list.scrollTop = keepY; if (typing) find.focus({ preventScroll: true });
