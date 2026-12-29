@@ -246,17 +246,22 @@ export function* calm(f, raw, fk) {
   const jerk = (P) => { const o = Array(n).fill(0); for (let k = 2; k < n - 1; k++) { const l = P[k + 1].clone().addScaledVector(P[k], -3).addScaledVector(P[k - 1], 3).sub(P[k - 2]).length() / H; for (const i of [k - 1, k]) o[i] = Math.max(o[i], l); } return o; };
   const read = function* (trk) { const g = { ...f, track: trk }, P = {}; for (let k = 0; k < n; k++) { const at = stand(g, k, fk).at; for (const c in CHAIN) for (const S of ['L', 'R']) for (const j of CHAIN[c].slice(1)) if (at[j + S]) (P[j + S] ||= []).push(at[j + S]); if (k % 24 === 23) yield; } const J = {}; for (const j in P) if (P[j].length === n) J[j] = jerk(P[j]); return J; };
   const was = yield* read(raw);
-  for (let it = 0; it < 4; it++) {
+  const best = {}, done = {}; // (a try that does not make it calmer is taken back)
+  for (let it = 0; it < 5; it++) {
     const now = yield* read(f.track); let any = false;
     for (const c in CHAIN) for (const S of ['L', 'R']) {
       const js = CHAIN[c].map((j) => j + S), w = Array(n).fill(0); let hit = false;
       for (const j of js.slice(1)) if (now[j]) for (let k = 0; k < n; k++) if (now[j][k] > 0.045 && now[j][k] > was[j][k] * 1.15 + 0.01) { hit = true; for (let i = -6; i <= 6; i++) if (w[k + i] !== undefined) w[k + i] = Math.max(w[k + i], 1 - step(Math.abs(i), 3, 7)); }
-      if (!hit) continue; any = true; const sig = 1.4 + 0.5 * it, W = Math.ceil(2.5 * sig);
+      if (done[c + S]) continue;
+      const worst = Math.max(0, ...js.slice(1).flatMap((j) => now[j] || [])), b = best[c + S];
+      if (!b || worst < b.worst) best[c + S] = { worst, was: js.map((j) => f.track.map((p) => p[j])) };
+      else { js.forEach((j, i) => { if (b.was[i][0]) for (let k = 0; k < n; k++) f.track[k] = { ...f.track[k], [j]: b.was[i][k] }; }); done[c + S] = true; continue; }
+      if (!hit || it === 4) continue; any = true; const sig = 1.4 + 0.5 * it, W = Math.ceil(2.5 * sig);
       for (const j of js) {
         if (!raw[0][j] || !f.track[0][j]) continue;
         const d = raw.map((p, k) => new T.Quaternion(...p[j]).invert().multiply(new T.Quaternion(...f.track[k][j])));
         for (let k = 0; k < n; k++) if (w[k] > 0) {
-          const s = [0, 0, 0, 0]; for (let i = -W; i <= W; i++) { const q = d[Math.max(0, Math.min(n - 1, k + i))], g = Math.exp(-0.5 * (i / sig) ** 2) * (q.dot(d[k]) < 0 ? -1 : 1); s[0] += q.x * g; s[1] += q.y * g; s[2] += q.z * g; s[3] += q.w * g; }
+          const s = [0, 0, 0, 0]; for (let i = -W; i <= W; i++) { const q = d[Math.max(0, Math.min(n - 1, k + i))], g = Math.exp(-0.5 * (i / sig) ** 2) * (q.dot(d[k]) < 0 ? -1 : 1) * Math.min(1, Math.abs(q.dot(d[k])) * 1.5); s[0] += q.x * g; s[1] += q.y * g; s[2] += q.z * g; s[3] += q.w * g; }
           f.track[k] = { ...f.track[k], [j]: new T.Quaternion(...raw[k][j]).multiply(d[k].clone().slerp(new T.Quaternion(...s).normalize(), w[k])).toArray() };
         }
       }

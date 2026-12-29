@@ -1325,6 +1325,12 @@ async function touchesOf(fa, fb, a, b, fig, yaw, stopped) {
   touchCache.set(key, C); if (touchCache.size > 6) touchCache.delete(touchCache.keys().next().value); return C;
 }
 const asPair = (e, track, place) => ({ fig: e.fig, track, place, z: realSize(e), shape: measured(e) });
+// a figure on its own with a two-handed weapon: both hands on the one handle
+async function gripBoth(e, t, ft, stopped) {
+  const f = asPair(e, t.map((p) => ({ ...p })), [0, 0]); if (!(await M.inSlices(TC.hilt(f, M.jointsOf, M.bladeAxis, M.limitWrist, ft), stopped)) || !(await M.inSlices(TC.calm(f, t, M.jointsOf), stopped))) return null;
+  return f.track;
+}
+const TWO_HANDS = /^(katana|axe|hammer)$/;
 // both tracks fitted to each other: new tracks [a, b] (null when stopped)
 async function fitPair(C, ea, ta, pa, eb, tb, pb, ft, heads, stopped, grip) {
   const figs = [asPair(ea, ta.map((p) => ({ ...p })), pa), asPair(eb, tb.map((p) => ({ ...p })), pb)];
@@ -1371,7 +1377,8 @@ function motionTrack(e) {
     e._mready = new Promise((done) => { e._mtimer = setTimeout(async () => {
       try {
         const bvh = await mocapBVH(m.file); if (e._mkey !== key || !e.data.motion) return;
-        const poses = await M.bvhTrackAsync(bvh, e.fig, { hand: m.hand, noFeet: !!m.noFeet, duo: m.duo }, () => e._mkey !== key || !e.data.motion); if (!poses) return;
+        let poses = await M.bvhTrackAsync(bvh, e.fig, { hand: m.hand, noFeet: !!m.noFeet, duo: m.duo }, () => e._mkey !== key || !e.data.motion); if (!poses) return;
+        if (m.hilt) { poses = await gripBoth(e, poses, bvh.frameTime, () => e._mkey !== key || !e.data.motion); if (!poses) return; }
         const n = keepTrack(key, { file: m.file, poses, ft: bvh.frameTime, ...(m.duo ? { raw: poses } : {}) }); e._mt = n; motionRefresh();
         if (partnerOf(e)) return; // (the arms are sorted out together with the other figure's)
         const r = await settleTrack(e, n.poses, () => e._mkey !== key || !e.data.motion); if (r) { n.poses = r; motionRefresh(); }
@@ -3667,7 +3674,7 @@ export function tool3d(app) {
       // fists in a fight, hands closed round the hilt in a sword fight
       const holds = (m) => m.hand || (m.group === 'Two people: fights' ? 'Fist' : m.group === SWORDS || m.prop ? 'Grip' : undefined), SWORDS = 'Two people: sword fights';
       // what a motion is done with, hand by hand (a figure that already holds something there keeps it)
-      const PROPS = { sword: [['sword', 'R']], shield: [['roundshield', 'L'], ['sword', 'R']], shieldL: [['roundshield', 'L']], shieldR: [['roundshield', 'R']], pistol: [['pistol', 'R']], rifle: [['rifle', 'R']], bow: [['bow', 'L']], axe: [['axe', 'R']] }, propOf = (m) => PROPS[m.prop || (m.group === SWORDS ? 'sword' : '')];
+      const PROPS = { sword: [['sword', 'R']], shield: [['roundshield', 'L'], ['sword', 'R']], shieldL: [['roundshield', 'L']], shieldR: [['roundshield', 'R']], pistol: [['pistol', 'R']], rifle: [['rifle', 'R']], bow: [['bow', 'L']], axe: [['axe', 'R']], hammer: [['hammer', 'R']], katana: [['katana', 'R']], twin: [['sword', 'R'], ['sword', 'L']] }, propOf = (m) => PROPS[m.prop || (m.group === SWORDS ? 'sword' : '')];
       let blades = [], bladeSel = store.prefs.get('mocapSwords', 'fit');
       let bladeRun = 0;
       const bladesOut = () => { bladeRun++; for (const id of blades) gone(id); blades = []; };
@@ -3675,7 +3682,7 @@ export function tool3d(app) {
         bladesOut(); const want = cur && propOf(cur); if (!want || (cur.duo && !mate) || bladeSel === 'none') return; const run = bladeRun, rt = runtimes.get(L), blade = bladeSel === 'fit' ? (cur.duo && /^sword |^struck|^cut down|^pushed|^low dodge/i.test(cur.title) ? 'katana' : 'longsword') : bladeSel;
         for (const x of cur.duo ? [e, mate.e] : [e]) for (const [what, side] of want) {
           if (L.scene3d.objects.some((o) => o.attach && o.attach.to === x.data.id && (o.attach.side === side || o.attach.part === 'hand' + side))) continue;
-          const kind = what === 'sword' ? blade : what, W = WD.WEAPONS[kind], o = { id: uid(), kind: 'weapon', weapon: kind, name: W.label, scale: +(x.fig.H / 1.72).toPrecision(4), color: '#cccccc', attach: { to: x.data.id, side }, ...gripIn(x.fig, side, kind) };
+          const kind = what === 'sword' || (what === 'katana' && bladeSel !== 'fit') ? blade : what, W = WD.WEAPONS[kind], o = { id: uid(), kind: 'weapon', weapon: kind, name: W.label, scale: +(x.fig.H / 1.72).toPrecision(4), color: '#cccccc', attach: { to: x.data.id, side }, ...gripIn(x.fig, side, kind) };
           L.scene3d.objects.push(o); blades.push(o.id); await buildObject(L, rt, o);
           if (run !== bladeRun) { gone(o.id); return; } // another choice came in meanwhile
         }
@@ -3742,6 +3749,7 @@ export function tool3d(app) {
           }
           const had = m.duo ? null : motionTracks.get(motionKey(e, m)), t = had ? had.poses : await M.bvhTrackAsync(bvh, e.fig, { hand: holds(m), noFeet: !!m.noFeet, duo: m.duo ? share(e) : null }, off); if (!t || off()) return;
           track = raw0 = t; if (!m.duo) await bladesIn(); if (off()) { if (closed) bladesOut(); return; }
+          if (!m.duo && !had && TWO_HANDS.test(m.prop)) { const g = await gripBoth(e, t, v.frameTime, off); if (!g || off()) return; track = g; }
           if (m.duo) {
             const C = await touchesOf(...(turned ? [m.duo, m.file] : [m.file, m.duo]), v, v2, e.fig, duo.yaw, off); if (!C || off()) return; const at0 = (x) => share(x).place;
             if (!m.heads) duo.meet = TC.stepIn(C, [asPair(e, t, at0(e)), asPair(mate.e, mate.raw, at0(mate.e))], M.jointsOf);
@@ -3794,7 +3802,7 @@ export function tool3d(app) {
       renderList();
       let hide = store.prefs.get('motionPrivate', true);
       const back = (keepMate = false) => { stop(); closed = true; L._shotPrev = false; L._shot = null; e._preview = false; if (!keepMate) mateOut(); const s0 = JSON.parse(snap); e.data.pose = s0.objects.find((x) => x.id === e.data.id)?.pose || {}; syncObject(e); };
-      const clip = (start) => ({ file: duo && turned ? cur.duo : cur.file, title: cur.title, start, ...cut(), speed: +speed.value || 1, n: bvh.frames.length, ...(holds(cur) ? { hand: holds(cur) } : {}), ...(cur.noFeet ? { noFeet: true } : {}) });
+      const clip = (start) => ({ file: duo && turned ? cur.duo : cur.file, title: cur.title, start, ...cut(), speed: +speed.value || 1, n: bvh.frames.length, ...(holds(cur) ? { hand: holds(cur) } : {}), ...(cur.noFeet ? { noFeet: true } : {}), ...(!cur.duo && TWO_HANDS.test(cur.prop) ? { hilt: 1 } : {}) });
       const toTimeline = async () => {
         if (!cur || !bvh || !track) { toast(cur ? 'One moment, the motion is loading' : 'Pick a motion first'); return false; }
         const done = ready, raw = track, q = duo ? mate : null, start = !anim ? 0 : e.data.motion ? e.data.motion.start : app.doc.playhead, m = clip(start), m2 = q ? { ...m, file: turned ? cur.file : cur.duo, duo: share(q.e) } : null;
