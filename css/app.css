@@ -351,6 +351,13 @@ textarea.text-in { min-height: 90px; resize: vertical; }
 .tl3d-bar { position: absolute; left: 1px; top: 6px; bottom: 6px; border-radius: 7px; overflow: hidden; border: 1px solid rgba(120, 170, 255, 0.45); display: flex; align-items: center; }
 .tl3d-bar.off { opacity: 0.35; border-style: dashed; }
 .tl3d-fill { position: absolute; inset: 0; background: #3a5f9e; }
+.tl3d-bar.behind { opacity: 0.18; } .tl3d-bar.behind .tl3d-lbl { visibility: hidden; }
+.tl3d-clip { position: absolute; top: 6px; bottom: 6px; border-radius: 7px; background: #6a5cff; border: 1px solid rgba(255, 255, 255, 0.35); overflow: clip; display: flex; align-items: center; touch-action: none; cursor: grab; }
+.tl3d-clip.off { opacity: 0.45; border-style: dashed; }
+.tl3d-tl { width: 26px; height: 26px; flex: none; border: 0; padding: 4px; background: none; color: inherit; border-radius: 6px; position: relative; }
+.tl3d-tl svg { width: 18px; height: 18px; display: block; }
+.tl3d-tl.off { opacity: 0.6; }
+.tl3d-tl.off::after { content: ''; position: absolute; left: 3px; right: 3px; top: 12px; height: 2px; background: currentColor; transform: rotate(-40deg); }
 .tl3d-lbl { position: sticky; left: 6px; padding: 0 8px; font-size: 12px; font-weight: 600; white-space: nowrap; color: #fff; }
 .tl3d-lbar { top: 4px; bottom: 4px; border: none; font-size: 11px; opacity: 0.7; padding: 0 8px; }
 .p3d-lock { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; color: var(--muted); opacity: 0.75; }

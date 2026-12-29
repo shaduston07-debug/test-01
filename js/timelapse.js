@@ -44,7 +44,7 @@ export class Timelapse {
       x.scale(k, k);
       d.composite(x, { frame: d.playhead, bg: d.bgVisible, filter: (it) => !it.private });
       // which layers have been in the recording (so making one private later knows it's in there)
-      const seen = new Set(i.seen || []); for (const it of d.items) if (!it.private && it.visible !== false && it.id) seen.add(it.id);
+      const seen = new Set(i.seen || []); for (const it of d.mode === 'animate' ? [...d.items, ...d.layers] : d.items) if (!it.private && it.visible !== false && it.id) seen.add(it.id);
       i.seen = [...seen];
       const blob = await encodeImage(c, 'image/jpeg', 0.82);
       if (d !== this.doc) return;

@@ -16,6 +16,7 @@ import * as UI from './ui.js';
 import { Timeline } from './anim.js';
 import * as Toon from './webtoon.js';
 import * as Three3D from './three3d.js';
+import { syncMotion } from './motion.js';
 import { Timelapse } from './timelapse.js';
 import { Reference } from './reference.js';
 import * as Learn from './learn/learn.js';
@@ -1192,6 +1193,7 @@ class App {
   }
   ensureCaches() {
     const d = this.doc, [gs, ge] = d.activeGroup(), n = d.items.length;
+    syncMotion(d, d.playhead); // figures playing a motion take this frame's pose first
     // keep the current resolution during a pinch; re-evaluate when it ends
     const sc = this.gesture && this.cacheSc ? this.cacheSc : this.cacheScale();
     const key = [this.contentVer, gs, ge, n, d.playhead, d.width, d.height, d.bgVisible, d.bg, d.anim.onion.on, sc, d.mode === 'animate' ? d.layers.map((l) => (l.type === '3d' ? `${l.visible}${l._editing}${l._rv}` : '')).join(',') : ''].join('|');

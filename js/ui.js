@@ -18,6 +18,7 @@ import * as AutoBackup from './autobackup.js';
 import * as Platform from './platform.js';
 import * as X from './exporters.js';
 import { encodeVideo, hevcSupported } from './video.js';
+import { hooks } from './motion.js';
 import { QUALITIES as TL_QUALITIES } from './timelapse.js';
 import { ADJUSTMENTS, FloatingTransform, alphaBounds, wandMask, wandRegion, regionToCanvas, GRADIENT_PRESETS, gaussian, curveLUT } from './tools.js';
 import { FILTER_LOOKS, runLook } from './looks.js';
@@ -1148,6 +1149,7 @@ export function openActions(app, anchor) {
       menuItem('image', 'Insert a private photo', () => Media.insertPhoto(app, true), 'not in time-lapse'),
       menuItem('video', 'Insert a video frame', () => Media.insertVideoFrame(app)),
       d.mode === 'animate' && menuItem('video', 'Import video as animation', () => Media.importVideoAsAnimation(app)),
+      d.mode === 'animate' && menuItem('person', 'Add a motion (3D figure)', () => app.tools['3d'].addMotion(), 'plays on the timeline'),
       d.mode === 'animate' && menuItem('play', 'Cut library (draw over a cut)', () => { closePopover(); openCutLibrary(app); }, 'reference'),
       menuItem('cube', d.mode === 'animate' ? 'Add 3D models (start hidden)' : 'Add 3D layer (model / figure)', () => app.add3DLayer()),
       menuItem('brushImport', 'Import brushes', () => importBrushesFlow(app), '.sut · .brush'),
@@ -1239,6 +1241,7 @@ async function shareFile(app, kind) {
       download(X.writePSD(d.width, d.height, X.layerCanvases(d), merged), name + '.psd');
     } else if (kind === 'pdf') download(await X.writePDF([d.flatten({ bg: true, frame: d.playhead })]), name + '.pdf');
     else if (kind === 'layers-pdf') {
+      if (hooks.prepare3d) await hooks.prepare3d(d);
       const src = X.frameSource(app, 2480), pages = [];
       for (let i = 0; i < src.count; i++) pages.push(src.render(i));
       download(await X.writePDF(pages), name + ' layers.pdf');
@@ -1259,6 +1262,7 @@ function shareAnimated(app, format) {
       const name = safeName(d.name);
       toast('Rendering…', 120000);
       try {
+        if (hooks.prepare3d) await hooks.prepare3d(d); // figures playing a motion are ready first
         if (format === 'gif') {
           const { run } = await import('./pool.js'), { encodeGif } = await import('./gif.js');
           const frames = []; for (let i = 0; i < src.count; i++) frames.push(src.render(i).getContext('2d').getImageData(0, 0, src.w, src.h));

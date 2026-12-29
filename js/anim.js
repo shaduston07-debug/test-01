@@ -5,6 +5,7 @@ import { ICONS } from './icons.js';
 import { encodeGif } from './gif.js';
 import * as UI from './ui.js';
 import { Track } from './doc.js';
+import { hooks, motionLen, motionEnd } from './motion.js';
 
 const CELL = 28;
 
@@ -64,6 +65,7 @@ export class Timeline {
       h('span', { class: 'cb-sep' }),
       btn('◀', () => this.step(-1)), this.frameLbl, btn('▶', () => this.step(1)),
       h('span', { class: 'cb-sep' }),
+      btn('＋ Motion', () => this.app.tools['3d'].addMotion(), '', 'A 3D figure plays a motion on the timeline, like a video to draw over'),
       btn('＋ Frame', () => this.addFrame(), 'on', 'New blank drawing on the next frame'),
       btn('Duplicate', () => this.dupFrame()), btn('Hold −', () => this.hold(-1)), btn('Hold +', () => this.hold(1)),
       btn('Delete', () => this.delFrame()),
@@ -126,9 +128,10 @@ export class Timeline {
     for (let f = 0; f < a.length; f++) if (f % 5 === 0 || CELL > 24 && f % 1 === 0 && a.length < 40) ruler.append(h('span', { style: { left: f * CELL + 'px' } }, f + 1));
     const scrub = (e) => { const r = ruler.getBoundingClientRect(); this.setFrame(Math.floor((e.clientX - r.left) / CELL), true); };
     let scrubbing = false;
-    ruler.addEventListener('pointerdown', (e) => { scrubbing = true; ruler.setPointerCapture(e.pointerId); scrub(e); });
+    ruler.addEventListener('pointerdown', (e) => { scrubbing = this.scrubbing = true; ruler.setPointerCapture(e.pointerId); scrub(e); });
     ruler.addEventListener('pointermove', (e) => scrubbing && scrub(e));
-    ruler.addEventListener('pointerup', () => { scrubbing = false; this.refresh(); this.app.updateCtxBar(); });
+    const endScrub = () => { if (!scrubbing) return; scrubbing = this.scrubbing = false; this.refresh(); this.app.updateCtxBar(); this.app.requestRender(); };
+    ruler.addEventListener('pointerup', endScrub); ruler.addEventListener('pointercancel', endScrub);
     inner.append(ruler);
     for (let i = d.tracks.length - 1; i >= 0; i--) {
       const t = d.tracks[i], on = i === d.active;
@@ -167,8 +170,10 @@ export class Timeline {
     for (const L of [...layers].reverse()) {
       // the layer: its eye puts the models on every frame (else they show only while posing)
       const lvis = h('button', { class: 'layer-vis' + (L.visible ? ' on' : ''), title: 'Show the 3D models on the frames', onclick: (e) => { e.stopPropagation(); L.visible = !L.visible; this.app.changed(); this.refresh(); } });
-      this.names.append(h('div', { class: 'tl-name tl3d-head' }, lvis, h('b', {}, L.name || '3D models')));
-      inner.append(h('div', { class: 'tl-row tl3d-head' }, h('div', { class: 'tl3d-bar tl3d-lbar', style: { width: W + 'px' } }, L.visible ? '3D models: on every frame' : '3D models: hidden on the frames (shown while posing)')));
+      // kept out of the time-lapse (the frames already recorded stay as they are: a new part starts)
+      const priv = h('button', { class: 'tl3d-tl' + (L.private ? ' off' : ''), title: L.private ? 'Hidden from the time-lapse. Tap to record it' : 'Recorded in the time-lapse. Tap to hide it', 'aria-label': 'Time-lapse', html: ICONS.video, onclick: (e) => { e.stopPropagation(); t3.setPrivate(L, !L.private); } });
+      this.names.append(h('div', { class: 'tl-name tl3d-head' }, lvis, h('b', {}, L.name || '3D models'), priv));
+      inner.append(h('div', { class: 'tl-row tl3d-head' }, h('div', { class: 'tl3d-bar tl3d-lbar', style: { width: W + 'px' } }, (L.visible ? '3D models: on every frame' : '3D models: hidden on the frames (shown while posing)') + (L.private ? ' · hidden from the time-lapse' : '') + (L.draft ? ' · not in exports' : ''))));
       const objs = L.scene3d.objects;
       if (!objs.length) {
         this.names.append(h('div', { class: 'tl-name tl3d' }, h('i', { class: 'tl3d-none' }, 'No models')));
@@ -191,9 +196,31 @@ export class Timeline {
         this.names.append(h('div', { class: 'tl-name tl3d' + (sel ? ' on' : '') }, h('div', { class: 'tl3d-top' }, vis, name, pct), range));
         const row = h('div', { class: 'tl-row tl3d' + (sel ? ' on' : '') }, bar);
         bar.addEventListener('click', () => t3.selectFromTimeline(L, o.id));
+        if (o.motion) { bar.classList.add('behind'); row.append(this.motionClip(L, o, a, t3)); }
         inner.append(row);
       }
     }
+  }
+
+  // a figure's motion as a clip on its row: drag it along the timeline, tap it for its settings
+  motionClip(L, o, a, t3) {
+    const m = o.motion, len = motionLen(m, a.fps);
+    const el = h('div', { class: 'tl3d-clip' + (o.hidden || !L.visible ? ' off' : ''), title: 'Drag to move, tap for trim, speed and time-lapse', style: { left: m.start * CELL + 1 + 'px', width: len * CELL - 2 + 'px' } }, h('span', { class: 'tl3d-lbl' }, '▶ ' + m.title + (m.speed && m.speed !== 1 ? ` · ${m.speed}×` : '')));
+    let st = null;
+    el.addEventListener('pointerdown', (e) => { e.stopPropagation(); el.setPointerCapture(e.pointerId); st = { x: e.clientX, s: m.start, moved: false }; });
+    el.addEventListener('pointermove', (e) => {
+      if (!st) return;
+      const n = Math.max(0, st.s + Math.round((e.clientX - st.x) / CELL));
+      if (Math.abs(e.clientX - st.x) > 6) st.moved = true;
+      if (st.moved) { st.n = n; el.style.left = n * CELL + 1 + 'px'; }
+    });
+    el.addEventListener('pointercancel', () => { st = null; this.refresh(); });
+    el.addEventListener('pointerup', () => {
+      if (!st) return; const s = st; st = null;
+      if (!s.moved) { t3.motionDialog(L, o.id); return; }
+      if (s.n != null && s.n !== s.s) t3.editMotion(L, o.id, 'Move motion', (x) => { x.start = s.n; }); else this.refresh();
+    });
+    return el;
   }
 
   bindCelDrag(el, track, cel, idx) {
@@ -319,7 +346,7 @@ export class Timeline {
   // The last frame that shows a drawing: playback stops / loops there instead of running on
   // through empty frames (empty frame slots don't count). A track that is one held drawing
   // (a background or the exercise guide) or a hidden / draft track doesn't stretch it.
-  playEnd() {
+  playEnd(exporting = false) {
     const d = this.doc, L = d.anim.length;
     let end = 0, any = 0;
     for (const t of d.tracks) {
@@ -331,6 +358,7 @@ export class Timeline {
       if (t.draft || (t.cels.length <= 1 && (!t.keys || t.keys.length <= 1))) continue;
       end = Math.max(end, ce, ke);
     }
+    end = Math.max(end, motionEnd(d, exporting)); // a figure playing a motion plays to its end
     return clamp(end || any || L, 1, L);
   }
   play() {
@@ -427,6 +455,7 @@ export class Timeline {
     x.scale(w / this.doc.width, hgt / this.doc.height);
     if (bg && !this.doc.bgVisible) { x.fillStyle = '#fff'; x.fillRect(0, 0, this.doc.width, this.doc.height); }
     this.doc.composite(x, { frame: f, drafts: false, export: true }); // draft tracks (exercise guides) stay out of exports
+    this.app.requestRender(); // a 3D figure goes back to the frame on screen
     return c;
   }
 
@@ -445,7 +474,8 @@ export class Timeline {
     this.sizeDialog('Export GIF', 640, async (w, hgt) => {
       toast('Encoding GIF…', 20000);
       await new Promise((r) => setTimeout(r, 30));
-      const a = this.doc.anim, frames = [], E = this.playEnd(); // up to the last drawn frame
+      if (hooks.prepare3d) await hooks.prepare3d(this.doc);
+      const a = this.doc.anim, frames = [], E = this.playEnd(true); // up to the last drawn frame
       for (let f = 0; f < E; f++) frames.push(this.renderFrame(f, w, hgt, this.doc.bgVisible).getContext('2d').getImageData(0, 0, w, hgt));
       if (a.loop === 'pingpong') for (let f = E - 2; f > 0; f--) frames.push(frames[f]);
       const delay = Math.max(2, Math.round(100 / a.fps)), loop = a.loop !== 'once';
@@ -465,7 +495,8 @@ export class Timeline {
     this.sizeDialog('Export PNG frames', this.doc.width, async (w, hgt) => {
       toast('Rendering frames…', 20000);
       const JSZip = await UI.loadZip(), zip = new JSZip();
-      for (let f = 0, E = this.playEnd(); f < E; f++) zip.file(`frame_${String(f + 1).padStart(4, '0')}.png`, await canvasToBlob(this.renderFrame(f, w, hgt, false)));
+      if (hooks.prepare3d) await hooks.prepare3d(this.doc);
+      for (let f = 0, E = this.playEnd(true); f < E; f++) zip.file(`frame_${String(f + 1).padStart(4, '0')}.png`, await canvasToBlob(this.renderFrame(f, w, hgt, false)));
       download(await zip.generateAsync({ type: 'blob' }), (this.doc.name || 'animation') + ' frames.zip');
       toast('Frames exported');
     });
@@ -478,6 +509,7 @@ export class Timeline {
     const extra = field('Repeat', { min: 1, max: 10, step: 1, value: 1, fmt: (v) => v + '×', onInput: (v) => (loops = v) });
     this.sizeDialog('Export video', Math.min(1920, this.doc.width), async (w, hgt) => {
       w -= w % 2; hgt -= hgt % 2;
+      if (hooks.prepare3d) await hooks.prepare3d(this.doc);
       const types = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'];
       const type = types.find((t) => MediaRecorder.isTypeSupported(t)) || '';
       const c = makeCanvas(w, hgt), x = c.getContext('2d');
@@ -487,7 +519,7 @@ export class Timeline {
       const chunks = [];
       rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
       const done = new Promise((r) => (rec.onstop = r));
-      const seq = [], E = this.playEnd(); // up to the last drawn frame
+      const seq = [], E = this.playEnd(true); // up to the last drawn frame
       for (let l = 0; l < loops; l++) {
         for (let f = 0; f < E; f++) seq.push(f);
         if (a.loop === 'pingpong') for (let f = E - 2; f > 0; f--) seq.push(f);

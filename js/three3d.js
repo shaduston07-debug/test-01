@@ -4,7 +4,7 @@
 // WebGL into the layer's canvas, so it composites like any other layer (and can be clipped
 // to or rasterized). three.js is loaded only when a 3D layer is first edited.
 import { h, toast, dialog, field, switchRow, seg, uid, clamp, pickFile, makeCanvas, canvasToBlob, promptDialog } from './util.js';
-import { Layer } from './doc.js';
+import { Doc, Layer } from './doc.js';
 import { touch } from './history.js';
 import { insertLayer, structCmd } from './layers.js';
 import * as M from './models3d.js';
@@ -15,6 +15,7 @@ import * as WD from './world3d.js';
 import * as MH from './mhbody.js';
 import * as AC from './armclear.js';
 import * as AS from './assets3d.js';
+import { hooks as motionHooks, motionLayers, motionLen, motionK } from './motion.js';
 import * as store from './storage.js';
 import { openFloating, closeFloat, isFloating, openPopover, closePopover } from './ui.js';
 
@@ -506,7 +507,7 @@ function attachAll(rt) {
 // after undo / redo: the runtime scene follows the stored one — objects that are gone are
 // removed, objects that came back (or whose body, rig or model changed) are built again, the
 // rest just move / re-pose
-const LIGHT_KEYS = new Set(['pos', 'quat', 'scale', 'pose', 'name', 'hidden', 'opacity', 'shape', 'outlineK']);
+const LIGHT_KEYS = new Set(['pos', 'quat', 'scale', 'pose', 'name', 'hidden', 'opacity', 'shape', 'outlineK', 'motion']);
 async function reconcile(layer, rt) {
   const want = new Map(layer.scene3d.objects.map((o) => [o.id, o]));
   for (const [id, e] of [...rt.objs]) {
@@ -596,12 +597,12 @@ function stillPose(p, lib, fig) {
 const ARM_J = ['shoulderL', 'elbowL', 'handL', 'shoulderR', 'elbowR', 'handR'];
 async function settleTrack(e, track, stopped = () => false) {
   if (!store.prefs.get('armsOut', true) || e.rig !== 'human') return null;
-  const n = track.length, fix = [], keep = e.data.pose; let t0 = performance.now();
+  const n = track.length, fix = []; let keep = e.data.pose, t0 = performance.now();
   for (let k = 0; k < n; k++) {
     e.data.pose = track[k]; const r = armsOut(e), f = {};
     if (r) for (const j of ARM_J) if (r.set[j] && track[k][j]) { const d = new T.Quaternion(...track[k][j]).invert().multiply(new T.Quaternion(...r.set[j])); if (d.w < 0) d.set(-d.x, -d.y, -d.z, -d.w); f[j] = d; }
     fix.push(f); e.data.pose = keep;
-    if (performance.now() - t0 > 10) { syncObject(e); await new Promise((r2) => setTimeout(r2, 0)); if (stopped()) return null; t0 = performance.now(); }
+    if (performance.now() - t0 > 10) { syncObject(e); await new Promise((r2) => setTimeout(r2, 0)); if (stopped()) return null; keep = e.data.pose; /* the pose shown meanwhile stays */ t0 = performance.now(); }
   }
   syncObject(e);
   const out = track.map((p) => ({ ...p })), W = 5;
@@ -1258,7 +1259,79 @@ function applyMarkLook(rt) {
     m.visible = !e.data.hidden; m.material.opacity = op; m.material.transparent = op < 1;
   }
 }
-function renderNow(layer, doc, rt, scale = 1, live = false) {
+// ───────── motions on the animation timeline ─────────
+// A figure with a motion takes the pose of the frame being drawn. The recording is fitted to the
+// figure once (and again when its body changes), then playing it is only a lookup per frame.
+const bvhCache = new Map(), motionTracks = new Map();
+async function mocapBVH(file) {
+  if (!bvhCache.has(file)) {
+    const r = await fetch('vendor/mocap/' + file); if (!r.ok) throw new Error('motion not found');
+    bvhCache.set(file, M.parseBVH(await r.text())); if (bvhCache.size > 12) bvhCache.delete(bvhCache.keys().next().value);
+  }
+  return bvhCache.get(file);
+}
+const NOT_BODY = new Set(['pos', 'quat', 'scale', 'pose', 'name', 'hidden', 'opacity', 'outlineK', 'motion', 'color', 'hand']);
+const motionKey = (e, m = e.data.motion) => m.file + '|' + store.prefs.get('armsOut', true) + '|' + JSON.stringify(Object.entries(e.data).filter(([k]) => !NOT_BODY.has(k)));
+function keepTrack(key, t) { motionTracks.delete(key); motionTracks.set(key, t); while (motionTracks.size > 8) motionTracks.delete(motionTracks.keys().next().value); return t; }
+function motionRefresh() {
+  const app = APP, d = app && app.doc; if (!d) return;
+  for (const L of motionLayers(d)) L._mf = null;
+  app.requestRender();
+}
+// the clip fitted to this figure; `wait` false: what is there now (it is made ready meanwhile)
+function motionTrack(e) {
+  const m = e.data.motion, key = motionKey(e), t = motionTracks.get(key);
+  if (t) { e._mt = t; return t; }
+  if (e._mkey !== key) {
+    e._mkey = key; clearTimeout(e._mtimer);
+    const old = e._mt && e._mt.file === m.file ? e._mt : null; e._mt = old;
+    // while a body slider moves the earlier fit is used; the new one follows when it rests
+    e._mready = new Promise((done) => { e._mtimer = setTimeout(async () => {
+      try {
+        const bvh = await mocapBVH(m.file); if (e._mkey !== key || !e.data.motion) return;
+        const n = keepTrack(key, { file: m.file, poses: M.bvhTrack(bvh, e.fig, { hand: m.hand, noFeet: !!m.noFeet }) }); e._mt = n; motionRefresh();
+        const r = await settleTrack(e, n.poses, () => e._mkey !== key || !e.data.motion); if (r) { n.poses = r; motionRefresh(); }
+      } catch (err) { console.warn('motion', err); toast('This motion could not be loaded: ' + err.message, 4000); }
+      finally { done(); }
+    }, old ? 400 : 0); });
+  }
+  return e._mt || null;
+}
+function applyMotions(layer, doc, rt, frame) {
+  if (doc.mode !== 'animate') return;
+  for (const e of rt.objs.values()) {
+    const m = e.data.motion; if (!m || !e.fig || e.rig !== 'human' || e._preview) continue;
+    const t = motionTrack(e); if (!t) continue;
+    const p = t.poses[Math.min(t.poses.length - 1, motionK(m, frame, doc.anim.fps))]; if (!p) continue;
+    e.data.pose = { ...p }; syncObject(e);
+  }
+}
+// called by the compositor before a 3D layer is drawn for `frame`
+motionHooks.frame3d = (L, doc, frame, o) => {
+  const app = APP; if (!app || doc !== app.doc) return; // (another canvas's thumbnail: its saved picture)
+  const rt = runtimes.get(L);
+  if (!rt) {
+    if (!L._mload) { L._mload = true; render3D(L, doc, 1).then(() => { L._mf = null; app.requestRender(); }).catch((err) => console.warn('motion', err)).finally(() => { L._mload = false; }); }
+    return;
+  }
+  const tl = app.timeline, quick = !o.export && !!(tl.playing || tl.scrubbing);
+  if (L._mf === frame && (quick || !L._mlow)) return;
+  const g = rt.gizmoTarget; if (quick || o.export) rt.gizmoTarget = null; // no handles while it plays
+  try { renderNow(L, doc, rt, quick ? clamp(app.view.zoom * app.dpr * 0.8, 0.2, 0.65) : 1, quick && motionLayers(doc).length === 1, frame); } finally { rt.gizmoTarget = g; }
+  L._mlow = quick;
+};
+// everything ready to be drawn frame by frame (before an export)
+motionHooks.prepare3d = async (doc) => {
+  for (const L of motionLayers(doc)) {
+    if (!L.visible) continue;
+    const rt = (await render3D(L, doc, 1));
+    for (const e of rt.objs.values()) if (e.data.motion && e.fig) { motionTrack(e); if (e._mready) await e._mready; }
+    L._mf = null;
+  }
+};
+
+function renderNow(layer, doc, rt, scale = 1, live = false, frame = doc.playhead) {
+  applyMotions(layer, doc, rt, frame); layer._mf = frame; layer._mlow = false;
   applySceneSettings(layer, rt, doc);
   applyObjLook(rt);
   updateMarks(rt);
@@ -1642,6 +1715,7 @@ export function tool3d(app) {
       try { return await fn(); } finally { this.grouping = false; this.commit(label, b); }
     },
     commit(label, before, refresh = true) {
+      this.motionHit = false;
       if (this.grouping) { if (refresh) this.panelRefresh(); return; }
       const L = this.layer(), after = this.snapshot();
       if (before === after) return;
@@ -1827,6 +1901,7 @@ export function tool3d(app) {
         // the selected model's hips / body (or a selected prop): drag to turn it — sideways spins
         // it round, up / down tilts it (only the model touched)
         else if (e && hit.objId === this.selBefore) { this.dragTurn = true; }
+        if ((this.dragIK || this.dragPose) && e && e.data.motion) { this.dragIK = this.dragPose = false; this.joint = this.jointBefore; this.motionHit = true; this.highlight(this.joint); } // it plays a motion: the drag turns the camera
         this.dragging = true; return;
       }
       if (this.mode === 'pose' || this.mode === 'move' || this.mode === 'rotate' || this.mode === 'scale') {
@@ -1850,7 +1925,7 @@ export function tool3d(app) {
       if (!this.moved) {
         const z = (app.view && app.view.zoom) || 1, slop = this.ptype === 'touch' ? 14 : 9;
         if (Math.hypot(p.x - this.p0.x, p.y - this.p0.y) * z <= slop) { this.last = p; if (this.gz) { this.gz.last = this.gizmoParam(p); if (this.gz.pp) this.gz.pp = new T.Vector2(p.x, p.y); } return; }
-        this.moved = true;
+        this.moved = true; if (this.motionHit) this.motionNote();
       }
       const dx = p.x - this.last.x, dy = p.y - this.last.y; this.last = p;
       if (this.gz) { this.gizmoMove(p, dx, dy); this.redraw(this.previewScale()); return; }
@@ -2014,6 +2089,7 @@ export function tool3d(app) {
     },
     startGizmo(handle, p) {
       const rt = runtimes.get(this.layer()), e = this.selEntry(); if (!e || !rt.gizmoTarget) return false;
+      if (rt.gizmoTarget.joint && e.data.motion) { this.motionNote(); return false; }
       // where the model is now (the manipulator drawn last frame can lag a move): its rings turn about that
       e.node.updateMatrixWorld(true); placeGizmo(rt);
       const ax = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }[handle[1]];
@@ -2360,7 +2436,7 @@ export function tool3d(app) {
       const grid = (...b) => h('div', { class: 'lib3d-grid' }, ...b.filter(Boolean));
       const out = [];
       // objects in the layer (adding them: the ＋ Models button above the bar)
-      if (app.doc.mode === 'animate') out.push(sec('Objects', switchRow('Show in the animation (frames and export)', !!L.visible, (v) => { L.visible = v; app.changed(); app.requestRender(); this.panelRefresh(); }),
+      if (app.doc.mode === 'animate') out.push(sec('Objects', switchRow('Show in the animation (frames and export)', !!L.visible, (v) => { L.visible = v; app.changed(); app.requestRender(); this.panelRefresh(); }), switchRow('Hide from the time-lapse', !!L.private, (v) => this.setPrivate(L, v)),
         h('p', { class: 'hint' }, L.visible ? 'These models are part of every frame.' : 'Hidden: you see them only while posing with the 3D tool. Turn this on to show them on every frame.')));
       out.push(sec('Objects', ...(s.objects.length ? s.objects.map((o) => h('div', { class: 'p3d-row' + (o.id === this.sel ? ' on' : '') },
         h('button', { class: 'p3d-name', onclick: () => { this.sel = o.id; this.joint = null; this.highlight(null); this.redraw(1); app.updateCtxBar(); this.panelRefresh(); } }, o.name || o.kind),
@@ -2426,6 +2502,8 @@ export function tool3d(app) {
           switchRow('Guide lines (face & body centre, eye line)', b.guides !== false, (v) => { const m = e.fig && e.fig.mesh; this.edit('Guide lines', () => { b.guides = v; if (m && m.userData.setGuides) m.userData.setGuides(v); }); })));
       }
       if (e.joints) {
+        const mo = app.doc.mode === 'animate' && o.motion;
+        if (mo) out.push(sec('Motion', h('p', { class: 'hint' }, `Plays “${mo.title}” on the timeline, from frame ${mo.start + 1}.`), grid(btn('Trim, speed…', () => this.motionDialog(L, o.id)), btn('Another motion…', () => this.motionLibrary()), btn('Keep this frame as a pose', () => this.endMotion(L, o.id, true)))));
         out.push(sec('Pose', grid(btn('Poses…', () => this.poseMenu()), btn('Save pose…', () => this.savePose()), human && btn('Hands…', () => this.handMenu()), human && btn('Mirror', () => this.mirrorPose()), human && btn('Motion library…', () => this.motionLibrary()), human && btn('BVH…', () => this.bvhMenu()), btn('Original pose', () => this.resetPose()),
             // an auto-rigged model whose facing was guessed wrong: turn it a quarter and rig it again
             o.kind === 'model' && o.autorig && btn('Fix the arms…', () => this.armFixStart(e)),
@@ -3068,6 +3146,7 @@ export function tool3d(app) {
       ] });
     },
     async poseMenu(open) {
+      if (!(await this.motionFree())) return;
       const stills = await stillPoses();
       const e = this.poseTarget();
       if (!e) { toast('Add a figure or a creature first'); return; }
@@ -3139,7 +3218,8 @@ export function tool3d(app) {
     // Hand window (like Clip Studio's hand setup): drag the dot in the triangle to blend open /
     // flat / fist, lock fingers so the dot leaves them alone, fine-tune each finger's curl and
     // spread, or start from a preset. Tapping a hand or finger on the figure picks that hand.
-    handMenu() {
+    async handMenu() {
+      if (!(await this.motionFree())) return;
       const e = this.poseTarget(); if (!e || e.rig !== 'human') return;
       const id = e.data.id, L0 = this.layer(), ent = () => { const rt = runtimes.get(L0); return (rt && rt.objs.get(id)) || e; }, F = M.HAND_FINGERS, NAMES = { thumb: 'Thumb', index: 'Index', middle: 'Middle', ring: 'Ring', pinky: 'Pinky' };
       const locks = (this.handLocks ||= new Set());
@@ -3245,12 +3325,12 @@ export function tool3d(app) {
       draw(); refresh();
       requestAnimationFrame(() => this.figureAside());
     },
-    mirrorPose() { const e = this.poseTarget(); if (!e || e.rig !== 'human') return; const b = this.snapshot(); e.data.pose = M.mirrorStored(e.data.pose || {}); syncObject(e); this.commit('Mirror pose', b); this.redraw(1); },
+    async mirrorPose() { if (!(await this.motionFree())) return; const e = this.poseTarget(); if (!e || e.rig !== 'human') return; const b = this.snapshot(); e.data.pose = M.mirrorStored(e.data.pose || {}); syncObject(e); this.commit('Mirror pose', b); this.redraw(1); },
     // back to the pose it came in (as modelled, or the figure's standing pose), hands included
     // (for tests) puts a pose on the selected figure the way the pose menus do
     testTrack(track) { return settleTrack(this.selEntry(), track); },
     testPose(pose, raw) { if (raw) { const e = this.selEntry(); e.data.pose = pose; syncObject(e); return null; } const e = this.selEntry(); e.data.pose = pose; return settlePose(e); },
-    resetPose() { const e = this.poseTarget(); if (!e) return; const b = this.snapshot(); e.data.pose = {}; delete e.data.hand; syncObject(e); this.commit('Original pose', b); this.redraw(1); this.panelRefresh && this.panelRefresh(); },
+    async resetPose() { if (!(await this.motionFree())) return; const e = this.poseTarget(); if (!e) return; const b = this.snapshot(); e.data.pose = {}; delete e.data.hand; syncObject(e); this.commit('Original pose', b); this.redraw(1); this.panelRefresh && this.panelRefresh(); },
     // back to where this layer's camera started (the default view, or the framing a big scene got)
     resetCamera() { const L = this.layer(); if (!L) return; const s = L.scene3d, b = this.snapshot(); s.camera = JSON.parse(JSON.stringify(s.camHome || defaultScene().camera)); s.followPersp = false; this.commit('Original camera', b); this.redraw(1); this.panelRefresh && this.panelRefresh(); },
     async rebuild(e) {
@@ -3267,7 +3347,8 @@ export function tool3d(app) {
       const e = this.poseTarget(); if (!e || e.rig !== 'human') { toast('Select a human figure first'); return; }
       let man;
       try { man = await (await fetch('vendor/mocap/manifest.json')).json(); } catch { toast('The motion library could not be loaded'); return; }
-      const snap = this.snapshot(), cache = this._mocap || (this._mocap = new Map());
+      const L = this.layer(), anim = app.doc.mode === 'animate'; if (anim) app.timeline.stop();
+      const snap = this.snapshot(); e._preview = true;
       const groups = [...new Set(man.map((m) => m.group))];
       let group = store.prefs.get('mocapGroup', groups[0]); if (!groups.includes(group)) group = groups[0];
       let cur = null, bvh = null, track = null, ready = null, k = 0, timer = 0, busy = false, closed = false;
@@ -3290,8 +3371,7 @@ export function tool3d(app) {
       const pick = async (m) => {
         stop(); cur = m; ready = null; renderList();
         try {
-          if (!cache.has(m.file)) cache.set(m.file, M.parseBVH(await (await fetch('vendor/mocap/' + m.file)).text()));
-          bvh = cache.get(m.file); track = M.bvhTrack(bvh, e.fig, { hand: m.hand, noFeet: !!m.noFeet }); prepare();
+          bvh = await mocapBVH(m.file); if (cur !== m || closed) return; track = M.bvhTrack(bvh, e.fig, { hand: m.hand, noFeet: !!m.noFeet }); prepare();
         } catch (err) { toast('Could not load this motion: ' + err.message, 4000); return; }
         slider.max = String(bvh.frames.length - 1); k = Math.floor(bvh.frames.length / 3); player.style.display = ''; title.textContent = m.title; show();
       };
@@ -3312,11 +3392,90 @@ export function tool3d(app) {
       speed.onchange = () => { if (timer) { stop(); play(); } };
       const player = h('div', { class: 'mocap-player', style: { display: 'none' } }, title, slider, label, h('div', { class: 'mocap-ctl' }, stepBtn(-10, '−10'), stepBtn(-1, '‹'), playBtn, stepBtn(1, '›'), stepBtn(10, '+10'), speed));
       renderList();
-      dialog({ title: `Motion library (${man.length} motions)`, docked: true, body: h('div', {}, h('p', { class: 'hint' }, 'Real motion capture. Pick a motion, play or scrub it, and keep the frame you want to draw over. Orbit the camera to see it from any side.'), tabs, list, switchRow('Keep arms out of the body', store.prefs.get('armsOut', true), (v) => { store.prefs.set('armsOut', v); ready = null; if (track) { show(); prepare(); } }), player), actions: [
+      let hide = store.prefs.get('motionPrivate', true);
+      const back = () => { stop(); closed = true; e._preview = false; const s0 = JSON.parse(snap); e.data.pose = s0.objects.find((x) => x.id === e.data.id)?.pose || {}; syncObject(e); };
+      const clip = (start) => ({ file: cur.file, title: cur.title, start, from: 0, to: bvh.frames.length - 1, speed: +speed.value || 1, ft: bvh.frameTime, n: bvh.frames.length, ...(cur.hand ? { hand: cur.hand } : {}), ...(cur.noFeet ? { noFeet: true } : {}) });
+      const toTimeline = async () => {
+        if (!cur || !bvh) { toast('Pick a motion first'); return false; }
+        const done = ready, raw = track; back();
+        if (!anim) { await motionCanvas(app, L, e.data.id, clip(0), hide); return; }
+        const m = clip(e.data.motion ? e.data.motion.start : app.doc.playhead); e.data.motion = m; e.data.hidden = false;
+        // what was fitted for the preview is what plays
+        if (raw) { e._mkey = motionKey(e); e._mt = null; if (done) keepTrack(e._mkey, { file: m.file, poses: done }); else e._mkey = null; }
+        const a = app.doc.anim, end = m.start + motionLen(m, a.fps); if (end > a.length) a.length = end;
+        if (hide !== !!L.private) this.setPrivate(L, hide, true);
+        L.visible = true; app.doc.playhead = m.start;
+        this.commit('Motion: ' + m.title, snap); app.changed(); this.panelRefresh(); app.timeline.build(); app.timeline.scrollIntoView();
+        this.redraw(1); app.requestRender(); app.timeline.play();
+        toast(`“${m.title}” is on the timeline (${motionLen(m, a.fps)} frames). Draw over it on a track above; tap its clip for trim and speed.`, 5000);
+      };
+      dialog({ title: `Motion library (${man.length} motions)`, docked: true, body: h('div', {}, h('p', { class: 'hint' }, 'Real motion capture. Pick a motion and add it: it plays on the animation timeline like a video, and you draw over it on a track above. Or stop on a frame and keep that pose.'), tabs, list, switchRow('Hide it from the time-lapse', hide, (v) => { hide = v; store.prefs.set('motionPrivate', v); }), switchRow('Keep arms out of the body', store.prefs.get('armsOut', true), (v) => { store.prefs.set('armsOut', v); ready = null; if (track) { show(); prepare(); } }), player), actions: [
         { label: 'Credits', onClick: async () => { const L = await import('./learn/learn.js'); L.creditsDialog(); return false; } },
-        { label: 'Cancel', onClick: () => { stop(); const s0 = JSON.parse(snap); e.data.pose = s0.objects.find((x) => x.id === e.data.id)?.pose || {}; syncObject(e); this.redraw(1); } },
-        { label: 'Keep this pose', primary: true, onClick: () => { stop(); this.commit(cur ? 'Motion: ' + cur.title : 'Motion', snap); this.redraw(1); } },
-      ], onClose: () => { closed = true; stop(); } });
+        { label: 'Cancel', onClick: () => { back(); this.redraw(1); } },
+        { label: 'Keep this pose', onClick: () => { if (!bvh) { toast('Pick a motion first'); return false; } stop(); closed = true; e._preview = false; delete e.data.motion; this.commit(cur ? 'Pose from ' + cur.title : 'Motion', snap); this.redraw(1); if (anim) app.timeline.refresh(); } },
+        { label: anim ? 'Add to the timeline' : 'Play in an animation', primary: true, onClick: toTimeline },
+      ], onClose: () => { if (!closed) { back(); this.redraw(1); } } });
+    },
+    // ── motions on the timeline ──
+    // ＋ Motion on the timeline: a figure (one is added when there is none), then the library
+    async addMotion() {
+      const d = app.doc; app.timeline.stop();
+      if (!layers3D(d).length) await add3DLayer(app, true); else if (app.tool !== '3d') app.setTool('3d');
+      const L = this.layer(); if (!L) return; await render3D(L, d, 1);
+      const human = () => [...runtimes.get(L).objs.values()].filter((x) => x.rig === 'human' && x.fig);
+      if (!human().length) {
+        const ok = await new Promise((res) => {
+          const pickOne = async (file) => { dlg.close('ok'); try { const man = await (await fetch('vendor/lookalikes/manifest.json')).json(), rec = man.find((x) => x.file === file); await this.addAssetModel({ ...rec, ext: 'glb', bytes: await (await fetch('vendor/lookalikes/' + file)).arrayBuffer() }); res(true); } catch (err) { toast('Could not add the figure: ' + err.message, 4000); res(false); } };
+          const dlg = dialog({ title: 'Who plays the motion?', body: h('div', { class: 'lib3d-grid' }, ...[['Jointed mannequin, female', 'Jointed-Mannequin-Female.glb'], ['Jointed mannequin, male', 'Jointed-Mannequin-Male.glb'], ['Toon, female', 'Toon-Female-Base-Mesh.glb'], ['Toon, male', 'Male-Base-Mesh.glb']].map(([t, f]) => h('button', { class: 'lib3d-item', onclick: () => pickOne(f) }, t))), actions: [{ label: 'Cancel' }], onClose: (v) => { if (v !== 'ok') res(false); } });
+        });
+        if (!ok || !human().length) return;
+      }
+      const s = this.selEntry(); if (!s || s.rig !== 'human') this.sel = human()[0].data.id;
+      this.motionLibrary();
+    },
+    setPrivate(L, v, quiet) {
+      L.private = !!v; if (L.private && app.tlapse) app.tlapse.privatized(L);
+      app.changed(); app.timeline.refresh(); if (this.layer() === L && !this.off) this.panelRefresh();
+      if (!quiet) toast(v ? 'Hidden from the time-lapse' : 'Recorded in the time-lapse again');
+    },
+    motionNote() { const e = this.selEntry(); this.motionHit = false; toast(`This figure plays “${e && e.data.motion ? e.data.motion.title : 'a motion'}”. To pose it by hand: 3D panel › Pose › Keep this frame as a pose.`, 4500); },
+    // before posing by hand: a figure that plays a motion keeps the pose on screen and stops playing
+    async motionFree() {
+      const e = this.poseTarget(), L = this.layer(); if (!e || !e.data.motion) return true;
+      const ok = await new Promise((res) => dialog({ title: `Stop “${e.data.motion.title}”?`, body: h('p', { class: 'hint' }, 'This figure plays a motion on the timeline. To pose it by hand, its motion is taken off and the pose on screen is kept. Undo brings it back.'), actions: [{ label: 'Cancel', value: false }, { label: 'Stop and pose', primary: true, value: true }], onClose: (v) => res(v === true) }));
+      if (ok) this.endMotion(L, e.data.id, true); return ok;
+    },
+    // a change to a clip as one undo step (from the timeline too, whatever tool is in use)
+    editMotion(L, id, label, fn, before = JSON.stringify(L.scene3d)) {
+      const o = L.scene3d.objects.find((x) => x.id === id); if (!o) return;
+      if (o.motion) { o.motion = { ...o.motion }; fn(o.motion, o); if (o.motion) { const a = app.doc.anim, end = o.motion.start + motionLen(o.motion, a.fps); if (end > a.length) a.length = end; } }
+      const after = JSON.stringify(L.scene3d); if (after !== before) { u3d(L).redo.length = 0; app.history.push(this.cmd3d(L, label, before, after, true)); }
+      L._mf = null; app.changed(); app.timeline.build(); app.requestRender(); if (this.layer() === L && !this.off) { this.panelRefresh(); this.redraw(1); }
+    },
+    endMotion(L, id, keep) {
+      this.editMotion(L, id, keep ? 'Keep frame as pose' : 'Remove motion', (m, o) => { delete o.motion; if (!keep) o.pose = {}; });
+      const rt = runtimes.get(L), e = rt && rt.objs.get(id); if (e) { e._mkey = null; syncObject(e); render3D(L, app.doc, 1).then(() => app.requestRender()); }
+    },
+    motionDialog(L, id) {
+      const o = L.scene3d.objects.find((x) => x.id === id); if (!o || !o.motion) return;
+      const a = app.doc.anim, before = JSON.stringify(L.scene3d), m0 = o.motion, m = { ...m0 }, total = m.n * m.ft, sec = (v) => v.toFixed(1) + ' s';
+      const info = h('p', { class: 'hint' });
+      const show = (end) => { o.motion = { ...m }; info.textContent = `Plays on frames ${m.start + 1}–${m.start + motionLen(m, a.fps)} (${(motionLen(m, a.fps) / a.fps).toFixed(1)} s at ${a.fps} fps).`; app.timeline.stop(); app.doc.playhead = clamp(end ? m.start + motionLen(m, a.fps) - 1 : m.start, 0, a.length - 1); L._mf = null; app.timeline.refreshSoon(); app.requestRender(); };
+      show(false);
+      let done = false; const put = () => { done = true; o.motion = m0; };
+      const dlg = dialog({ title: m.title, docked: true, body: h('div', {}, info,
+        field('Starts on frame', { min: 1, max: Math.max(a.length, m.start + 1), step: 1, value: m.start + 1, fmt: (v) => v, onInput: (v) => { m.start = v - 1; show(false); } }),
+        field('Trim the start', { min: 0, max: total, step: 0.1, value: m.from * m.ft, fmt: sec, onInput: (v) => { m.from = clamp(Math.round(v / m.ft), 0, m.to); show(false); } }),
+        field('Trim the end', { min: 0, max: total, step: 0.1, value: (m.to + 1) * m.ft, fmt: sec, onInput: (v) => { m.to = clamp(Math.round(v / m.ft) - 1, m.from, m.n - 1); show(true); } }),
+        field('Speed', { min: 0.1, max: 2, step: 0.05, value: m.speed || 1, fmt: (v) => v.toFixed(2) + '×', onInput: (v) => { m.speed = v; show(false); } }),
+        switchRow('Hide from the time-lapse', !!L.private, (v) => { store.prefs.set('motionPrivate', v); this.setPrivate(L, v, true); }),
+        switchRow('Leave out of exports (GIF, video, frames)', !!L.draft, (v) => { L.draft = v; app.changed(); app.timeline.refresh(); }),
+        h('div', { class: 'lib3d-grid' },
+          h('button', { class: 'lib3d-item', onclick: async () => { put(); dlg.close(); this.selectFromTimeline(L, id); await render3D(L, app.doc, 1); this.motionLibrary(); } }, 'Another motion…'),
+          h('button', { class: 'lib3d-item', onclick: () => { put(); dlg.close(); this.endMotion(L, id, true); } }, 'Keep this frame as a pose'),
+          h('button', { class: 'lib3d-item', onclick: () => { put(); dlg.close(); this.endMotion(L, id, false); } }, 'Remove the motion'))),
+      actions: [{ label: 'Cancel', onClick: () => { put(); L._mf = null; app.timeline.refresh(); app.requestRender(); } }, { label: 'Done', primary: true, onClick: () => { put(); this.editMotion(L, id, 'Edit motion', (x) => Object.assign(x, m), before); } }],
+      onClose: () => { if (!done) { put(); L._mf = null; app.timeline.refresh(); app.requestRender(); } } });
     },
     bvhMenu() {
       const e = this.poseTarget(); if (!e || e.rig !== 'human') return;
@@ -3341,6 +3500,7 @@ export function tool3d(app) {
     // the Clip Studio pose library, laid out like Clip Studio's Material panel: a folder tree
     // (All poses · your folders · Download › one folder per downloaded set) beside the poses
     async cspPoseMenu() {
+      if (!(await this.motionFree())) return;
       const e = this.poseTarget();
       if (!e || e.rig !== 'human') {
         const sel = this.selEntry();
@@ -3449,6 +3609,7 @@ export function tool3d(app) {
         { label: 'Done', primary: true }], onClose: () => { urls.forEach((u) => URL.revokeObjectURL(u)); this.commit('Clip Studio pose', snap); this.redraw(1); } });
     },
     async importBVH(e) {
+      if (!(await this.motionFree())) return;
       const [f] = await pickFile('.bvh,text/plain');
       if (!f) return;
       let bvh;
@@ -3822,7 +3983,23 @@ export async function rasterizeLayer(app, L, keep) {
   } catch (err) { console.error(err); toast('Could not rasterize: ' + (err.message || err), 5000); }
 }
 
-export async function add3DLayer(app) {
+// a motion picked on an Illustrate / Webtoon canvas: a new Animate canvas of the same size with
+// the same models, the motion on its timeline
+async function motionCanvas(app, L, id, m, hide) {
+  const d = app.doc, k = Math.min(1, 2400 / Math.max(d.width, d.height));
+  const nd = Doc.create({ name: m.title, mode: 'animate', width: Math.round(d.width * k), height: Math.round(d.height * k) }), l = create3DLayer(nd);
+  l.name = '3D 1'; l.scene3d = JSON.parse(JSON.stringify(L.scene3d)); l.models = new Map(L.models); l.visible = true; l.private = hide;
+  l.scene3d.objects.find((o) => o.id === id).motion = m;
+  nd.layers.push(l); nd.last3D = l.id; nd.folder = d.folder || null; nd.anim.fps = 24; nd.anim.length = motionLen(m, 24);
+  await app.closeDoc(); await app.openDoc(nd); app.dirtySave = true; app.saveNow();
+  toast('Loading the motion…', 3000);
+  try { await render3D(l, nd, 1); } catch (e) { toast('3D failed to start: ' + e.message); return; }
+  if (app.doc !== nd) return;
+  app.timeline.refresh(); app.timeline.play();
+  toast(`“${m.title}” plays on the timeline of a new animation. Draw over it on Track 1; tap its clip for trim and speed.`, 5500);
+}
+
+export async function add3DLayer(app, quiet = false) {
   const d = app.doc;
   if (d.mode === 'animate') {
     // an animation's 3D models start hidden (reference for drawing the frames); the 3D window's
@@ -3832,7 +4009,7 @@ export async function add3DLayer(app) {
     toast('Loading 3D…', 3000);
     try { await render3D(l, d, 1); } catch (e) { console.error(e); toast('3D failed to start: ' + e.message); return; }
     app.changed(); app.setTool('3d');
-    toast('3D models start hidden in animations: you see them while posing. Show them on every frame with the switch at the top of the Models tab.', 6000);
+    if (!quiet) toast('3D models start hidden in animations: you see them while posing. Show them on every frame with the switch at the top of the Models tab.', 6000);
     return;
   }
   if (!app.canAddRaster()) return;
