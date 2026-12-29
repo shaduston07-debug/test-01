@@ -3,7 +3,7 @@
 // ft, n, … }); the pose for a frame is worked out when that frame is shown, so a long clip
 // costs no drawings. (three3d.js fills in the hooks once the 3D tool exists.)
 export const hooks = { frame3d: null, prepare3d: null };
-export const motionLayers = (d) => (d && d.mode === 'animate' ? d.layers.filter((l) => l.type === '3d' && l.scene3d && l.scene3d.objects.some((o) => o.motion)) : []);
+export const motionLayers = (d) => (d && d.mode === 'animate' ? d.layers.filter((l) => l.type === '3d' && l.scene3d && (l.scene3d.objects.some((o) => o.motion) || (l.scene3d.shots || []).length)) : []);
 // A repeated clip overlaps itself by about a third of a second, so the end flows into the start.
 // With `tm` the clip is retimed (see beats.js): tm[k] = when recorded frame k plays, in frames.
 export function motionSpan(m) {

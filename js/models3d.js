@@ -282,7 +282,6 @@ export function mirrorPose(def) {
   }
   return out;
 }
-const sym = (left, extra = {}) => ({ ...left, ...mirrorPose(Object.fromEntries(Object.entries(left).filter(([k]) => /L\d?$/.test(k)))), ...extra });
 
 // hand shapes (left hand values; the right hand is mirrored)
 const curl = (a, b, c) => ({ 1: [0, 0, -a], 2: [0, 0, -b], 3: [0, 0, -c] });
@@ -318,7 +317,6 @@ export function handPose(shape, side = 'both', planar = false) {
   if (side !== 'L') Object.assign(out, mirrorPose(keys));
   return out;
 }
-const fists = () => handPose('Fist'), grips = () => handPose('Grip');
 // a pose made for any figure (its fingers in one of the generic shapes) put on a planar figure:
 // those fingers become the planar shape of the same name
 export function planarizeHands(def) {
@@ -384,59 +382,9 @@ export function handFromState(side, st, only, planar = false) {
 }
 
 export const HUMAN_POSES = {
-  Standing: {
+  Basics: {
     'Relaxed': {},
     'T-pose': { shoulderL: [0, 0, 0], shoulderR: [0, 0, 0], elbowL: [0, 0, 0], elbowR: [0, 0, 0], handL: [0, 0, 0], handR: [0, 0, 0], ...handPose('Open') },
-    'Contrapposto': { pelvis: [0, 0, 5], spine: [0, 0, -3], chest: [0, 0, -4], neck: [0, 0, 2], head: [3, -10, 4], hipL: [-3, 0, 3], hipR: [-12, 0, -2], kneeR: [16, 0, 0], footR: [-4, 0, 0], shoulderL: [0, 8, -70], shoulderR: [0, -4, 66], elbowL: [0, -10, 0], elbowR: [0, 22, 0], $root: [0, -0.004, 0] },
-    'Hands on hips': sym({ shoulderL: [0, 22, -46], elbowL: [0, 0, -105], handL: [0, 0, -15] }, { chest: [-4, 0, 0], head: [-3, 0, 0], ...fists() }),
-    'Arms crossed': sym({ shoulderL: [0, -16, -76], elbowL: [72, -112, 0], handL: [0, 0, -4] }, { chest: [-2, 0, 0], head: [4, 0, 0], hipL: [-2, 0, 4], hipR: [-2, 0, -4] }),
-    'Thinking': { shoulderR: [0, 22, 64], elbowR: [-20, 142, 0], handR: [0, 0, 30], shoulderL: [0, -26, -72], elbowL: [78, -96, 0], head: [12, 8, -6], neck: [6, 0, 0], ...handPose('Fist', 'R') },
-    'Looking back': { spine: [0, 18, 0], chest: [0, 40, 0], neck: [0, 30, 0], head: [-4, 34, 0], shoulderL: [0, 14, -66], shoulderR: [0, -10, 64], elbowR: [0, 18, 0], hipR: [-8, 0, 0], kneeR: [10, 0, 0] },
-    'Waving': { shoulderL: [0, -12, 42], elbowL: [0, 0, 72], handL: [0, 0, 5], ...handPose('Open', 'L'), head: [0, 8, -4], chest: [0, 0, -3] },
-    'Pointing': { shoulderR: [0, 82, 4], elbowR: [0, 6, 0], ...handPose('Point', 'R'), chest: [0, 14, 0], head: [0, -10, 0] },
-    'Hero stance': sym({ shoulderL: [0, 24, -50], elbowL: [0, 0, -100], hipL: [-2, 0, 9], footL: [0, 0, -6] }, { chest: [-8, 0, 0], head: [-6, 0, 0], ...fists() }),
-    'Hands behind back': sym({ shoulderL: [0, 26, -76], elbowL: [135, -88, 0], handL: [0, 0, -10] }, { chest: [-6, 0, 0], head: [-2, 0, 0] }),
-    'Leaning (legs crossed)': { pelvis: [0, 0, 4], hipR: [-6, 0, 12], kneeR: [8, 0, 0], footR: [20, 0, 0], hipL: [0, 0, 4], ...sym({ shoulderL: [0, -16, -76], elbowL: [72, -112, 0] }), spine: [-4, 0, -2], head: [2, 12, 0] },
-  },
-  Action: {
-    'Walking': { hipL: [-22, 0, 0], kneeL: [6, 0, 0], hipR: [18, 0, 0], kneeR: [26, 0, 0], footR: [-6, 0, 0], shoulderL: [0, 20, -78], elbowL: [0, -14, 0], shoulderR: [0, 22, 78], elbowR: [0, 30, 0], spine: [3, 6, 0], chest: [0, -10, 0] },
-    'Running': { pelvis: [8, 0, 0], spine: [8, 8, 0], chest: [4, -14, 0], head: [-14, 4, 0], hipL: [-62, 0, 0], kneeL: [78, 0, 0], footL: [10, 0, 0], hipR: [24, 0, 0], kneeR: [100, 0, 0], footR: [30, 0, 0], shoulderL: [0, 48, -72], elbowL: [0, -95, 0], shoulderR: [0, 58, 72], elbowR: [0, 100, 0], ...fists(), $root: [0, -0.02, 0] },
-    'Sprint': { pelvis: [16, 0, 0], spine: [14, 10, 0], chest: [6, -16, 0], head: [-26, 4, 0], hipL: [-80, 0, 0], kneeL: [100, 0, 0], hipR: [30, 0, 0], kneeR: [70, 0, 0], footR: [40, 0, 0], shoulderL: [0, 70, -72], elbowL: [0, -100, 0], shoulderR: [0, 75, 70], elbowR: [0, 105, 0], ...handPose('Open'), $root: [0, -0.035, 0] },
-    'Jumping': { shoulderL: [0, -10, 55], shoulderR: [0, 10, -55], elbowL: [0, 0, 15], elbowR: [0, 0, -15], hipL: [-35, 0, 6], kneeL: [70, 0, 0], hipR: [-8, 0, -6], kneeR: [95, 0, 0], footL: [30, 0, 0], footR: [35, 0, 0], head: [-12, 0, 0], chest: [-8, 0, 0], ...handPose('Open'), $root: [0, 0.14, 0] },
-    'Hero landing': { pelvis: [14, 0, 0], spine: [30, 0, 0], chest: [16, 0, 0], neck: [-12, 0, 0], head: [-36, 0, 0], hipL: [-100, 0, 10], kneeL: [100, 0, 0], footL: [-14, 0, 0], hipR: [24, 0, -10], kneeR: [72, 0, 0], footR: [52, 0, 0], shoulderR: [0, 30, 82], elbowR: [0, 4, 0], shoulderL: [0, 52, -22], elbowL: [0, -8, 0], ...fists(), $root: [0, -0.245, 0] },
-    'Fighting stance': { pelvis: [0, -30, 0], chest: [0, 10, 0], head: [6, 18, 0], hipL: [-28, 0, 10], kneeL: [30, 0, 0], hipR: [12, 0, -12], kneeR: [24, 0, 0], footR: [-8, 0, 0], shoulderL: [0, -48, -66], elbowL: [0, -128, 0], shoulderR: [0, 36, 70], elbowR: [0, 138, 0], ...fists(), $root: [0, -0.035, 0] },
-    'Punch': { pelvis: [0, 18, 0], spine: [0, 12, 0], chest: [4, 26, 0], head: [6, -22, 0], hipL: [-30, 0, 8], kneeL: [28, 0, 0], hipR: [16, 0, -8], kneeR: [12, 0, 0], shoulderR: [0, 86, 6], elbowR: [0, 4, 0], shoulderL: [0, -52, -62], elbowL: [0, -128, 0], ...fists(), $root: [0, -0.035, 0] },
-    'High kick': { pelvis: [-10, 0, -6], spine: [-14, 0, 6], chest: [-6, 0, 0], head: [16, 0, 0], hipL: [-108, 0, 12], kneeL: [6, 0, 0], footL: [30, 0, 0], hipR: [4, 0, -4], kneeR: [8, 0, 0], shoulderL: [0, 18, -18], shoulderR: [0, -30, 40], elbowL: [0, -40, 0], elbowR: [0, 60, 0], ...fists() },
-    'Sword overhead': { chest: [-12, 0, 0], head: [6, 0, 0], shoulderL: [0, -46, 70], elbowL: [0, -36, 0], shoulderR: [0, 46, -70], elbowR: [0, 36, 0], hipL: [-30, 0, 4], kneeL: [26, 0, 0], hipR: [18, 0, -4], kneeR: [14, 0, 0], ...grips(), $root: [0, -0.03, 0] },
-    'Sword guard': { ...sym({ shoulderL: [0, -24, -74], elbowL: [58, -76, 0], handL: [0, 0, 10] }), pelvis: [0, -16, 0], chest: [6, 10, 0], head: [8, 6, 0], hipL: [-30, 0, 8], kneeL: [32, 0, 0], hipR: [14, 0, -10], kneeR: [24, 0, 0], ...grips(), $root: [0, -0.04, 0] },
-    'Archer': { pelvis: [0, 70, 0], chest: [0, 10, 0], head: [0, 0, 0], neck: [0, 0, 0], shoulderL: [0, -86, 0], elbowL: [0, -4, 0], shoulderR: [0, 92, 4], elbowR: [0, 150, 0], hipL: [0, 0, 14], hipR: [0, 0, -14], ...handPose('Grip', 'L'), ...handPose('Claw', 'R') },
-    'Throwing': { pelvis: [0, -24, 0], chest: [-8, -30, 0], head: [0, 26, 0], shoulderR: [0, -40, -62], elbowR: [0, 92, 0], shoulderL: [0, -78, -14], elbowL: [0, -10, 0], hipL: [-32, 0, 10], kneeL: [20, 0, 0], hipR: [14, 0, -10], kneeR: [12, 0, 0], ...handPose('Fist', 'R'), ...handPose('Open', 'L') },
-    'Falling': { pelvis: [-18, 0, 0], spine: [-12, 0, 0], head: [20, 0, 0], shoulderL: [0, 10, 108], elbowL: [0, -30, 30], shoulderR: [0, -20, -86], elbowR: [0, 40, -20], hipL: [-50, 0, 10], kneeL: [70, 0, 0], hipR: [-20, 0, -14], kneeR: [30, 0, 0], ...handPose('Open'), $root: [0, 0.18, 0] },
-    'Flying': { pelvis: [82, 0, 0], head: [-62, 0, 0], neck: [-12, 0, 0], shoulderR: [0, 0, -168], elbowR: [0, 0, 0], shoulderL: [0, 12, -78], hipL: [-6, 0, 3], hipR: [10, 0, -3], kneeR: [24, 0, 0], footL: [40, 0, 0], footR: [40, 0, 0], ...handPose('Fist', 'R'), $root: [0, 0.32, 0] },
-    'Crouching': { spine: [30, 0, 0], chest: [10, 0, 0], head: [-26, 0, 0], ...sym({ hipL: [-112, 0, 14], kneeL: [134, 0, 0], footL: [-22, 0, 0], shoulderL: [0, -50, -58], elbowL: [0, -40, 0] }), $root: [0, -0.28, 0] },
-    'Dodge (lean back)': { pelvis: [-12, 0, 0], spine: [-24, 0, 0], chest: [-22, 0, 0], head: [10, 0, 0], hipL: [-30, 0, 8], kneeL: [60, 0, 0], hipR: [-20, 0, -8], kneeR: [70, 0, 0], shoulderL: [0, 30, -30], shoulderR: [0, -30, 30], ...handPose('Open'), $root: [0, -0.07, -0.03] },
-  },
-  'Sitting & floor': {
-    'Sitting (chair)': sym({ hipL: [-90, 0, 3], kneeL: [90, 0, 0], shoulderL: [0, -30, -76], elbowL: [0, -52, 0] }, { spine: [4, 0, 0], $root: [0, -0.268, 0] }),
-    'Sitting relaxed': { hipL: [-84, 0, 6], kneeL: [70, 0, 0], hipR: [-96, 0, -4], kneeR: [100, 0, 0], spine: [-6, 0, 0], chest: [-4, 0, 0], head: [6, 10, 0], shoulderL: [0, 20, -70], elbowL: [0, -20, 0], shoulderR: [0, -24, 70], elbowR: [0, 60, 0], $root: [0, -0.268, 0] },
-    'Cross-legged (floor)': { hipL: [-72, -38, 42], kneeL: [138, 0, 0], footL: [10, 0, 0], hipR: [-72, 38, -42], kneeR: [138, 0, 0], footR: [10, 0, 0], spine: [10, 0, 0], ...sym({ shoulderL: [0, -32, -70], elbowL: [0, -30, 0] }), $root: [0, -0.44, 0] },
-    'Kneeling': sym({ kneeL: [90, 0, 0], footL: [62, 0, 0], shoulderL: [0, -10, -72], elbowL: [0, -20, 0] }, { $root: [0, -0.262, 0] }),
-    'One knee down': { hipL: [-90, 0, 4], kneeL: [90, 0, 0], hipR: [2, 0, -2], kneeR: [90, 0, 0], footR: [60, 0, 0], spine: [8, 0, 0], shoulderL: [0, -40, -70], elbowL: [0, -40, 0], shoulderR: [0, 0, 72], $root: [0, -0.262, 0] },
-    'Hugging knees': { spine: [34, 0, 0], chest: [16, 0, 0], head: [-10, 0, 0], ...sym({ hipL: [-128, 0, 4], kneeL: [148, 0, 0], footL: [-10, 0, 0], shoulderL: [0, -64, -64], elbowL: [64, -70, 0] }), $root: [0, -0.44, 0] },
-    'Lying on back': { pelvis: [-90, 0, 0], head: [6, 0, 0], ...sym({ shoulderL: [0, 0, -78], elbowL: [0, -6, 0] }), hipR: [-12, 0, 0], kneeR: [30, 0, 0], footL: [20, 0, 0], footR: [20, 0, 0], $root: [0, -0.43, 0.02] },
-    'Lying on side': { pelvis: [0, 0, -90], head: [0, 0, 20], neck: [0, 0, 10], shoulderR: [0, 30, 0], elbowR: [0, 120, 0], shoulderL: [0, -10, -70], hipL: [-30, 0, 0], kneeL: [40, 0, 0], hipR: [-10, 0, 0], kneeR: [20, 0, 0], $root: [0.0, -0.44, 0] },
-  },
-  Expressive: {
-    'Victory': sym({ shoulderL: [0, -8, 58], elbowL: [0, 0, 10] }, { head: [-12, 0, 0], chest: [-6, 0, 0], ...fists() }),
-    'Shrug': sym({ clavL: [0, 0, 12], shoulderL: [0, -22, -66], elbowL: [-60, -84, 0] }, { head: [0, 0, 10], ...handPose('Open') }),
-    'Stretching': sym({ shoulderL: [0, 0, 84], elbowL: [0, 0, 6] }, { spine: [-8, 0, 0], chest: [-6, 0, 0], head: [-14, 0, 0], ...handPose('Open') }),
-    'Dancing': { pelvis: [0, 0, 9], spine: [0, 0, -6], chest: [0, 10, -6], head: [0, -16, 8], shoulderL: [0, 0, 112], elbowL: [0, 0, 38], shoulderR: [0, 30, 34], elbowR: [0, 60, 0], hipR: [-34, 0, -10], kneeR: [46, 0, 0], footR: [30, 0, 0], ...handPose('Open') },
-    'Shy': { head: [16, -14, 6], neck: [6, 0, 0], ...sym({ shoulderL: [0, -18, -78], elbowL: [74, -86, 0] }), hipL: [-6, 0, -6], hipR: [-6, 0, 6], kneeL: [12, 0, 0], kneeR: [12, 0, 0] },
-    'Salute': { shoulderR: [0, 40, -24], elbowR: [-60, 130, 0], ...handPose('Open', 'R'), chest: [-4, 0, 0] },
-  },
-  Other: {
-    'Riding (motorcycle)': { hipL: [-62, 0, 14], kneeL: [100, 0, 0], footL: [20, 0, 0], hipR: [-62, 0, -14], kneeR: [100, 0, 0], footR: [20, 0, 0], spine: [34, 0, 0], chest: [10, 0, 0], head: [-36, 0, 0], ...sym({ shoulderL: [0, -62, -42], elbowL: [0, -26, 0] }), ...grips(), $root: [0, -0.16, 0] },
-    'Driving (car)': { hipL: [-80, 0, 6], kneeL: [70, 0, 0], footL: [20, 0, 0], hipR: [-80, 0, -6], kneeR: [70, 0, 0], footR: [20, 0, 0], spine: [-10, 0, 0], ...sym({ shoulderL: [0, -58, -40], elbowL: [0, -50, 0] }), ...grips(), $root: [0, -0.3, 0] },
   },
 };
 // degrees → stored pose (quaternions + $root)

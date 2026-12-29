@@ -547,7 +547,7 @@ export class Doc {
     if (this.mode === 'animate' && from === 0) for (const L of this.layers) {
       if (L.type !== '3d' || !(L.visible || (L._editing && !o.export))) continue;
       if ((o.filter && !o.filter(L)) || (L.draft && o.drafts === false)) continue; // hidden from the time-lapse / left out of exports
-      if (hooks.frame3d && L.scene3d && L.scene3d.objects.some((x) => x.motion)) hooks.frame3d(L, this, frame, o); // a figure playing a motion
+      if (hooks.frame3d && L.scene3d && (L.scene3d.objects.some((x) => x.motion) || (L.scene3d.shots || []).length)) hooks.frame3d(L, this, frame, o); // a figure playing a motion
       const src = this.source(L, frame, null, null); if (!src) continue;
       ctx.save(); ctx.globalAlpha = L.opacity ?? 1; this.drawSource(ctx, src); ctx.restore();
     }

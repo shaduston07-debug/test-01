@@ -45,7 +45,7 @@ export class Timeline {
     const a = this.doc.anim;
     this.el.innerHTML = '';
     const btn = (label, fn, cls = '', title = '') => h('button', { class: 'cb-btn ' + cls, onclick: fn, title }, label);
-    this.playBtn = h('button', { class: 'cb-btn', html: ICONS.play, style: { width: '44px', display: 'grid', placeItems: 'center' }, onclick: () => this.toggle() });
+    this.playBtn = h('button', { class: 'cb-btn keep', html: ICONS.play, style: { width: '44px', display: 'grid', placeItems: 'center' }, onclick: () => this.toggle() });
     this.playBtn.firstChild.style.width = '20px';
     this.loopBtn = btn('', () => { a.loop = { loop: 'pingpong', pingpong: 'once', once: 'loop' }[a.loop]; this.syncHead(); this.app.changed(); });
     this.fpsSel = h('select', { style: { width: 'auto', minHeight: '36px' } }, ...[4, 6, 8, 10, 12, 15, 24, 30, 60].map((f) => h('option', { value: f, selected: f === a.fps }, f + ' fps')));
@@ -54,24 +54,23 @@ export class Timeline {
     this.lenIn.onchange = () => { a.length = clamp(parseInt(this.lenIn.value) || a.length, 1, 5000); this.lenIn.value = a.length; this.refresh(); this.app.changed(); };
     this.onionBtn = btn('Onion', () => { a.onion.on = !a.onion.on; this.syncHead(); this.app.requestRender(); });
     this.recBtn = btn('● Perform', () => this.toggleRecord(), 'rec', 'Arm, then drag the canvas with the Move tool while playing to record motion live');
-    this.frameLbl = h('span', { class: 'tl-frame' });
-    this.collapseBtn = btn('▾', () => {
-      const c = this.el.classList.toggle('collapsed');
-      document.body.classList.toggle('tl-collapsed', c);
-      this.collapseBtn.textContent = c ? '▴' : '▾';
-    });
-    const head = h('div', { class: 'tl-head' },
+    this.frameLbl = h('span', { class: 'tl-frame keep' });
+    // small: only play, step and the frame number stay, in a little bar in the middle
+    const small = (c) => { this.el.classList.toggle('collapsed', c); document.body.classList.toggle('tl-collapsed', c); this.collapseBtn.textContent = c ? '▴ Animation bar' : '▾'; this.collapseBtn.title = c ? 'Show the animation bar' : 'Minimise the animation bar (collapse)'; this.collapseBtn.setAttribute('aria-label', this.collapseBtn.title); };
+    this.collapseBtn = btn('▾', () => { const c = !this.el.classList.contains('collapsed'); store.prefs.set('tlSmall', c); small(c); if (!c) this.refresh(); }, 'keep');
+    small(store.prefs.get('tlSmall', false));
+    const head = h('div', { class: 'tl-head' }, this.collapseBtn,
       this.playBtn, this.loopBtn, this.fpsSel, this.lenIn, this.onionBtn,
       btn('⚙︎', () => this.onionDialog(), '', 'Onion skin settings'), this.recBtn,
       h('span', { class: 'cb-sep' }),
-      btn('◀', () => this.step(-1)), this.frameLbl, btn('▶', () => this.step(1)),
+      btn('◀', () => this.step(-1), 'keep'), this.frameLbl, btn('▶', () => this.step(1), 'keep'),
       h('span', { class: 'cb-sep' }),
       btn('＋ Motion', () => this.app.tools['3d'].addMotion(), '', 'A 3D figure plays a motion on the timeline, like a video to draw over'),
+      btn('Shots', () => this.app.tools['3d'].shotsDialog(), '', 'Camera shots for the 3D figures: cuts, angles and film camera moves'),
       btn('＋ Frame', () => this.addFrame(), 'on', 'New blank drawing on the next frame'),
       btn('Duplicate', () => this.dupFrame()), btn('Hold −', () => this.hold(-1)), btn('Hold +', () => this.hold(1)),
       btn('Delete', () => this.delFrame()),
-      h('span', { class: 'cb-sep' }), btn('＋ Track', () => this.addTrack()), btn('Export', (e) => this.exportMenu(e.currentTarget)),
-      this.collapseBtn);
+      h('span', { class: 'cb-sep' }), btn('＋ Track', () => this.addTrack()), btn('Export', (e) => this.exportMenu(e.currentTarget)));
     this.names = h('div', { class: 'tl-names' });
     this.grid = h('div', { class: 'tl-grid' });
     this.grid.addEventListener('scroll', () => { this.names.scrollTop = this.grid.scrollTop; });
@@ -175,6 +174,11 @@ export class Timeline {
       const priv = h('button', { class: 'tl3d-tl' + (L.private ? ' off' : ''), title: L.private ? 'Hidden from the time-lapse. Tap to record it' : 'Recorded in the time-lapse. Tap to hide it', 'aria-label': 'Time-lapse', html: ICONS.video, onclick: (e) => { e.stopPropagation(); t3.setPrivate(L, !L.private); } });
       this.names.append(h('div', { class: 'tl-name tl3d-head' }, lvis, h('b', {}, L.name || '3D models'), priv));
       inner.append(h('div', { class: 'tl-row tl3d-head' }, h('div', { class: 'tl3d-bar tl3d-lbar', style: { width: W + 'px' } }, (L.visible ? '3D models: on every frame' : '3D models: hidden on the frames (shown while posing)') + (L.private ? ' · hidden from the time-lapse' : '') + (L.draft ? ' · not in exports' : ''))));
+      const shots = L.scene3d.shots || [];
+      if (shots.length) {
+        this.names.append(h('div', { class: 'tl-name tl3d-head' }, h('b', {}, 'Camera shots')));
+        inner.append(h('div', { class: 'tl-row tl3d-head' }, ...shots.map((q, i) => { const s = i ? q.f : 0, e = i + 1 < shots.length ? shots[i + 1].f : a.length; return s < a.length ? h('button', { class: 'tl-shot', title: 'Change this shot', style: { left: s * CELL + 1 + 'px', width: Math.max(8, (e - s) * CELL - 2) + 'px' }, onclick: () => t3.shotsDialog(L, s) }, String(i + 1)) : null; })));
+      }
       const objs = L.scene3d.objects;
       if (!objs.length) {
         this.names.append(h('div', { class: 'tl-name tl3d' }, h('i', { class: 'tl3d-none' }, 'No models')));
@@ -272,7 +276,7 @@ export class Timeline {
     if (this.playheadEl) this.playheadEl.style.left = d.playhead * CELL + CELL / 2 - 1 + 'px';
     this.syncHead();
     this.app.requestRender();
-    if (!this.playing && !light) { this.refresh(); this.app.updateCtxBar(); this.scrollIntoView(); }
+    if (!this.playing && !light) { this.refresh(); this.app.updateCtxBar(); this.scrollIntoView(); if (this.onFrame) this.onFrame(); }
   }
   scrollIntoView() {
     const x = this.doc.playhead * CELL, g = this.grid;

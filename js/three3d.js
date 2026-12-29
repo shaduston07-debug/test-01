@@ -15,7 +15,8 @@ import * as WD from './world3d.js';
 import * as MH from './mhbody.js';
 import * as AC from './armclear.js';
 import * as AS from './assets3d.js';
-import { hooks as motionHooks, motionLayers, motionLen, motionAt, motionSpan, recorded, DUO_SAME } from './motion.js';
+import * as SH from './shots.js';
+import { hooks as motionHooks, motionLayers, motionEnd, motionLen, motionAt, motionSpan, recorded, DUO_SAME } from './motion.js';
 import { beats } from './beats.js';
 import * as store from './storage.js';
 import { openFloating, closeFloat, isFloating, openPopover, closePopover } from './ui.js';
@@ -843,9 +844,9 @@ export function cameraFromGuide(doc, cam) {
 }
 function applySceneSettings(layer, rt, doc) {
   const s = layer.scene3d;
-  if (s.followPersp) { const c2 = cameraFromGuide(doc, s.camera); if (c2) s.camera = c2; }
+  if (s.followPersp && !layer._shot) { const c2 = cameraFromGuide(doc, s.camera); if (c2) s.camera = c2; }
   // lens: flat (orthographic), fish-eye (a wider render bent into a curved image) or normal
-  const cs = s.camera, A = doc.width / doc.height, pc = (rt.pcam ||= rt.camera);
+  const cs = layer._shot || s.camera, A = doc.width / doc.height, pc = (rt.pcam ||= rt.camera);
   const dist = Math.max(1e-3, new T.Vector3(...cs.pos).distanceTo(new T.Vector3(...cs.target)));
   rt.lens = null;
   let c = pc;
@@ -1377,6 +1378,57 @@ function applyMotions(layer, doc, rt, frame) {
     e.data.pose = clipPose(t, m, motionAt(m, frame, doc.anim.fps)); syncObject(e);
   }
 }
+// ── camera shots (shots.js) ──
+// the space some figures take up, frame by frame: parts = [{ e, pose(f), hits }]
+function subjectFrom(parts, fps, n, most = 300) {
+  const step = Math.max(1, Math.ceil(n / most)), boxes = [], v = new T.Vector3(), got = {}; let H = 0, floor = Infinity;
+  for (const p of parts) { p.e.node.updateMatrixWorld(true); H = Math.max(H, p.e.fig.H * (p.e.data.scale || 1)); floor = Math.min(floor, p.e.data.pos[1]); }
+  for (let f = 0; f < n + step; f += step) {
+    const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9], mids = []; let yaw = null;
+    for (const p of parts) {
+      const pose = p.pose(Math.min(n - 1, f)), r = pose.$root || [0, 0, 0], h = p.e.fig.H, w = {}; M.lowest(p.e.fig, pose, got);
+      for (const j in got.at) {
+        if (/^(thumb|index|middle|ring|pinky)/.test(j)) continue; v.copy(got.at[j]); v.x += r[0] * h; v.z += r[2] * h; v.applyMatrix4(p.e.node.matrixWorld); w[j] = v.toArray();
+        const pad = (j === 'head' ? 0.1 : 0.05) * H; for (let i = 0; i < 3; i++) { lo[i] = Math.min(lo[i], w[j][i] - pad); hi[i] = Math.max(hi[i], w[j][i] + pad); }
+      }
+      mids.push(w.pelvis); if (w.hipL && w.head[1] - w.pelvis[1] > 0.12 * H && yaw == null) yaw = Math.atan2(w.hipR[2] - w.hipL[2], w.hipL[0] - w.hipR[0]);
+    }
+    if (mids.length === 2) yaw = Math.atan2(-(mids[1][2] - mids[0][2]), mids[1][0] - mids[0][0]); // two people: from the side of the line between them
+    boxes.push({ lo, hi, yaw });
+  }
+  return SH.subject(boxes, { fps, step, floor, H, n, hits: [...new Set(parts.flatMap((p) => p.hits || []))].sort((a, b) => a - b) });
+}
+// the timeline frames a clip hits on
+function hitFrames(e, t, m, fps) {
+  const s = motionSpan(m), out = [], from = m.tm ? m.tm[m.from] : m.from; if (m.duo) return out;
+  for (const k of beatsOf(e, t).hits) if (k > m.from && k < m.to) for (let i = 0; i < s.r; i++) out.push(m.start + ((i * s.period + (m.tm ? m.tm[k] : k) - from) * m.ft * fps) / (m.speed || 1));
+  return out;
+}
+function subjectOf(layer, doc, rt) {
+  const fps = doc.anim.fps, all = [...rt.objs.values()].filter((e) => !e.data.hidden), es = all.filter((e) => e.fig && e.rig === 'human' && e.data.motion), n = Math.max(doc.anim.length, motionEnd(doc));
+  const tr = es.map((e) => motionTrack(e)); if (tr.some((t) => !t)) return layer._subj ? layer._subj.S : null;
+  const key = JSON.stringify([fps, n, (es.length ? es : all).map((e) => [e.data.id, e.data.motion || e.data.pose, e.data.pos, e.data.quat, e.data.scale])]), c = layer._subj;
+  if (c && c.key === key && c.tr.every((t, i) => t === tr[i].poses)) return c.S;
+  let S = null;
+  if (es.length) S = subjectFrom(es.map((e, i) => ({ e, pose: (f) => clipPose(tr[i], e.data.motion, motionAt(e.data.motion, f, fps)), hits: hitFrames(e, tr[i], e.data.motion, fps) })), fps, n);
+  else {
+    const bx = new T.Box3(), one = new T.Box3(); for (const e of all) { e.node.updateMatrixWorld(true); one.setFromObject(e.node); if (!one.isEmpty()) bx.union(one); } if (bx.isEmpty()) return null;
+    const f = all[0], fw = new T.Vector3(0, 0, 1).applyQuaternion(f.node.quaternion), b = { lo: bx.min.toArray(), hi: bx.max.toArray(), yaw: Math.atan2(fw.x, fw.z) };
+    S = SH.subject([b, b], { fps, step: n, floor: bx.min.y, H: Math.max(0.2, bx.max.y - bx.min.y), n });
+  }
+  layer._subj = { key, tr: tr.map((t) => t.poses), S }; return S;
+}
+const shotsOn = (L, d) => !!(d && d.mode === 'animate' && L.scene3d && L.scene3d.shots && L.scene3d.shots.length);
+function applyShots(layer, doc, rt, frame) {
+  if (layer._shotPrev) return; layer._shot = null; if (!shotsOn(layer, doc)) return;
+  if (!SH.moves.size) { if (!layer._shWait) { layer._shWait = true; SH.loadMoves().then(motionRefresh).catch((e) => console.warn('shots', e)).finally(() => { layer._shWait = false; }); } return; }
+  const s = layer.scene3d, S = subjectOf(layer, doc, rt); if (!S) return;
+  const app = APP, tl = app && app.timeline, rest = app && doc === app.doc && frame === doc.playhead && !(tl.playing || tl.scrubbing), sc = layer._sc;
+  // stopped on a frame, the shot's camera is the layer's camera: turning it by hand changes the shot
+  if (rest && sc && sc.f === frame && sc.shots === s.shots && sc.cam !== JSON.stringify(s.camera)) return;
+  layer._shot = SH.shotCamera(S, s.shots, frame, doc.width / doc.height);
+  if (rest) { s.camera = { ...layer._shot }; layer._sc = { f: frame, shots: s.shots, cam: JSON.stringify(s.camera) }; }
+}
 // called by the compositor before a 3D layer is drawn for `frame`
 motionHooks.frame3d = (L, doc, frame, o) => {
   const app = APP; if (!app || doc !== app.doc) return; // (another canvas's thumbnail: its saved picture)
@@ -1396,6 +1448,7 @@ motionHooks.frame3d = (L, doc, frame, o) => {
 };
 // everything ready to be drawn frame by frame (before an export)
 motionHooks.prepare3d = async (doc) => {
+  if (motionLayers(doc).some((L) => shotsOn(L, doc))) await SH.loadMoves().catch(() => {});
   for (const L of motionLayers(doc)) {
     if (!L.visible) continue;
     const rt = (await render3D(L, doc, 1));
@@ -1405,7 +1458,7 @@ motionHooks.prepare3d = async (doc) => {
 };
 
 function renderNow(layer, doc, rt, scale = 1, live = false, frame = doc.playhead) {
-  applyMotions(layer, doc, rt, frame); layer._mf = frame; layer._mlow = false;
+  applyMotions(layer, doc, rt, frame); applyShots(layer, doc, rt, frame); layer._mf = frame; layer._mlow = false;
   applySceneSettings(layer, rt, doc);
   applyObjLook(rt);
   updateMarks(rt);
@@ -1600,8 +1653,10 @@ export function cspSetTitle(set, recs = []) {
 // ───────── picker windows (poses, models) laid out like Clip Studio's Material panel ─────────
 // folders on the left (grouped), search + thumbnail grid on the right. folders:
 // [{ key, label, sub?, group, items: [{ key, label, thumb?: url | () => Promise<url> }] }]
-function folderBrowser({ title, folders, onPick, onHold, extra = [], startKey, remember, hint }) {
-  const all = folders.flatMap((f) => f.items.map((it) => ({ ...it, folder: f })));
+function folderBrowser({ title, folders, onPick, onHold, extra = [], startKey, remember, hint, fav }) {
+  // favourites (fav = the preference they are kept in): a star on every tile, and a folder of their own first
+  const favs = new Set(fav ? store.prefs.get(fav, []) : []), fid = (it) => it.folder.key + '|' + it.label, FAV = { key: '★', label: 'Favourites', items: [] }; if (fav) folders = [FAV, ...folders];
+  const all = folders.flatMap((f) => f.items.map((it) => ({ ...it, folder: f }))); const favN = () => all.filter((it) => favs.has(fid(it)));
   let where = (remember && store.prefs.get(remember, null)) || startKey || (folders[0] && folders[0].key) || 'all', query = '', cur = null;
   if (where !== 'all' && !folders.some((f) => f.key === where)) where = 'all';
   const side = h('div', { class: 'csp-tree' }), grid = h('div', { class: 'lib3d-grid' }), head = h('div', { class: 'csp-head' });
@@ -1613,17 +1668,17 @@ function folderBrowser({ title, folders, onPick, onHold, extra = [], startKey, r
   const pump = async () => { if (busy) return; busy = true; while (queue.length) { const [img, fn] = queue.shift(); if (!img.isConnected) continue; try { const u = await fn(); if (u) img.src = u; } catch (e) { console.warn('thumb', e); } await new Promise((r) => setTimeout(r, 0)); } busy = false; };
   const io = 'IntersectionObserver' in window ? new IntersectionObserver((es) => { for (const e of es) if (e.isIntersecting) { io.unobserve(e.target); const fn = e.target._thumb; if (fn) { queue.push([e.target, fn]); pump(); } } }, { root: main }) : null;
   const node = (key, label, sub, n) => h('button', { class: 'csp-node' + (where === key ? ' on' : ''), style: key === 'all' ? '' : 'padding-left:24px', onclick: () => { where = key; remember && store.prefs.set(remember, key); search.value = ''; query = ''; drawTree(); drawGrid(); } },
-    h('span', { class: 'csp-ico' }, key === 'all' ? '▦' : '📁'), h('span', { class: 'csp-name' }, label, sub ? h('small', {}, sub) : null), h('span', { class: 'csp-count' }, String(n)));
+    h('span', { class: 'csp-ico' }, key === 'all' ? '▦' : key === '★' ? '★' : '📁'), h('span', { class: 'csp-name' }, label, sub ? h('small', {}, sub) : null), h('span', { class: 'csp-count' }, String(n)));
   const drawTree = () => {
     side.replaceChildren(node('all', 'All', null, all.length));
     let g = null;
     for (const f of folders) {
       if (f.group !== g) { g = f.group; if (g) side.append(h('div', { class: 'csp-group' }, g)); }
-      side.append(node(f.key, f.label, f.sub, f.items.length));
+      side.append(node(f.key, f.label, f.sub, f === FAV ? favN().length : f.items.length));
     }
   };
   const drawGrid = () => {
-    const list = query ? all.filter((it) => (it.label + ' ' + it.folder.label + ' ' + (it.folder.sub || '')).toLowerCase().includes(query)) : where === 'all' ? all : all.filter((it) => it.folder.key === where);
+    const list = query ? all.filter((it) => (it.label + ' ' + it.folder.label + ' ' + (it.folder.sub || '')).toLowerCase().includes(query)) : where === 'all' ? all : where === '★' && fav ? favN() : all.filter((it) => it.folder.key === where);
     const f = folders.find((x) => x.key === where);
     head.replaceChildren(h('b', {}, query ? `Search “${query}”` : f ? f.label : 'All'), h('span', { class: 'hint' }, ` · ${list.length}`));
     grid.replaceChildren(...list.slice(0, 2000).map((it) => {
@@ -1631,9 +1686,10 @@ function folderBrowser({ title, folders, onPick, onHold, extra = [], startKey, r
       if (typeof it.thumb === 'string') img.src = it.thumb; else if (typeof it.thumb === 'function') { img._thumb = it.thumb; io ? io.observe(img) : (queue.push([img, it.thumb]), pump()); }
       const bt = h('button', { class: 'lib3d-item my-model' + (cur === it.key ? ' on' : ''), onclick: () => { if (bt.dataset.held) { delete bt.dataset.held; return; } cur = it.key; grid.querySelectorAll('.on').forEach((x) => x.classList.remove('on')); bt.classList.add('on'); onPick(it); } }, img, h('span', {}, it.label));
       if (onHold) { let t; bt.addEventListener('pointerdown', () => { t = setTimeout(() => { t = null; bt.dataset.held = '1'; onHold(it, () => { bt.remove(); }); }, 600); }); const stop = () => clearTimeout(t); bt.addEventListener('pointerup', stop); bt.addEventListener('pointerleave', stop); bt.addEventListener('pointercancel', stop); }
-      return bt;
+      if (!fav) return bt; const id = fid(it), s = h('button', { class: 'pose-star' + (favs.has(id) ? ' on' : ''), title: 'Favourite', 'aria-label': 'Favourite ' + it.label, onclick: (ev) => { ev.stopPropagation(); if (favs.has(id)) favs.delete(id); else favs.add(id); store.prefs.set(fav, [...favs]); s.classList.toggle('on', favs.has(id)); s.textContent = favs.has(id) ? '★' : '☆'; drawTree(); if (where === '★' && !query) drawGrid(); } }, favs.has(id) ? '★' : '☆');
+      return h('div', { class: 'pose-tile' }, bt, s);
     }));
-    if (!list.length) grid.append(h('p', { class: 'hint' }, 'Nothing here.'));
+    if (!list.length) grid.append(h('p', { class: 'hint' }, where === '★' && !query ? 'Tap the ☆ on a pose to keep it here.' : 'Nothing here.'));
   };
   drawTree(); drawGrid();
   const body = h('div', {}, h('div', { class: 'csp-lib' }, side, main), hint ? h('p', { class: 'hint' }, hint) : null);
@@ -1791,8 +1847,11 @@ export function tool3d(app) {
     commit(label, before, refresh = true) {
       this.motionHit = false;
       if (this.grouping) { if (refresh) this.panelRefresh(); return; }
-      const L = this.layer(), after = this.snapshot();
+      const L = this.layer(); let after = this.snapshot();
       if (before === after) return;
+      if (shotsOn(L, app.doc) && L._sc && JSON.stringify(L.scene3d.camera) !== L._sc.cam && this.ownShot(L)) {
+        const st = u3d(L); st.redo.length = 0; after = this.snapshot(); app.history.push(this.cmd3d(L, label, before, after, true)); app.changed('active'); app.timeline.refreshSoon(); if (this.shotRefresh) this.shotRefresh(); this.redraw(1); this.u3dButtons(); return;
+      }
       // the 3D layer keeps its own list of model changes too, so the panel's ↶ / ↷ can step
       // through them even after other work on the canvas
       // turning / sliding / zooming the camera: an undo step for the canvas undo (two / three
@@ -1832,6 +1891,7 @@ export function tool3d(app) {
       L.scene3d = JSON.parse(json);
       if (locks) L.scene3d.locks = locks.slice(); else delete L.scene3d.locks; // locks aren't undone
       if (!withCamera && cam) L.scene3d.camera = JSON.parse(JSON.stringify(cam));
+      L._sc = null; L._mf = null; if (this.shotRefresh) setTimeout(() => this.shotRefresh && this.shotRefresh(), 0);
       const rt = runtimes.get(L);
       return (async () => {
         if (rt) await reconcile(L, rt);
@@ -2951,11 +3011,11 @@ export function tool3d(app) {
       const nSel = this.groupIds().length;
       if (this.sel) {
         const tg = (key, label) => cb(label, () => { store.prefs.set(key, !store.prefs.get(key, true)); this.syncGizmo(); this.redraw(1); app.updateCtxBar(); }, store.prefs.get(key, true));
-        items.push(tg('gzRings', 'Rings'), tg('gzArrows', 'Arrows'), tg('orbitSel', 'Orbit on selection'));
+        items.push(tg('gzRings', 'Rings'), tg('gzArrows', 'Arrows'), Object.assign(tg('orbitSel', 'Orbit on it'), { title: 'Turn the camera round the selected model' }));
       }
-      items.push(cb(this.multiOn ? `Select several (${nSel})` : 'Select several', () => { this.multiOn = !this.multiOn; if (!this.multiOn && this.multi) { this.multi = null; this.syncGizmo(); this.redraw(1); } else { this.joint = null; this.highlight(null); this.redraw(1); toast('Tap models to add them (tap again to take one out). The arrows, rings and scale then move them together', 3500); } app.updateCtxBar(); }, this.multiOn));
+      items.push(cb(this.multiOn ? `Select several (${nSel})` : 'Select more', () => { this.multiOn = !this.multiOn; if (!this.multiOn && this.multi) { this.multi = null; this.syncGizmo(); this.redraw(1); } else { this.joint = null; this.highlight(null); this.redraw(1); toast('Tap models to add them (tap again to take one out). The arrows, rings and scale then move them together', 3500); } app.updateCtxBar(); }, this.multiOn));
       if (this.sel && this.joint) items.push(cb('Whole model', () => { this.joint = null; this.highlight(null); this.redraw(1); app.updateCtxBar(); this.panelRefresh && this.panelRefresh(); }));
-      if (posable) items.push(cb('Poses', () => this.poseMenu()), Object.assign(cb('↺ Pose', () => this.resetPose()), { title: 'Back to the original pose' }));
+      if (posable) items.push(cb('Poses', () => this.poseMenu()), Object.assign(cb('Motions', () => { const e = this.poseTarget(); if (e && e.rig === 'human') this.motionLibrary(); else this.addMotion(); }), { title: 'Moving poses: the motion library' }), Object.assign(cb('↺ Pose', () => this.resetPose()), { title: 'Back to the original pose' }));
       items.push(cb('Draw', () => { this.drawOn = true; this.drawErase = false; toast('Draw on the model with the pencil: the lines stay on it when it turns or moves. Fingers turn the camera.', 3500); app.updateCtxBar(); }),
         cb('Camera', () => this.cameraMenu()), Object.assign(cb('↺ Camera', () => this.resetCamera()), { title: 'Back to the original camera position' }), cb('Panel', () => (isFloating('3d') ? closeFloat('3d') : this.openPanel()), isFloating('3d')),
         cb('⋯', (ev) => this.modesMenu(ev.currentTarget, setMode)));
@@ -3017,6 +3077,9 @@ export function tool3d(app) {
         document.getElementById('overlay-ui').append(b);
       }
       if (b) b.hidden = !on;
+      // the bar can have a second row of buttons: these stay above it
+      const bar = document.getElementById('ctxbar');
+      if (bar && !this._barSize) { this._barSize = new ResizeObserver(() => document.body.style.setProperty('--ctx-h', Math.max(50, bar.offsetHeight) + 'px')); this._barSize.observe(bar); }
       this.camPad(on);
     },
     // the camera's own axis (like the models' arrows): red slides the camera left / right, green
@@ -3216,6 +3279,7 @@ export function tool3d(app) {
       dialog({ title: 'Camera angle', body: h('p', { class: 'hint' }, 'Dynamic angles like PoseManiacs. Aims at the selected figure.'), actions: [
         { label: 'Front', onClick: () => set([0, 0.05, 1], 35) }, { label: 'Three-quarter', onClick: () => set([0.7, 0.12, 1], 35) }, { label: 'Side', onClick: () => set([1, 0.05, 0], 35) }, { label: 'Back', onClick: () => set([-0.4, 0.1, -1], 35) },
         { label: 'High angle', onClick: () => set([0.45, 1.3, 1], 40) }, { label: 'Low angle', onClick: () => set([0.4, -0.55, 1], 45, 0.85, 0.3) }, { label: 'Dramatic (wide, low)', onClick: () => set([0.8, -0.35, 0.9], 70, 0.55, 0.25) }, { label: 'Top down', onClick: () => set([0.01, 1, 0.02], 40, 1.2) },
+        ...(app.doc.mode === 'animate' ? [{ label: 'Camera shots…', onClick: () => { this.shotsDialog(this.layer()); } }] : []),
         { label: 'Cancel', primary: true },
       ] });
     },
@@ -3255,7 +3319,7 @@ export function tool3d(app) {
       for (const f of folders) for (const it of f.items) if (!it.thumb) it.thumb = thumbOf(it.key, it);
       const extra = e.rig === 'human' ? [switchRow('Mirror (flip left ↔ right)', mirror, (v) => { mirror = v; store.prefs.set('cspMirror', v); if (last) put(last); }),
         switchRow('Keep arms out of the body', store.prefs.get('armsOut', true), (v) => { store.prefs.set('armsOut', v); if (last) put(last); })] : [];
-      const fb = folderBrowser({ title: 'Poses', folders, extra, remember: open === 'mine' ? null : 'poseFolder:' + rigKey, startKey: open === 'mine' ? 'mine' : folders[1] && folders[1].key, onPick: put,
+      const fb = folderBrowser({ title: 'Poses', folders, extra, fav: 'favPoses:' + rigKey, remember: open === 'mine' ? null : 'poseFolder:' + rigKey, startKey: open === 'mine' ? 'mine' : folders[1] && folders[1].key, onPick: put,
         hint: 'Tap a pose to put it on the figure. Hold one of your saved poses to rename or delete it.',
         onHold: (it, gone) => {
           if (!it.sp) return;
@@ -3272,7 +3336,7 @@ export function tool3d(app) {
       let closeAll = () => {};
       const dlg = dialog({ title: (e.rig === 'human' ? 'Figure' : cname) + ' poses', wide: true, body: fb.body, actions: [
         { label: 'Save current pose…', onClick: async () => { if (await this.savePose(e)) { closeAll(); this.poseMenu('mine'); } return false; } },
-        ...(e.rig === 'human' ? [{ label: 'Import Clip Studio…', onClick: async () => { if (await this.importCsp()) { this.poseMenu(); } } }] : []),
+        ...(e.rig === 'human' ? [{ label: 'Moving poses…', onClick: () => { setTimeout(() => this.motionLibrary(), 0); } }, { label: 'Import Clip Studio…', onClick: async () => { if (await this.importCsp()) { this.poseMenu(); } } }] : []),
         { label: 'Done', primary: true }], onClose: () => { fb.close(); this.commit('Pose preset', snap); this.redraw(1); } });
       closeAll = () => { if (dlg && dlg.close) dlg.close(); };
     },
@@ -3417,15 +3481,69 @@ export function tool3d(app) {
     },
     // Motion library: real motion capture (CMU Graphics Lab, see Credits) put on the figure. Pick a
     // motion, play or scrub it, and keep the frame you want to draw over as the pose.
+    // ── camera shots ──
+    // the view turned by hand becomes the shot on this frame, following the performer from then on
+    ownShot(L) {
+      const s = L.scene3d, rt = runtimes.get(L), S = rt && subjectOf(L, app.doc, rt); if (!S) return false;
+      const f = app.doc.playhead, i = SH.shotIndex(s.shots, f), a = SH.anchorAt(S, f), c = s.camera, rel = (p) => p.map((v, k) => +(v - a[k]).toFixed(4));
+      s.shots = s.shots.map((q, k) => (k === i ? { f: q.f, cam: { ...c, pos: rel(c.pos), target: rel(c.target) } } : q)); L._sc = null; L._mf = null; return true;
+    },
+    // a change to the shots, as one undo step
+    editShots(L, label, fn, before = JSON.stringify(L.scene3d)) {
+      const s = L.scene3d; if (!(s.shots || []).length) s.camFree = JSON.parse(JSON.stringify(s.camera));
+      s.shots = fn((s.shots || []).map((q) => ({ ...q }))).sort((a, b) => a.f - b.f).filter((q, i, l) => !i || q.f !== l[i - 1].f);
+      if (!s.shots.length) { delete s.shots; if (s.camFree) s.camera = s.camFree; delete s.camFree; }
+      const after = JSON.stringify(s); if (after !== before) { u3d(L).redo.length = 0; app.history.push(this.cmd3d(L, label, before, after, true)); }
+      L._sc = null; L._mf = null; L._shot = null; app.changed(); app.timeline.build(); if (this.layer() === L && !this.off) this.redraw(1); else render3D(L, app.doc, 1).then(() => app.requestRender()); app.requestRender();
+    },
+    // one movement for the whole length, or a sequence that cuts on the hits
+    shotsFor(S, what, from, len, seed, two) {
+      if (what === 'cuts') return SH.actionShots(S, from, len, seed, two);
+      const l = [...SH.moves.values()].filter((m) => m.g === what), m = l[(seed - 1) % l.length]; return m ? [{ f: from, mv: m.id, from: two ? 16 : 35, el: SH.startAt(m), fit: 1, fov: 35, side: seed % 2 ? 1 : -1 }] : [];
+    },
+    async shotsDialog(L0, at) {
+      const d = app.doc; if (d.mode !== 'animate') { toast('Camera shots play on the timeline: open an animation first', 3500); return; }
+      const L = L0 || (app.tool === '3d' && this.layer()) || motionLayers(d)[0] || layers3D(d)[0]; if (!L || !L.scene3d.objects.length) { toast('Add a figure or a motion first (＋ Motion)', 3000); return; }
+      try { await SH.loadMoves(); } catch (e) { toast(e.message); return; }
+      const rt = await render3D(L, d, 1); app.timeline.stop();
+      for (const e of rt.objs.values()) if (e.data.motion && e.fig) { motionTrack(e); if (e._mready) await e._mready; }
+      const list = () => L.scene3d.shots || [], box = h('div', {}), len = () => Math.max(d.anim.length, motionEnd(d)); let seed = 1 + Math.floor(Math.random() * 900);
+      const goTo = (f) => { app.timeline.setFrame(clamp(f, 0, d.anim.length - 1)); L._mf = null; app.requestRender(); draw(); };
+      const make = (what) => { const S = subjectOf(L, d, rt); if (!S) { toast('One moment, the motion is loading'); return; } seed++; const two = L.scene3d.objects.filter((o) => o.motion && o.motion.duo).length > 1; this.editShots(L, 'Camera shots', () => this.shotsFor(S, what, 0, len(), seed, two)); goTo(0); app.timeline.play(); };
+      const bt = (t, fn, on) => h('button', { class: 'small-btn' + (on ? ' on' : ''), onclick: fn }, t);
+      const draw = () => {
+        const q = list(), f = d.playhead, i = q.length ? SH.shotIndex(q, f) : -1, cur = q[i], set = (label, o) => { app.timeline.stop(); this.editShots(L, label, (l) => { const x = l[i]; if (x.cam) { l[i] = { f: x.f, from: 35, el: 4, fit: 1, fov: 35, ...o }; } else { Object.assign(x, o); for (const k in x) if (x[k] === undefined) delete x[k]; } return l; }); draw(); };
+        const sel = (label, opts, v, fn) => h('label', { class: 'shot-f' }, h('span', {}, label), h('select', { class: 'text-in', onchange: (ev) => fn(ev.target.value) }, ...(cur.cam ? [h('option', { value: '', selected: true }, 'Your own')] : []), ...opts.map(([t, x]) => h('option', { value: x, selected: !cur.cam && x === v }, t))));
+        const near = (l, v) => l.reduce((a, b) => (Math.abs(b[1] - v) < Math.abs(a[1] - v) ? b : a))[1];
+        box.replaceChildren(
+          h('div', { class: 'mocap-ctl' }, bt(q.length ? 'New action cuts' : 'Action cuts', () => make('cuts')), h('select', { class: 'text-in', onchange: (ev) => { if (ev.target.value) make(ev.target.value); } }, h('option', { value: '' }, 'One film move…'), ...SH.moveGroups().map((g) => h('option', { value: g }, g))), q.length ? bt('No shots', () => { this.editShots(L, 'Remove camera shots', () => []); draw(); }) : null),
+          q.length ? h('div', { class: 'shot-list' }, ...q.map((x, k) => bt(`${k + 1}  ${SH.shotName(x)}`, () => { app.timeline.stop(); goTo(x.f); }, k === i))) : h('p', { class: 'hint' }, 'Action cuts changes the camera on every hit. A film move is one camera movement taken from a real film scene.'),
+          ...(cur ? [
+            h('div', { class: 'shot-grid' },
+              sel('Movement', [['Still', ''], ...[...SH.moves.values()].map((m) => { const same = [...SH.moves.values()].filter((o) => o.g === m.g); return [`${m.g} ${same.indexOf(m) + 1} (${m.sec} s)`, m.id]; })], cur.mv || '', (v) => set('Shot movement', { mv: v || undefined, ...(v ? { el: Math.max(cur.el ?? 4, SH.startAt(SH.moves.get(v))) } : {}) })),
+              sel('Height', SH.HEIGHTS, near(SH.HEIGHTS, cur.el ?? 4), (v) => set('Shot height', { el: +v })),
+              sel('Seen from', SH.SIDES, near(SH.SIDES, cur.from ?? 38), (v) => set('Shot side', { from: +v })),
+              sel('Closeness', SH.CLOSE, near(SH.CLOSE, cur.fit ?? 1), (v) => set('Shot closeness', { fit: +v })),
+              sel('Lens', SH.LENSES, near(SH.LENSES, cur.fov ?? 35), (v) => set('Shot lens', { fov: +v })),
+              sel('Tilt', SH.TILTS, near(SH.TILTS, cur.roll ?? 0), (v) => set('Shot tilt', { roll: +v }))),
+            h('div', { class: 'mocap-ctl' }, bt('Other side', () => set('Other side', { side: -(cur.side || 1) })), bt('Shake on hits', () => set('Shake on hits', { shake: cur.shake ? undefined : 1 }), !!cur.shake),
+              cur.f !== f ? bt(`Cut here (frame ${f + 1})`, () => { this.editShots(L, 'New shot', (l) => { const { cam, mv, ...x } = l[i]; l.push({ from: 35, el: 4, fit: 1, fov: 35, ...x, from: x.from > 60 ? 28 : 88, f }); return l; }); draw(); }) : null,
+              q.length > 1 ? bt('Remove shot', () => { this.editShots(L, 'Remove shot', (l) => { l.splice(i, 1); if (!i) l[0].f = 0; return l; }); draw(); }) : null)] : []));
+        const on = box.querySelector('.shot-list .on'); if (on) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      };
+      if (at != null) app.timeline.setFrame(at); draw(); this.shotRefresh = draw; const un = app.timeline.onFrame; app.timeline.onFrame = () => { if (!app.timeline.playing) draw(); };
+      dialog({ title: 'Camera shots', docked: true, body: h('div', {}, box, h('p', { class: 'hint' }, 'Turn the view yourself on any frame and that shot becomes your own. The camera keeps following the figure.')), actions: [{ label: 'Play', onClick: () => { app.timeline.setFrame(0); app.timeline.play(); return false; } }, { label: 'Done', primary: true }], onClose: () => { this.shotRefresh = null; app.timeline.onFrame = un; } });
+    },
     async motionLibrary(backTo = null) {
       const e = this.poseTarget(); if (!e || e.rig !== 'human') { toast('Select a human figure first'); return; }
       let man;
       try { man = await (await fetch('vendor/mocap/manifest.json')).json(); } catch { toast('The motion library could not be loaded'); return; }
       const L = this.layer(), anim = app.doc.mode === 'animate'; if (anim) app.timeline.stop();
       const snap = this.snapshot(); e._preview = true;
-      const DYN = 'Dynamic action', inGroup = (g) => (g === DYN ? man.filter((x) => x.dyn) : man.filter((x) => x.group === g));
-      const groups = [DYN, 'Two people', ...new Set(man.map((m) => m.group).filter((g) => g !== 'Two people'))]; // the energetic ones of every folder together, first
-      let group = store.prefs.get('mocapGroup', groups[0]); if (!groups.includes(group)) group = groups[0];
+      const DYN = 'Dynamic action', inGroup = (g) => (g === FAV ? man.filter((x) => favs.has(x.file)) : g === DYN ? man.filter((x) => x.dyn) : man.filter((x) => x.group === g));
+      const FAV = '★ Favourites', favs = new Set(store.prefs.get('favMotions', [])), star = (m) => { if (favs.has(m.file)) favs.delete(m.file); else favs.add(m.file); store.prefs.set('favMotions', [...favs]); renderList(); };
+      const groups = [FAV, DYN, 'Two people', ...new Set(man.map((m) => m.group).filter((g) => g !== 'Two people'))]; // the energetic ones of every folder together, first
+      let group = store.prefs.get('mocapGroup', DYN); if (!groups.includes(group) || (group === FAV && !favs.size)) group = DYN;
       let cur = null, bvh = null, track = null, ready = null, k = 0, timer = 0, busy = false, closed = false, go = false;
       // the partner in a two-person motion: another figure of this layer, or a copy of this one
       let mate = null, duo = null;
@@ -3454,9 +3572,20 @@ export function tool3d(app) {
         if (k <= N - 1) return at(k); const w = clamp((k - N + 1) / gap(), 0, 1); return mixPose(at(N - 1), at(0), w * w * (3 - 2 * w)); // round again without a jump
       };
       const gap = () => Math.max(1, 0.35 / bvh.frameTime);
+      // the camera while it plays here, and what goes on the timeline with it
+      let cam = store.prefs.get('mocapCam', 'mine'), seed = 1, pv = null; const V = 24;
+      const film = () => {
+        L._shotPrev = cam !== 'mine'; L._shot = null; if (!L._shotPrev || !SH.moves.size) return;
+        const m = { ...cut(), start: 0, speed: 1 }, n = Math.max(2, Math.round(len() * m.ft * V)), key = [cur.file, cam, seed, JSON.stringify([m.from, m.to, !!m.tm, m.travel]), !!duo].join('|');
+        if (!pv || pv.key !== key) {
+          const part = (x, tr, mm) => ({ e: x, pose: (f) => { const u = Math.min(len() - 1, f / V / m.ft); return clipPose({ poses: tr }, mm, { i: 0, u, k: recorded(mm, u) }); }, hits: hitFrames(x, { poses: tr, ft: m.ft, beats: beat }, mm, V) });
+          const S = subjectFrom([part(e, track, m), ...(duo ? [part(mate.e, mate.track, { ...m, duo: share(mate.e) })] : [])], V, n, 130); pv = { key, S, shots: this.shotsFor(S, cam, 0, n, seed, !!duo) };
+        }
+        if (pv.shots.length) L._shot = SH.shotCamera(pv.S, pv.shots, Math.min(n - 1, k * m.ft * V), app.doc.width / app.doc.height);
+      };
       const show = () => {
         if (!bvh || !track || busy) return; busy = true;
-        try { e.data.pose = poseNow(); if (ready) syncObject(e); else settlePose(e); if (duo && mate.track) { mate.e.data.pose = poseNow(mate.ready || mate.track, mate.fits, mate.e); syncObject(mate.e); } this.redraw(this.previewScale()); } catch (err) { toast(err.message, 4000); }
+        try { film(); e.data.pose = poseNow(); if (ready) syncObject(e); else settlePose(e); if (duo && mate.track) { mate.e.data.pose = poseNow(mate.ready || mate.track, mate.fits, mate.e); syncObject(mate.e); } this.redraw(this.previewScale()); } catch (err) { toast(err.message, 4000); }
         busy = false; const n = Math.ceil(len()), f = Math.min(n - 1, Math.round(k)); slider.max = String(n - 1); slider.value = String(f); label.textContent = `${(f * bvh.frameTime).toFixed(1)} of ${((n - 1) * bvh.frameTime).toFixed(1)} s`;
       };
       const stop = () => { if (timer) cancelAnimationFrame(timer); timer = 0; playBtn.textContent = '▶ Play'; if (bvh && track) k = Math.min(len() - 1, Math.round(k)); };
@@ -3501,8 +3630,8 @@ export function tool3d(app) {
         sel.onchange = () => { group = sel.value; find.value = ''; store.prefs.set('mocapGroup', group); renderList(); list.scrollTop = 0; };
         tabs.append(sel, find);
         const hits = words.length ? man.filter((x) => words.every((w) => (x.title + ' ' + x.group + (x.dyn ? ' dynamic action' : '')).toLowerCase().includes(w))) : inGroup(group);
-        for (const m of hits) list.append(h('button', { class: 'mocap-item' + (cur === m ? ' on' : ''), onclick: () => pick(m) }, h('span', {}, m.title), h('small', {}, words.length ? m.group : m.seconds + ' s')));
-        if (!hits.length) list.append(h('p', { class: 'hint' }, 'No motion with that name.'));
+        for (const m of hits) list.append(h('div', { class: 'mocap-item' + (cur === m ? ' on' : '') }, h('button', { class: 'mocap-go', onclick: () => pick(m) }, h('span', {}, m.title), h('small', {}, words.length ? m.group : m.seconds + ' s')), h('button', { class: 'mocap-star' + (favs.has(m.file) ? ' on' : ''), title: 'Favourite', 'aria-label': 'Favourite ' + m.title, 'aria-pressed': String(favs.has(m.file)), onclick: () => star(m) }, favs.has(m.file) ? '★' : '☆')));
+        if (!hits.length) list.append(h('p', { class: 'hint' }, words.length ? 'No motion with that name.' : 'Tap the ☆ next to a motion to keep it here.'));
         list.scrollTop = keepY; if (typing) find.focus({ preventScroll: true });
       };
       const title = h('b', {}, ''), label = h('span', { class: 'hint' }, '');
@@ -3511,21 +3640,28 @@ export function tool3d(app) {
       const playBtn = h('button', { class: 'small-btn on', onclick: play }, '▶ Play');
       const speed = h('select', { class: 'text-in', style: { width: 'auto' } }, ...[['0.25', '¼ speed'], ['0.5', '½ speed'], ['1', 'Normal speed']].map(([v, t]) => h('option', { value: v, selected: v === '1' }, t)));
       const goRow = switchRow('Move across the floor', false, (v) => { go = v; show(); });
+      const camSel = h('select', { class: 'text-in', title: 'Camera', style: { flex: 1 } }), camRow = h('div', { class: 'mocap-ctl' }, h('span', {}, 'Camera'), camSel, h('button', { class: 'small-btn', title: 'Another version of these shots', onclick: () => { seed++; if (timer) k = 0; show(); } }, 'Another take'));
+      SH.loadMoves().catch(() => {}).then(() => { camSel.replaceChildren(...[['mine', 'As it is now'], ['cuts', 'Action cuts (a new angle on each hit)'], ...SH.moveGroups().map((g) => [g, g + ' (film move)'])].map(([v, t]) => h('option', { value: v, selected: v === cam }, t))); camRow.lastChild.style.display = cam === 'mine' ? 'none' : ''; if (track) show(); });
+      camSel.onchange = () => { cam = camSel.value; seed = 1; store.prefs.set('mocapCam', cam); camRow.lastChild.style.display = cam === 'mine' ? 'none' : ''; k = 0; show(); if (track && !timer) play(); };
       const punchRow = switchRow('Impact timing (no pauses, hits hold)', false, (v) => { const w = k / Math.max(1, len() - 1); punch = v; k = w * (len() - 1); show(); });
-      const player = h('div', { class: 'mocap-player', style: { display: 'none' } }, title, slider, h('div', { class: 'mocap-ctl' }, playBtn, speed, label), punchRow, goRow);
+      const player = h('div', { class: 'mocap-player', style: { display: 'none' } }, title, slider, h('div', { class: 'mocap-ctl' }, playBtn, speed, label), camRow, punchRow, goRow);
       renderList();
       let hide = store.prefs.get('motionPrivate', true);
-      const back = (keepMate = false) => { stop(); closed = true; e._preview = false; if (!keepMate) mateOut(); const s0 = JSON.parse(snap); e.data.pose = s0.objects.find((x) => x.id === e.data.id)?.pose || {}; syncObject(e); };
+      const back = (keepMate = false) => { stop(); closed = true; L._shotPrev = false; L._shot = null; e._preview = false; if (!keepMate) mateOut(); const s0 = JSON.parse(snap); e.data.pose = s0.objects.find((x) => x.id === e.data.id)?.pose || {}; syncObject(e); };
       const clip = (start) => ({ file: cur.file, title: cur.title, start, ...cut(), speed: +speed.value || 1, n: bvh.frames.length, ...(cur.hand ? { hand: cur.hand } : {}), ...(cur.noFeet ? { noFeet: true } : {}) });
       const toTimeline = async () => {
         if (!cur || !bvh || !track) { toast(cur ? 'One moment, the motion is loading' : 'Pick a motion first'); return false; }
         const done = ready, raw = track, q = duo ? mate : null, start = !anim ? 0 : e.data.motion ? e.data.motion.start : app.doc.playhead, m = clip(start), m2 = q ? { ...m, file: cur.duo, duo: share(q.e) } : null;
+        // the shots, timed for the timeline they go on
+        const fps = anim ? app.doc.anim.fps : 24, total = motionLen(m, fps); let shots = null;
+        if (cam !== 'mine' && SH.moves.size) { const part = (x, tr, mm) => ({ e: x, pose: (f) => clipPose({ poses: tr }, mm, motionAt(mm, f, fps)), hits: hitFrames(x, { poses: tr, ft: m.ft, beats: beat }, mm, fps) }); shots = this.shotsFor(subjectFrom([part(e, raw, m), ...(q ? [part(q.e, q.track, m2)] : [])], fps, start + total, 130), cam, start, total, seed, !!q); }
         if (q) { m.duo.mate = q.e.data.id; m2.duo.mate = e.data.id; delete m2.hand; } back(!!q);
-        if (!anim) { const scene = JSON.parse(JSON.stringify(L.scene3d)); const put = [[e.data.id, m]]; if (q) { put.push([q.e.data.id, m2]); mateOut(); } await motionCanvas(app, L, scene, put, hide); return; }
+        if (!anim) { const scene = JSON.parse(JSON.stringify(L.scene3d)); delete scene.shots; if (shots) { scene.camFree = scene.camera; scene.shots = shots; } const put = [[e.data.id, m]]; if (q) { put.push([q.e.data.id, m2]); mateOut(); } await motionCanvas(app, L, scene, put, hide); return; }
         e.data.motion = m; e.data.hidden = false; if (q) { q.e._preview = false; q.e.data.motion = m2; q.e.data.hidden = false; q.e._mt = null; q.e._mkey = motionKey(q.e); if (q.ready) keepTrack(q.e._mkey, { file: m2.file, poses: q.ready, ft: m.ft }); else q.e._mkey = null; }
         // what was fitted for the preview is what plays
         if (raw) { e._mkey = motionKey(e); e._mt = null; if (done) keepTrack(e._mkey, { file: m.file, poses: done, ft: m.ft }); else e._mkey = null; }
         const a = app.doc.anim, end = m.start + motionLen(m, a.fps); if (end > a.length) a.length = end;
+        if (shots) { const s = L.scene3d; if (!(s.shots || []).length) s.camFree = JSON.parse(JSON.stringify(s.camera)); s.shots = [...(s.shots || []).filter((x) => x.f < start || x.f >= end), ...shots].sort((x, y) => x.f - y.f); L._sc = null; }
         if (hide !== !!L.private) this.setPrivate(L, hide, true);
         L.visible = true; app.doc.playhead = m.start;
         this.commit('Motion: ' + m.title, snap); app.changed(); this.panelRefresh(); app.timeline.build(); app.timeline.scrollIntoView();
@@ -3534,7 +3670,7 @@ export function tool3d(app) {
       };
       dialog({ title: `Motion library (${man.length} motions)`, docked: true, body: h('div', {}, h('p', { class: 'hint' }, anim ? 'Add a motion and it plays on the timeline like a video to draw over.' : 'Play a motion as an animation to draw over, or stop on a frame and keep the pose.'), tabs, list, player, switchRow('Hide it from the time-lapse', hide, (v) => { hide = v; store.prefs.set('motionPrivate', v); }), switchRow('Keep arms out of the body', store.prefs.get('armsOut', true), (v) => { store.prefs.set('armsOut', v); ready = null; if (track) { show(); prepare(); } }), h('button', { class: 'link-btn', onclick: async () => { const L2 = await import('./learn/learn.js'); L2.creditsDialog(); } }, 'Where the motions come from')), actions: [
         { label: 'Cancel', onClick: () => { back(); this.redraw(1); if (backTo) app.setTool(backTo); } },
-        { label: 'Keep pose', onClick: () => { if (!bvh || !track) { toast('Pick a motion first'); return false; } stop(); show(); closed = true; e._preview = false; delete e.data.motion; if (duo) { mate.e._preview = false; delete mate.e.data.motion; } this.syncGizmo(); this.commit(cur ? 'Pose from ' + cur.title : 'Motion', snap); this.redraw(1); if (anim) app.timeline.refresh(); } },
+        { label: 'Keep pose', onClick: () => { if (!bvh || !track) { toast('Pick a motion first'); return false; } stop(); show(); closed = true; if (L._shot && !anim) L.scene3d.camera = { ...L._shot }; L._shotPrev = false; L._shot = null; e._preview = false; delete e.data.motion; if (duo) { mate.e._preview = false; delete mate.e.data.motion; } this.syncGizmo(); this.commit(cur ? 'Pose from ' + cur.title : 'Motion', snap); this.redraw(1); if (anim) app.timeline.refresh(); } },
         { label: anim ? 'Add to timeline' : 'Play in an animation', primary: true, onClick: toTimeline },
       ], onClose: () => { if (!closed) { back(); this.redraw(1); } } });
     },
@@ -3571,8 +3707,9 @@ export function tool3d(app) {
     // a change to a clip as one undo step (from the timeline too, whatever tool is in use)
     editMotion(L, id, label, fn, before = JSON.stringify(L.scene3d)) {
       const o = L.scene3d.objects.find((x) => x.id === id); if (!o) return;
-      const o2 = o.motion && o.motion.duo && L.scene3d.objects.find((x) => x.id === o.motion.duo.mate), two = o2 && o2.motion && o2.motion.duo; // a partner goes along
+      const m9 = o.motion; const o2 = o.motion && o.motion.duo && L.scene3d.objects.find((x) => x.id === o.motion.duo.mate), two = o2 && o2.motion && o2.motion.duo; // a partner goes along
       if (o.motion) { o.motion = { ...o.motion }; fn(o.motion, o); if (two) { if (!o.motion) { fn(o2.motion, o2); const e2 = runtimes.get(L) && runtimes.get(L).objs.get(o2.id); if (e2) { e2._mkey = null; syncObject(e2); } } else { o2.motion = { ...o2.motion }; for (const k of DUO_SAME) if (o.motion[k] === undefined) delete o2.motion[k]; else o2.motion[k] = o.motion[k]; } } if (o.motion) { const a = app.doc.anim, end = o.motion.start + motionLen(o.motion, a.fps); if (end > a.length) a.length = end; } }
+      if (m9 && o.motion && (L.scene3d.shots || []).length && o.motion.start !== m9.start) { const n9 = m9.start + motionLen(m9, app.doc.anim.fps), by = o.motion.start - m9.start; L.scene3d.shots = L.scene3d.shots.map((q) => (q.f >= m9.start && q.f < n9 ? { ...q, f: q.f + by } : q)).sort((x, y) => x.f - y.f); L._sc = null; } // its shots go along
       const after = JSON.stringify(L.scene3d); if (after !== before) { u3d(L).redo.length = 0; app.history.push(this.cmd3d(L, label, before, after, true)); }
       L._mf = null; app.changed(); app.timeline.build(); app.requestRender(); if (this.layer() === L && !this.off) { this.panelRefresh(); this.redraw(1); }
     },

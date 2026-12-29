@@ -315,7 +315,10 @@ textarea.text-in { min-height: 90px; resize: vertical; }
   position: absolute; left: calc(8px + var(--safe-l)); right: calc(8px + var(--safe-r)); bottom: calc(8px + var(--safe-b)); height: 192px;
   border-radius: var(--radius); display: flex; flex-direction: column; overflow: hidden; transition: opacity 0.2s, height 0.2s;
 }
-#timeline.collapsed { height: 52px; }
+#timeline.collapsed { height: 52px; left: 50%; right: auto; transform: translateX(-50%); max-width: calc(100vw - 24px); border-radius: 26px; }
+#timeline.collapsed .tl-head > :not(.keep) { display: none; }
+.tl-shot { position: absolute; top: 2px; bottom: 2px; border: 0; border-radius: 5px; background: #c2571f; color: #fff; font-size: 11px; font-weight: 700; text-align: left; padding: 0 6px; overflow: hidden; }
+.tl-shot:nth-child(even) { background: #9a3f6b; }
 #timeline.collapsed .tl-body { display: none; }
 .tl-head { display: flex; align-items: center; gap: 4px; padding: 6px 8px; overflow-x: auto; scrollbar-width: none; flex-shrink: 0; }
 .tl-head::-webkit-scrollbar { display: none; }
@@ -532,10 +535,11 @@ kbd { background: var(--fill-1); border-radius: 4px; padding: 1px 6px; font-size
 .lib3d-item { padding: 11px 12px; border-radius: 12px; background: var(--fill-1); text-align: left; font-size: 14px; }
 .lib3d-item.on { background: var(--accent); color: var(--on-accent); }
 /* 3D: the ＋ Models button sits just above the tool bar */
-#btn-3d-models { position: absolute; bottom: calc(74px + var(--safe-b)); left: 50%; transform: translateX(-50%); border-radius: 999px; padding: 0 18px; min-height: 40px; font-size: 14px; font-weight: 600; z-index: 6; }
+/* above the bottom bar, whether that has one row of buttons or two (--ctx-h: its height, three3d.js) */
+#btn-3d-models { position: absolute; bottom: calc(24px + var(--ctx-h, 50px) + var(--safe-b)); left: 50%; transform: translateX(-50%); border-radius: 999px; padding: 0 18px; min-height: 40px; font-size: 14px; font-weight: 600; z-index: 6; }
 /* animations: above the 3D bar, which sits above the timeline */
-body.mode-animate #btn-3d-models { bottom: calc(262px + var(--safe-b)); }
-body.mode-animate.tl-collapsed #btn-3d-models { bottom: calc(122px + var(--safe-b)); }
+body.mode-animate #btn-3d-models { bottom: calc(218px + var(--ctx-h, 50px) + var(--safe-b)); }
+body.mode-animate.tl-collapsed #btn-3d-models { bottom: calc(78px + var(--ctx-h, 50px) + var(--safe-b)); }
 /* 3D property panel */
 .p3d .lib3d-grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
 .p3d .lib3d-item { padding: 9px 10px; font-size: 13px; }
@@ -1057,11 +1061,11 @@ body.right-handed .tab3d { border-left: 1px solid var(--glass-edge); border-righ
 .p3d-move { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin: 6px 0 10px; }
 .p3d-move .lib3d-item { padding: 10px 4px; }
 /* the 3D camera's axis pad (red left/right, green up/down, blue forward/back, ball orbit) */
-#campad3d { position: absolute; right: 14px; bottom: calc(74px + var(--safe-b)); width: 112px; padding: 6px 6px 4px; border-radius: 16px; z-index: 6; touch-action: none; user-select: none; -webkit-user-select: none; }
+#campad3d { position: absolute; right: 14px; bottom: calc(24px + var(--ctx-h, 50px) + var(--safe-b)); width: 112px; padding: 6px 6px 4px; border-radius: 16px; z-index: 6; touch-action: none; user-select: none; -webkit-user-select: none; }
 #campad3d svg { display: block; width: 100px; height: 100px; touch-action: none; }
 /* animations: above the timeline, not over its buttons */
-body.mode-animate #campad3d { bottom: calc(210px + var(--safe-b)); }
-body.mode-animate.tl-collapsed #campad3d { bottom: calc(70px + var(--safe-b)); }
+body.mode-animate #campad3d { bottom: calc(218px + var(--ctx-h, 50px) + var(--safe-b)); }
+body.mode-animate.tl-collapsed #campad3d { bottom: calc(78px + var(--ctx-h, 50px) + var(--safe-b)); }
 #campad3d .campad-label { text-align: center; font-size: 11px; font-weight: 600; opacity: 0.7; }
 /* floating shade & hue sliders (colour panel ▸ sliders button) */
 .cs-wrap { display: flex; flex-direction: column; gap: 12px; padding: 4px 2px 6px; }
@@ -1155,7 +1159,17 @@ body.border-eraser .ico.tool[data-tool="eraser"] { box-shadow: inset 0 0 0 2px #
 .link-btn { background: none; border: 0; color: var(--muted); font-size: 12px; text-decoration: underline; padding: 6px 12px; }
 .mocap-tabs .pill.on { background: var(--accent); color: #fff; }
 .mocap-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 5px; max-height: 34vh; overflow-y: auto; }
-.mocap-item { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 9px; background: rgba(255,255,255,0.06); text-align: left; font-size: 13px; }
+.mocap-item { display: flex; align-items: stretch; border-radius: 9px; background: rgba(255,255,255,0.06); font-size: 13px; min-width: 0; }
+.mocap-go { flex: 1; min-width: 0; display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 8px 2px 8px 10px; border: 0; background: none; color: inherit; text-align: left; font: inherit; }
+.mocap-star { flex: none; width: 34px; border: 0; background: none; color: var(--muted); font-size: 17px; }
+.mocap-star.on, .pose-star.on { color: #ffc83d; }
+.pose-tile { position: relative; display: grid; min-width: 0; }
+.pose-star { position: absolute; top: 0; right: 0; width: 38px; height: 38px; border: 0; background: none; color: #8a8a94; font-size: 20px; text-shadow: 0 0 3px rgba(0,0,0,0.5); }
+.shot-list { display: flex; gap: 5px; overflow-x: auto; margin: 8px 0; padding-bottom: 4px; }
+.shot-list .small-btn { flex: none; white-space: nowrap; }
+.shot-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; margin: 8px 0; }
+.shot-f { display: grid; gap: 2px; font-size: 12px; color: var(--muted); min-width: 0; }
+.shot-f select { width: 100%; min-width: 0; }
 .mocap-item small { color: var(--muted); flex: none; max-width: 52%; text-align: right; }
 .mocap-item.on { background: var(--accent); color: #fff; }
 .mocap-item.on small { color: #fff; }
