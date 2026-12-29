@@ -1329,10 +1329,38 @@ function travel(out, spots, src, legB, fig, ft) {
   const ease = (v) => v.map((_, i) => (i ? ((v[i - 1] || v[i]) + 2 * v[i] + (v[i + 1] ?? v[i])) / 4 : 0)), ex = ease(vx), ez = ease(vz);
   let x = 0, z = 0; out.forEach((p, i) => { x += ex[i]; z += ez[i]; p.$path = [x, z]; });
 }
+const MEET = ['handL', 'handR', 'elbowL', 'elbowR', 'shoulderL', 'shoulderR'];
+// How far each of the two steps in (or out) so that hands meet as recorded, although the figures'
+// arms are longer or shorter than the performers' (in the first one's units; r = size of the second)
+export function duoMeet(duo, figA, trackA, figB, trackB, r = 1) {
+  const t = duo.touch; if (!t || !trackA[t.k] || !trackB[t.k]) return [0, 0];
+  const at = (fig, p, j, z) => { const g = {}; lowest(fig, p, g); return [(g.at[j].x + p.$path[0] * fig.H) * z, (g.at[j].z + p.$path[1] * fig.H) * z]; };
+  const a = at(figA, trackA[t.k], t.a, 1), b = at(figB, trackB[t.k], t.b, r), lim = 0.12 * figA.H, f = [0, 1].map((c) => (b[c] - a[c] - t.v[c]) / 2), l = Math.hypot(...f);
+  return l > lim ? f.map((v) => v * lim / l) : f;
+}
+// Two performers recorded together: how to turn the pair so both are seen (one left, one right,
+// facing you where they face the same way), the common scale and the middle of where they go.
+export function duoFrame(a, b, figA, figB) {
+  const read = (bvh, fig) => { const at = [], all = [], side = new T.Vector3(); let leg = 1; for (let k = 0; k < bvh.frames.length; k += 3) retargetBVH(bvh, k, fig, { raw: true, where: (p, l) => { leg = l; at.push(p('pelvis')); all.push(Object.fromEntries(MEET.map((j) => [j, p(j)]))); }, head: (v) => { v.y = 0; if (v.length() > 1e-6) side.add(v.normalize()); } }); return { at, all, side: side.divideScalar(at.length), s: fig.world.hipL.distanceTo(fig.world.footL) / (leg || 1) }; };
+  const A = read(a, figA), B = read(b, figB), n = Math.min(A.at.length, B.at.length), d = new T.Vector3(), Y = new T.Vector3(0, 1, 0), s = (A.s + B.s) / 2;
+  let c2 = 0, s2 = 0; for (let k = 0; k < n; k++) { const g = B.at[k].clone().sub(A.at[k]), t = 2 * Math.atan2(g.z, g.x), l = Math.hypot(g.x, g.z); d.add(g); c2 += l * Math.cos(t); s2 += l * Math.sin(t); }
+  let yaw = Math.atan2(s2, c2) / 2; if (d.x * Math.cos(yaw) + d.z * Math.sin(yaw) < 0) yaw += Math.PI; // (the line between them, also when they change sides)
+  if (A.side.clone().add(B.side).applyAxisAngle(Y, yaw).x < -0.8) yaw += Math.PI;
+  const x = [], z = []; for (const p of [...A.at, ...B.at]) { const q = p.clone().applyAxisAngle(Y, yaw); x.push(q.x * s); z.push(q.z * s); }
+  // the moment a hand of one is closest to the other: there they should really touch
+  let near = Infinity, touch = null;
+  for (let k = 0; k < n; k++) for (const [p, q, flip] of [[A.all[k], B.all[k], false], [B.all[k], A.all[k], true]]) for (const i of ['handL', 'handR']) for (const j of MEET) {
+    if (!p[i] || !q[j]) continue; const l = p[i].distanceTo(q[j]); if (l >= near) continue;
+    near = l; const v = (flip ? p[i].clone().sub(q[j]) : q[j].clone().sub(p[i])).applyAxisAngle(Y, yaw).multiplyScalar(s); touch = { k: k * 3, a: flip ? j : i, b: flip ? i : j, v: [v.x, v.z] };
+  }
+  if (near * s > 0.28 * figA.H) touch = null;
+  return { yaw, s, touch, mid: [(Math.min(...x) + Math.max(...x)) / 2, (Math.min(...z) + Math.max(...z)) / 2] };
+}
 function* trackSteps(bvh, fig, opt) {
   const n = bvh.frames.length, out = [], src = []; let legB = 1;
   // the clip faces you: turned as a whole by the way the performer mostly faces
-  { const l = new T.Vector3(), m = mapBVH(bvh); if (m.hipL && m.hipR) { for (let i = 0; i < 9; i++) retargetBVH(bvh, Math.round((n - 1) * i / 8), fig, { ...opt, raw: true, head: (v) => { v.y = 0; if (v.length() > 1e-6) l.add(v.normalize()); } }); if (l.length() > 2) opt = { ...opt, faceQ: new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(l.z, l.x)) }; } }
+  if (opt.duo) opt = { ...opt, faceQ: new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), opt.duo.yaw) };
+  else { const l = new T.Vector3(), m = mapBVH(bvh); if (m.hipL && m.hipR) { for (let i = 0; i < 9; i++) retargetBVH(bvh, Math.round((n - 1) * i / 8), fig, { ...opt, raw: true, head: (v) => { v.y = 0; if (v.length() > 1e-6) l.add(v.normalize()); } }); if (l.length() > 2) opt = { ...opt, faceQ: new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(l.z, l.x)) }; } }
   for (let k = 0; k < n; k++) { out.push(retargetBVH(bvh, k, fig, { ...opt, raw: true, where: (at, leg) => { legB = leg; const s = {}; for (const j of ['pelvis', ...TOUCH]) s[j] = at(j); src.push(s); } })); if (k % 4 === 3) yield; }
   const palm = fig.palmRoll, sig = Math.max(1, 0.07 / (bvh.frameTime || 1 / 30)), W = Math.ceil(sig * 2.5), g = Array.from({ length: 2 * W + 1 }, (_, i) => Math.exp(-0.5 * ((i - W) / sig) ** 2));
   const smooth = (f, s = 1) => Array.from({ length: n }, (_, k) => { let a = 0, b = 0; for (let i = -W; i <= W; i++) { const t = Math.max(0, Math.min(n - 1, k + i)), w = g[i + W] ** s; a += w * f(t); b += w; } return a / b; });
@@ -1378,6 +1406,10 @@ function* trackSteps(bvh, fig, opt) {
   steady(out, bvh.frameTime || 1 / 30); yield;
   const low = [], spots = []; for (let k = 0; k < n; k++) { const got = {}; low.push(lowest(fig, out[k], got)); spots.push(got.at); if (k % 8 === 7) yield; }
   travel(out, spots, src, legB, fig, bvh.frameTime || 1 / 30);
+  if (opt.duo) { // two people: where they really were, so they stay at the recorded distance
+    const S = opt.duo.s / fig.H, off = [0, 1].map((c) => smooth((k) => src[k].pelvis[c ? 'z' : 'x'] * S - out[k].$path[c], 0.2));
+    out.forEach((p, k) => { p.$path = [p.$path[0] + off[0][k], p.$path[1] + off[1][k]]; });
+  }
   // the floor: where the figure stands for most of the clip; never sunk into it
   const base = [...low].sort((a, b) => a - b)[Math.floor(n * 0.15)], sink = low.map((l) => Math.max(0, base - l)), up = smooth((k) => Math.max(sink[Math.max(0, k - 1)], sink[k], sink[Math.min(n - 1, k + 1)]), 3);
   out.forEach((p, k) => { p.$root = [0, ((p.$root || [0, 0, 0])[1]) - base + Math.max(up[k], 0), 0]; });

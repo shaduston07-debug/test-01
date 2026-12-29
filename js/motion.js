@@ -17,6 +17,7 @@ export function recorded(m, u) {
   return a + Math.max(0, x - t[a]) / (t[b] - t[a] || 1);
 }
 // how many timeline frames a clip lasts
+export const DUO_SAME = ['start', 'from', 'to', 'speed', 'repeat']; // what two partners share
 export const motionLen = (m, fps) => Math.max(1, Math.round((motionSpan(m).total * m.ft * fps) / (m.speed || 1)));
 // What is shown on timeline frame f: the place in the recording (with a fraction, so slow motion
 // stays smooth), and while a repeat starts also the place it comes from (`prev`) and how far it
