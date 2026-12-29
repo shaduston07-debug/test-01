@@ -348,6 +348,7 @@ const COLOR_TABS = [
   ['triangle', 'Triangle', '<circle cx="12" cy="12" r="9"/><path d="M12 6.5 17 15H7z"/>'],
   ['square', 'Classic', '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 15h16"/>'],
   ['values', 'Value', '<path d="M5 8h14M5 12h14M5 16h14"/><circle cx="9" cy="8" r="1.6" fill="currentColor"/><circle cx="15" cy="12" r="1.6" fill="currentColor"/><circle cx="11" cy="16" r="1.6" fill="currentColor"/>'],
+  ['harmony', 'Harmony', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="5.5" r="2" fill="currentColor"/><circle cx="6.4" cy="15.3" r="2"/><circle cx="17.6" cy="15.3" r="2"/>'],
   ['palettes', 'Palettes', '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>'],
 ];
 // Color panel: Triangle (hue ring + SV triangle), Classic square, Values, Palettes —
@@ -462,7 +463,7 @@ export function openColor(app, anchor, target = null) {
   // ── triangle ──
   const TS = 280, R = TS / 2 - 2, RI = R - 24, RT = RI - 5;
   let tri = null;
-  const buildTriangle = (shape = 'triangle') => {
+  const buildTriangle = (shape = 'triangle', extra = null) => {
     const c = h('canvas', { class: 'color-tri', width: TS * 2, height: TS * 2 });
     // inner square (Ring + square mode): saturation left → right, brightness bottom → top
     const SQ = (RI - 6) * Math.SQRT1_2, sq = { x0: TS / 2 - SQ, y0: TS / 2 - SQ, w: SQ * 2 };
@@ -503,6 +504,7 @@ export function openColor(app, anchor, target = null) {
         x.lineWidth = 2; x.strokeStyle = 'rgba(255,255,255,0.35)'; x.strokeRect(X + 1, Y + 1, Wd - 2, Wd - 2);
         marker(TS / 2 + Math.cos(a0) * mr0, TS / 2 + Math.sin(a0) * mr0);
         marker(sq.x0 + s * sq.w, sq.y0 + (1 - v) * sq.w);
+        if (extra) extra(x, { TS, R, RI });
         return;
       }
       const V = verts();
@@ -707,7 +709,75 @@ export function openColor(app, anchor, target = null) {
   };
   body.insertBefore(quick, tabsEl);
 
-  const builders = { ring: () => buildTriangle('square'), triangle: () => buildTriangle('triangle'), square: buildSquare, values: buildValues, palettes: buildPalettes };
+  // ── harmony: colours that go with the current one (complementary, triadic…), the same hue
+  // family in other values / saturations, and a 70 / 25 / 5 mood · support · accent split ──
+  const HARMONIES = [
+    ['comp', 'Complementary', [180]], ['split', 'Split comp.', [150, 210]], ['analog', 'Analogous', [-30, 30]],
+    ['triad', 'Triadic', [120, 240]], ['tetrad', 'Square', [90, 180, 270]], ['rect', 'Rectangle', [60, 180, 240]],
+    ['temp', 'Warm / cool', null], ['mono', 'Same hue', []],
+  ];
+  // warm / cool: the same colour pulled towards orange (warm) and towards blue (cool), and the
+  // complement on the other side of the temperature (temperature contrast)
+  const towards = (h0, goal, amt) => { let d = ((goal - h0 + 540) % 360) - 180; return (h0 + Math.sign(d) * Math.min(Math.abs(d), amt) + 360) % 360; };
+  const harmonyHues = (k) => {
+    const H = HARMONIES.find((x) => x[0] === k) || HARMONIES[0];
+    if (H[0] === 'temp') { const warm = hh < 75 || hh > 290; return [towards(hh, 30, 28), towards(hh, 215, 28), towards((hh + 180) % 360, warm ? 215 : 30, 20)]; }
+    return H[2].map((o) => (hh + o + 360) % 360);
+  };
+  const buildHarmony = () => {
+    let kind = store.prefs.get('colorHarmony', 'comp');
+    const sw = (c, big, label) => { const b = swatchBtn(c); b.className = 'harm-sw' + (big ? ' main' : '') + (c.toLowerCase() === hex().toLowerCase() ? ' on' : ''); if (label) b.title = label; return b; };
+    const chips = h('div', { class: 'harm-kinds' }), row = h('div', { class: 'harm-row' }), fam = h('div', { class: 'harm-fam' }), split = h('div', { class: 'harm-split' }), note = h('p', { class: 'hint harm-note' });
+    const colorsOf = () => harmonyHues(kind).map((hu) => rgbToHex(...hsvToRgb(hu, s, v)));
+    const disc = buildTriangle('square', (x, { TS, R, RI }) => {
+      // the harmony colours as smaller rings on the hue ring, joined to the current one
+      const mr = (R + RI) / 2, pt = (hu) => { const a = (hu - 90) * Math.PI / 180; return [(TS / 2 + Math.cos(a) * mr) * 2, (TS / 2 + Math.sin(a) * mr) * 2]; };
+      const hs = harmonyHues(kind); if (!hs.length) return;
+      x.save(); x.lineWidth = 2; x.strokeStyle = 'rgba(255,255,255,0.55)'; x.setLineDash([6, 6]);
+      x.beginPath(); const p0 = pt(hh); x.moveTo(...p0); for (const hu of hs) x.lineTo(...pt(hu)); x.closePath(); x.stroke(); x.restore();
+      for (const hu of hs) { const [px, py] = pt(hu); x.beginPath(); x.arc(px, py, 11, 0, Math.PI * 2); x.fillStyle = rgbToHex(...hsvToRgb(hu, 1, 1)); x.fill(); x.lineWidth = 4; x.strokeStyle = '#fff'; x.stroke(); }
+    });
+    const NOTES = {
+      comp: 'Opposite on the wheel: the strongest contrast. Use one as the mood colour and the other as a small accent.',
+      split: 'The two colours beside the opposite one: contrast, but softer than complementary.',
+      analog: 'Neighbours on the wheel: calm and unified. Add a little of the opposite colour as an accent.',
+      triad: 'Three evenly spaced colours: lively. Let one lead and keep the others small or duller.',
+      tetrad: 'Four evenly spaced colours: rich. Let one lead; mute the rest.',
+      rect: 'Two complementary pairs: lots of variety. Let one colour lead.',
+      temp: 'Temperature contrast: the same colour warmer and cooler, and a complement of the opposite temperature. Warm light, cool shadows (or the other way round).',
+      mono: 'One hue family: only value (lighter / darker) and saturation (brighter / duller) change.',
+    };
+    const render = () => {
+      chips.innerHTML = '';
+      for (const [k, l] of HARMONIES) chips.append(h('button', { class: 'pill' + (k === kind ? ' primary' : ''), onclick: () => { kind = k; store.prefs.set('colorHarmony', k); render(); disc.draw(); } }, l));
+      const cs = colorsOf();
+      row.innerHTML = ''; row.append(sw(hex(), true, 'Current colour'), ...cs.map((c) => sw(c)));
+      // same hue family: different values, different saturations
+      fam.innerHTML = '';
+      const vals = [0.18, 0.32, 0.46, 0.6, 0.74, 0.88, 1].map((vv) => rgbToHex(...hsvToRgb(hh, s, vv)));
+      const sats = [0.08, 0.22, 0.38, 0.54, 0.7, 0.85, 1].map((ss) => rgbToHex(...hsvToRgb(hh, ss, v)));
+      fam.append(h('div', { class: 'col-sec' }, h('span', null, 'Same hue family')),
+        h('div', { class: 'harm-line' }, h('small', {}, 'Darker'), h('div', { class: 'harm-shades' }, ...vals.map((c) => sw(c))), h('small', {}, 'Lighter')),
+        h('div', { class: 'harm-line' }, h('small', {}, 'Duller'), h('div', { class: 'harm-shades' }, ...sats.map((c) => sw(c))), h('small', {}, 'Brighter')));
+      // 70 / 25 / 5: mood (the current colour), support (a quieter harmony colour), accent (the
+      // most contrasting one, kept bright) — "don't make every colour important"
+      const gap = (hu) => Math.abs(((hu - hh + 540) % 360) - 180); // hue distance from the current colour
+      const far = cs.length ? harmonyHues(kind).reduce((b, hu) => (gap(hu) > gap(b) ? hu : b)) : (hh + 180) % 360;
+      const supHue = cs.length > 1 ? harmonyHues(kind).find((hu) => hu !== far) : kind === 'mono' ? hh : towards(hh, far, 25);
+      const support = rgbToHex(...hsvToRgb(supHue, s * 0.55, clamp(v * 0.9 + 0.05, 0, 1)));
+      const accent = rgbToHex(...hsvToRgb(far, Math.max(s, 0.85), Math.max(v, 0.85)));
+      const seg = (c, pct, lbl) => h('button', { class: 'harm-seg', style: { background: c, flex: pct }, title: `${lbl}: ${c}`, onclick: () => setFromHex(c) }, h('span', {}, `${pct}%`));
+      split.innerHTML = '';
+      split.append(h('div', { class: 'col-sec' }, h('span', null, '70 / 25 / 5 — mood · support · accent')),
+        h('div', { class: 'harm-bar' }, seg(hex(), 70, 'Mood'), seg(support, 25, 'Support'), seg(accent, 5, 'Accent')),
+        h('div', { class: 'harm-actions' }, h('button', { class: 'pill', onclick: () => { const pal = addPalette(HARMONIES.find((x) => x[0] === kind)[1] + ' · ' + hex().toUpperCase(), [hex(), ...cs, support, accent, ...vals.filter((_, i) => i % 2 === 0)]); toast(`Saved as the palette “${pal.name}”`); } }, '＋ Save as palette')));
+      note.textContent = NOTES[kind] || '';
+    };
+    const el = h('div', { class: 'harmony' }, disc.el, chips, row, note, fam, split);
+    let last = '';
+    return { el, draw: () => { disc.draw(); const k = kind + hex(); if (k !== last) { last = k; render(); } } };
+  };
+  const builders = { ring: () => buildTriangle('square'), triangle: () => buildTriangle('triangle'), square: buildSquare, values: buildValues, palettes: buildPalettes, harmony: buildHarmony };
   let cur = null;
   const renderTab = () => {
     tabsEl.innerHTML = '';

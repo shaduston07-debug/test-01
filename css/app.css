@@ -1108,3 +1108,22 @@ body.mode-animate.tl-collapsed #campad3d { bottom: calc(70px + var(--safe-b)); }
 
 /* border eraser on: the eraser button shows it */
 body.border-eraser .ico.tool[data-tool="eraser"] { box-shadow: inset 0 0 0 2px #ff9f0a; border-radius: 50%; }
+
+/* colour harmony tab */
+.harmony { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.harm-kinds { display: flex; flex-wrap: wrap; gap: 5px; justify-content: center; }
+.harm-kinds .pill { padding: 4px 10px; font-size: 12px; }
+.harm-row { display: flex; gap: 8px; justify-content: center; }
+.harm-sw { width: 40px; height: 40px; border-radius: 10px; border: 2px solid rgba(255,255,255,0.15); }
+.harm-sw.main { width: 52px; height: 52px; border-radius: 12px; }
+.harm-sw.on { border-color: #fff; }
+.harm-note { margin: 0; text-align: center; }
+.harm-fam, .harm-split { width: 100%; }
+.harm-line { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
+.harm-line small { width: 48px; font-size: 10px; opacity: 0.6; text-align: center; }
+.harm-shades { display: flex; flex: 1; gap: 3px; }
+.harm-shades .harm-sw { flex: 1; width: auto; height: 28px; border-radius: 6px; }
+.harm-bar { display: flex; height: 38px; border-radius: 10px; overflow: hidden; gap: 2px; }
+.harm-seg { display: flex; align-items: flex-end; justify-content: center; min-width: 22px; padding-bottom: 3px; }
+.harm-seg span { font-size: 10px; font-weight: 700; color: #fff; text-shadow: 0 0 3px rgba(0,0,0,0.8); }
+.harm-actions { display: flex; justify-content: flex-end; margin-top: 6px; }
