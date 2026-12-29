@@ -912,6 +912,16 @@ export function autoRigHumanoid(node, opt = {}) {
         // fingers modelled as their own pieces (thumb / index / middle / ring / pinky): three joints
         // each along the piece, so hand poses (Clip Studio's included) bend them
         if (['thumb', 'index', 'middle', 'ring', 'pinky'].every((f) => has(f + S)) && J['hand' + S]) {
+          // some models name their fingers in the wrong order: the index is the one next to the thumb,
+          // the others follow across the hand (wrong names twisted the whole palm round)
+          const four = ['index', 'middle', 'ring', 'pinky'], mids = Object.fromEntries(['thumb', ...four].map((f) => [f, new T.Vector3(...mid(groups.get(f + S)))]));
+          let across = null; for (const a of four) for (const b of four) { const d = mids[b].clone().sub(mids[a]); if (!across || d.length() > across.length()) across = d; }
+          const c0 = four.reduce((v, f) => v.add(mids[f]), new T.Vector3()).multiplyScalar(0.25); across.normalize(); if (mids.thumb.clone().sub(c0).dot(across) > 0) across.negate();
+          const order = [...four].sort((a, b) => mids[a].dot(across) - mids[b].dot(across));
+          if (order.some((f, i) => f !== four[i])) {
+            const old = order.map((f) => groups.get(f + S)), ren = Object.fromEntries(order.map((f, i) => [f + S, four[i] + S]));
+            four.forEach((f, i) => groups.set(f + S, old[i])); for (const fv of fingV) if (fv) for (let i = 0; i < fv.length; i++) if (ren[fv[i]]) fv[i] = ren[fv[i]];
+          }
           const W0 = new T.Vector3(...J['hand' + S]);
           for (const fn of ['thumb', 'index', 'middle', 'ring', 'pinky']) {
             const arr = groups.get(fn + S), k = arr.length / 3, mu = mid(arr), C = [0, 0, 0, 0, 0, 0, 0, 0, 0];

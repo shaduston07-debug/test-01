@@ -6,6 +6,7 @@
 // are merged into one mesh per material, so even big scenes stay a handful of draw calls.
 let T = null;
 export function setThree(t) { T = t; }
+import { contacts } from './touch.js';
 
 const D = Math.PI / 180;
 
@@ -395,6 +396,41 @@ export function poseFromDegrees(def) {
     out[k] = new T.Quaternion().setFromEuler(new T.Euler(v[0] * D, v[1] * D, v[2] * D)).toArray();
   }
   return out;
+}
+// A closed hand on a model with its own fingers: the general fist's thumb would stick up, because every
+// model's thumb starts at another angle. It is laid across the fingers instead, found from where this
+// model's own index and middle finger are (fist: over their middle parts, grip: over their ends).
+const THUMB_SHAPES = { Fist: 0, Point: 1, Peace: 2, Grip: 0 };
+let thumbRef = null;
+export function tuckThumbs(fig, pose) {
+  if (!fig || !fig.imported || fig.planarHands || !fig.world) return pose;
+  thumbRef ||= Object.fromEntries(Object.keys(THUMB_SHAPES).flatMap((n) => ['L', 'R'].map((S) => [n + S, poseFromDegrees(handPose(n, S))])));
+  const same = (a, b) => a && b && Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]) > 0.99995, W = fig.world, memo = fig.thumbs ||= {};
+  for (const S of ['L', 'R']) {
+    if (![1, 2, 3].every((i) => ['thumb', 'index', 'middle', 'ring', 'pinky'].every((f) => W[f + S + i])) || !W['hand' + S]) continue;
+    const shape = Object.keys(THUMB_SHAPES).find((n) => ['thumb', 'index', 'middle', 'ring'].every((f) => [1, 2].every((i) => same(pose[f + S + i], thumbRef[n + S][f + S + i])))); if (!shape) continue;
+    const t = memo[shape + S] ||= thumbOver(fig, S, shape); if (t) Object.assign(pose, JSON.parse(JSON.stringify(t)));
+  }
+  return pose;
+}
+function thumbOver(fig, S, shape) {
+  const W = fig.world, ref = thumbRef[shape + S], q = (k) => new T.Quaternion(...(ref[k] || [0, 0, 0, 1])), sub = (a, b) => W[a].clone().sub(W[b]), v = () => new T.Vector3();
+  const thick = W['index' + S + '1'].distanceTo(W['pinky' + S + '1']) / 3, names = ['index', 'middle', 'ring', 'pinky'].slice(THUMB_SHAPES[shape]);
+  // where a finger's middle part (fist) or end (grip) is, and the side of it away from the palm
+  const spot = (f) => {
+    const q1 = q(f + S + 1), q2 = q1.clone().multiply(q(f + S + 2)), q3 = q2.clone().multiply(q(f + S + 3)), P1 = W[f + S + 1].clone(), P2 = P1.clone().add(sub(f + S + 2, f + S + 1).applyQuaternion(q1)), l3 = sub(f + S + 3, f + S + 2), P3 = P2.clone().add(l3.clone().applyQuaternion(q2)), P4 = P3.clone().add(l3.clone().multiplyScalar(0.8).applyQuaternion(q3));
+    const [a, b] = shape === 'Grip' ? [P3, P4] : [P2, P3], c = v().add(P1).add(P2).add(P3).add(P4).multiplyScalar(0.25), m = a.clone().lerp(b, shape === 'Grip' ? 0.35 : 0.5), ax = b.clone().sub(a).normalize(), out = m.clone().sub(c); out.addScaledVector(ax, -out.dot(ax)); out.z = 0; out.normalize();
+    return { m, out, at: m.clone().addScaledVector(out, thick * 1.02) };
+  };
+  const A = spot(names[0]), B = spot(names[1] || names[0]), T1 = W['thumb' + S + '1'], d1 = sub('thumb' + S + '2', 'thumb' + S + '1'), d2 = sub('thumb' + S + '3', 'thumb' + S + '2'), l1 = d1.length(), l2 = d2.length();
+  const cross = B.at.clone().sub(A.at); if (names.length < 2) return null; const goal = A.at.clone().addScaledVector(cross, -0.25);
+  const dir = goal.clone().sub(T1), D = Math.max(Math.abs(l1 - l2) * 1.05, Math.min(dir.length(), (l1 + l2) * 0.985)); dir.normalize();
+  // the knuckle of the thumb stands out to the front and away from the palm
+  const pole = A.out.clone().multiplyScalar(0.8).add(cross.clone().normalize().multiplyScalar(-1)); pole.addScaledVector(dir, -pole.dot(dir)).normalize();
+  const c = Math.max(-1, Math.min(1, (l1 * l1 + D * D - l2 * l2) / (2 * l1 * D))), T2 = T1.clone().addScaledVector(dir, c * l1).addScaledVector(pole, Math.sqrt(1 - c * c) * l1), T3 = T1.clone().addScaledVector(dir, D);
+  const aim = (d, q0, to) => new T.Quaternion().setFromUnitVectors(d.clone().applyQuaternion(q0).normalize(), to.clone().normalize()).multiply(q0);
+  const q1 = aim(d1, new T.Quaternion(), T2.clone().sub(T1)), q2 = aim(d2, q1, T3.clone().sub(T2)), end = B.at.clone().addScaledVector(cross, 0.35).sub(T3), q3 = aim(d2, q2, end.length() > 1e-6 ? end : cross);
+  return { ['thumb' + S + '1']: q1.toArray(), ['thumb' + S + '2']: q1.clone().invert().multiply(q2).toArray(), ['thumb' + S + '3']: q2.clone().invert().multiply(q3).toArray() };
 }
 // apply a stored pose to a joint map; joints without a value get the rest pose
 export function applyPose(joints, pose, rest = HUMAN_REST, H = 1.7) {
@@ -1189,6 +1225,7 @@ export function retargetBVH(bvh, frameIndex, fig, opt = {}) {
   }
   // a recording without fingers: a natural hand (or the grip / fist the motion needs), not a flat one
   for (const S of ['L', 'R']) if (!map['index' + S + 2]) Object.assign(pose, poseFromDegrees(handPose((opt.hands || {})[S] || opt.hand || 'Relaxed', S, !!fig.planarHands)));
+  tuckThumbs(fig, pose);
   if (opt.where) opt.where((j) => (map[j] ? P(map[j], cur) : null), rest.get(map.hipL || map.pelvis).p.distanceTo(rest.get(map.footL || map.pelvis).p));
   fig.palmRoll = palm; if (opt.head) opt.head(P(map.hipL, cur).sub(P(map.hipR, cur)));
   if (opt.raw) return pose;
@@ -1211,7 +1248,7 @@ export function lowest(fig, pose, got) {
     else if (FLESH[n]) lo = Math.min(lo, at[n].y - FLESH[n] * H);
   }
   for (const S of ['L', 'R']) for (const f of ['index', 'middle', 'ring', 'thumb']) if (at[f + S + 3] && at[f + S + 2]) lo = Math.min(lo, at[f + S + 3].y + (at[f + S + 3].y - at[f + S + 2].y) * 1.1 - 0.005 * H, at[f + S + 2].y - 0.007 * H);
-  if (got) got.at = at;
+  if (got) { got.at = at; got.q = q; }
   return lo / H;
 }
 // A whole recording at once. One frame alone can't tell which way a nearly straight arm or leg is
@@ -1288,6 +1325,29 @@ export function duoMeet(duo, figA, trackA, figB, trackB, r = 1) {
 }
 // how tall a recorded performer is: head to hips to foot, in the recording's own units
 export function bvhHeight(bvh) { const up = (re) => { let j = bvh.joints.find((x) => re.test(x.name)), l = 0; for (; j && j.parent; j = j.parent) l += Math.hypot(...j.offset); return l; }; return up(/head$/i) + up(/left_?foot$/i) || 1; }
+// joints of a posed figure in its own space: where they are and how they are turned
+export const jointsOf = (fig, pose) => { const g = {}; lowest(fig, pose, g); return g; };
+// Who touches whom in a two-person recording, frame by frame (touch.js), turned like the pair is
+const SEEN = ['pelvis', 'chest', 'neck', 'head', ...['L', 'R'].flatMap((S) => ['shoulder', 'elbow', 'hand', 'hip', 'knee', 'foot', 'toe'].map((j) => j + S).concat('middle' + S + '1'))];
+export function* duoContacts(a, b, fig, yaw) {
+  const n = Math.min(a.frames.length, b.frames.length), at = [], opt = { raw: true, faceQ: new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), yaw) };
+  for (let k = 0; k < n; k++) { at.push([a, b].map((v) => { const o = {}; retargetBVH(v, k, fig, { ...opt, where: (p) => { for (const j of SEEN) { const x = p(j); if (x) o[j] = x; } } }); return o; })); if (k % 6 === 5) yield; }
+  yield; return contacts(n, (k) => at[k], [a, b].map((v) => bvhHeight(v) / 0.88));
+}
+// runs one of these step by step without holding up the screen (null when `stopped`)
+export async function inSlices(it, stopped = () => false) {
+  let t0 = performance.now(); for (;;) { const r = it.next(); if (r.done) return r.value; if (performance.now() - t0 > 10) { await new Promise((ok) => setTimeout(ok, 0)); if (stopped()) return null; t0 = performance.now(); } }
+}
+// How a figure's hand sits compared with a palm-down hand (thumb to the front): the turn, about the
+// forearm, from that hand to this one. Things to hold are made for the palm-down hand.
+export function handTurn(fig, S) {
+  const h = fig.world['hand' + S], el = fig.world['elbow' + S], a = fig.world['index' + S + '1'], b = fig.world['pinky' + S + '1'] || fig.world['ring' + S + '1'], th = fig.world['thumb' + S + '3'] || fig.world['thumb' + S + '2']; if (!h || !el) return new T.Quaternion();
+  const ax = h.clone().sub(el).normalize(), out = a && b ? a.clone().sub(b) : th ? th.clone().sub(h) : null; if (!out) return new T.Quaternion();
+  out.addScaledVector(ax, -out.dot(ax)); const fwd = new T.Vector3(0, 0, 1); fwd.addScaledVector(ax, -fwd.dot(ax)).normalize(); if (out.length() < 0.004 * fig.H) return new T.Quaternion();
+  return new T.Quaternion().setFromAxisAngle(ax, Math.atan2(fwd.clone().cross(out).dot(ax), fwd.dot(out)));
+}
+// which way a blade points out of the closed hand (hand's own frame): out at the thumb, leaning to the fingers
+export const bladeAxis = (fig, S) => new T.Vector3(S === 'L' ? 1 : -1, 0, 0).multiplyScalar(Math.sin(0.35)).add(new T.Vector3(0, 0, Math.cos(0.35))).applyQuaternion(handTurn(fig, S));
 // Two performers recorded together: how to turn the pair so both are seen (one left, one right,
 // facing you where they face the same way), the common scale and the middle of where they go.
 export function duoFrame(a, b, figA, figB, opt = {}) {

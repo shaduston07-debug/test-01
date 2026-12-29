@@ -14,6 +14,7 @@ import * as C from './creatures.js';
 import * as WD from './world3d.js';
 import * as MH from './mhbody.js';
 import * as AC from './armclear.js';
+import * as TC from './touch.js';
 import * as AS from './assets3d.js';
 import * as SH from './shots.js';
 import { hooks as motionHooks, motionLayers, motionEnd, motionLen, motionAt, motionSpan, recorded, DUO_SAME } from './motion.js';
@@ -26,7 +27,7 @@ async function three() {
   if (!T) { T = await import('../vendor/three.bundle.js'); M.setThree(T); A.setThree(T); MH.setThree(T); M.setSculptor(async (b, c) => {
     try { return await MH.buildHumanGLB(b, c); } catch (e) { console.warn('figure model unavailable, using the base mesh', e); }
     try { return await MH.buildHumanMH(b, c); } catch (e) { console.warn('realistic body unavailable, sculpting one', e); return A.sculptHuman(b, c); }
-  }); C.setThree(T); WD.setThree(T); AC.setThree(T); }
+  }); C.setThree(T); WD.setThree(T); AC.setThree(T); TC.setThree(T); }
   return T;
 }
 
@@ -522,7 +523,7 @@ async function reconcile(layer, rt) {
       e.data = o; try { e.fig.reshape(bodyOf(o)); } catch (err) { console.warn('reshape', err); } syncObject(e); continue;
     }
     const heavy = diff.length > 0;
-    if (!o || heavy) { rt.scene.remove(e.node); rt.objs.delete(id); }
+    if (!o || heavy) { e.node.removeFromParent(); rt.objs.delete(id); }
     else { e.data = o; syncObject(e); }
   }
   for (const o of layer.scene3d.objects) if (!rt.objs.has(o.id)) { try { await buildObject(layer, rt, o); } catch (err) { console.warn('rebuild', err); } }
@@ -567,17 +568,21 @@ function syncObject(e) {
   else if (e.joints) applyPose({ joints: e.joints }, o);
 }
 
+// the figure's thickness, measured from its mesh at rest (kept until its body changes)
+function measured(e) {
+  const key = JSON.stringify(Object.entries(e.data).filter(([k]) => !NOT_BODY.has(k)));
+  if (e.fig.bodyKey !== key) {
+    M.applyPose(e.joints, {}, e.fig.rest || M.HUMAN_REST, e.fig.H); if (e.fig.drive) e.fig.drive();
+    e.fig.bodyShape = AC.measureBody(e.node, e.joints, e.fig.H); e.fig.bodyKey = key; syncObject(e);
+  }
+  return e.fig.bodyShape;
+}
 // A pose just applied to a figure: arms and hands that ended up inside its body are moved out to the
 // surface (switch: Keep arms out of the body). The joints are set; returns the joints that changed.
 function armsOut(e) {
   if (e.rig !== 'human' || !e.fig || !store.prefs.get('armsOut', true)) return null;
   try {
-    const key = JSON.stringify({ ...e.data, pose: 0, pos: 0, quat: 0, hand: 0, name: 0, color: 0 });
-    if (e.fig.bodyKey !== key) {
-      M.applyPose(e.joints, {}, e.fig.rest || M.HUMAN_REST, e.fig.H); if (e.fig.drive) e.fig.drive();
-      e.fig.bodyShape = AC.measureBody(e.node, e.joints, e.fig.H); e.fig.bodyKey = key;
-    }
-    syncObject(e);
+    measured(e); syncObject(e);
     const r = AC.clearArms(e.node, e.joints, e.fig.bodyShape, e.fig.H);
     for (const S of ['L', 'R']) if (r.set['hand' + S]) { const j = e.joints['hand' + S]; j.quaternion.copy(M.limitWrist(j.quaternion, S, e.fig)); r.set['hand' + S] = j.quaternion.toArray(); }
     if (e.fig.drive) e.fig.drive();
@@ -1298,16 +1303,66 @@ async function mocapBVH(file) {
 }
 const NOT_BODY = new Set(['pos', 'quat', 'scale', 'pose', 'name', 'hidden', 'opacity', 'outlineK', 'motion', 'color', 'hand']);
 const motionKey = (e, m = e.data.motion) => m.file + '|' + (m.duo ? m.duo.yaw.toFixed(4) + ',' + m.duo.s.toFixed(5) + '|' : '') + store.prefs.get('armsOut', true) + '|' + JSON.stringify(Object.entries(e.data).filter(([k]) => !NOT_BODY.has(k)));
-function keepTrack(key, t) { motionTracks.delete(key); motionTracks.set(key, t); while (motionTracks.size > 8) motionTracks.delete(motionTracks.keys().next().value); return t; }
+let trackNo = 0;
+function keepTrack(key, t) { t.id = ++trackNo; motionTracks.delete(key); motionTracks.set(key, t); while (motionTracks.size > 12) motionTracks.delete(motionTracks.keys().next().value); return t; }
 function motionRefresh() {
   const app = APP, d = app && app.doc; if (!d) return;
   for (const L of motionLayers(d)) L._mf = null;
   app.requestRender();
 }
+// ── two people: hands (and kicks) land where they landed in the recording ──
+// a weapon in a figure's hand, however its hands were modelled (a sword leans towards the fingers)
+function gripIn(fig, side, grip) {
+  const g = WD.gripTransform(side, grip, fig.H * 0.105), q = M.handTurn(fig, side); if (grip === 'shield' || grip === 'rifle') { g.pos = new T.Vector3(...g.pos).applyQuaternion(q).toArray(); g.quat = q.multiply(new T.Quaternion(...g.quat)).toArray(); return g; }
+  const lean = new T.Quaternion().setFromUnitVectors(new T.Vector3(0, 0, 1), M.bladeAxis(fig, side).applyQuaternion(q.clone().invert()));
+  return { pos: new T.Vector3(...g.pos).applyQuaternion(q).toArray(), quat: q.multiply(lean).multiply(new T.Quaternion(...g.quat)).toArray() };
+}
+const realSize = (e) => (e.data.scale || 1) * ((e.fig && e.fig.hk) || 1);
+const touchCache = new Map();
+async function touchesOf(fa, fb, a, b, fig, yaw, stopped) {
+  const key = fa + '|' + fb + '|' + yaw.toFixed(4); if (touchCache.has(key)) return touchCache.get(key);
+  const C = await M.inSlices(M.duoContacts(a, b, fig, yaw), stopped); if (!C) return null;
+  touchCache.set(key, C); if (touchCache.size > 6) touchCache.delete(touchCache.keys().next().value); return C;
+}
+const asPair = (e, track, place) => ({ fig: e.fig, track, place, z: realSize(e), shape: measured(e) });
+// both tracks fitted to each other: new tracks [a, b] (null when stopped)
+async function fitPair(C, ea, ta, pa, eb, tb, pb, ft, heads, stopped, grip) {
+  const figs = [asPair(ea, ta.map((p) => ({ ...p })), pa), asPair(eb, tb.map((p) => ({ ...p })), pb)];
+  if (heads && !(await M.inSlices(TC.fitHeads(C, figs, M.jointsOf, M.limitWrist, ft), stopped))) return null;
+  if (!(await M.inSlices(TC.fit(C, figs, M.jointsOf, M.limitWrist, ft), stopped))) return null;
+  if (grip) for (const f of figs) if (!(await M.inSlices(TC.hilt(f, M.jointsOf, M.bladeAxis, M.limitWrist, ft), stopped))) return null;
+  return figs.map((f) => f.track);
+}
+const partnerOf = (e) => { const d = e.data.motion && e.data.motion.duo, x = d && d.mate && e._rt && e._rt.objs.get(d.mate); return x && x.fig && x.rig === 'human' && !x._preview && x.data.motion && x.data.motion.duo && x.data.motion.duo.mate === e.data.id ? x : null; };
+// where the partner stands now, in the first one's frame (metres), or null when the two were taken apart
+function apart(e, x) {
+  const a = e.data, b = x.data, d = a.pos.map((v, i) => b.pos[i] - v); if (Math.abs(a.quat.reduce((s, v, i) => s + v * b.quat[i], 0)) < 0.9995 || Math.abs(d[1]) > 0.02 || Math.hypot(d[0], d[2]) > 0.2 * e.fig.H * realSize(e)) return null;
+  return new T.Vector3(...d).applyQuaternion(new T.Quaternion(...a.quat).invert());
+}
+const pairSig = (e, x) => { const d = apart(e, x), z = realSize(e) / realSize(x); return !d ? 'apart' : [z.toFixed(4), d.x.toFixed(3), d.z.toFixed(3), ...e.data.motion.duo.place, ...x.data.motion.duo.place, x._mt ? x._mt.id : 0].join(); };
+// (again) after one of the two changed: from the unfitted tracks, for both at once
+async function joinPair(e, x, stopped) {
+  const a = e._mt, b = x._mt, sig = pairSig(e, x); a.pair = sig; b.pair = pairSig(x, e); const off = () => stopped() || e._mt !== a || x._mt !== b || a.pair !== sig;
+  let ta = a.raw, tb = b.raw; const d = apart(e, x);
+  if (d) {
+    const [va, vb] = [await mocapBVH(a.file), await mocapBVH(b.file)], C = await touchesOf(a.file, b.file, va, vb, e.fig, e.data.motion.duo.yaw, off); if (!C || off()) return;
+    const pa = e.data.motion.duo.place, pb = x.data.motion.duo.place, k = x.fig.H * realSize(x), r = await fitPair(C, e, ta, pa, x, tb, [pb[0] - d.x / k, pb[1] - d.z / k], a.ft, e.data.motion.duo.heads, off, e.data.motion.hand === 'Grip'); if (!r || off()) return; [ta, tb] = r; a.poses = ta; b.poses = tb; motionRefresh();
+  }
+  for (const [y, t, tr] of [[e, a, ta], [x, b, tb]]) { const r = await settleTrack(y, tr, off); if (off()) return; t.poses = r || tr; }
+  motionRefresh();
+}
 // the clip fitted to this figure; `wait` false: what is there now (it is made ready meanwhile)
 function motionTrack(e) {
   const m = e.data.motion, key = motionKey(e), t = motionTracks.get(key);
-  if (t) { e._mt = t; return t; }
+  if (t) {
+    e._mt = t; const x = t.raw && partnerOf(e);
+    if (x && x._mt && x._mt.raw && motionTracks.get(motionKey(x)) === x._mt) {
+      const sig = pairSig(e, x);
+      if (t.fitted) { t.fitted = false; t.pair = sig; } // (fitted while it was chosen)
+      else if (t.pair !== sig && x._mt.pair !== pairSig(x, e)) { t.pair = sig; x._mt.pair = pairSig(x, e); clearTimeout(e._ptimer); e._mready = x._mready = new Promise((done) => { e._ptimer = setTimeout(() => joinPair(e, x, () => !e.data.motion || !x.data.motion).catch((err) => console.warn('pair', err)).finally(done), t.poses === t.raw ? 0 : 350); }); }
+    }
+    return t;
+  }
   if (e._mkey !== key) {
     e._mkey = key; clearTimeout(e._mtimer);
     const old = e._mt && e._mt.file === m.file ? e._mt : null; e._mt = old;
@@ -1316,7 +1371,8 @@ function motionTrack(e) {
       try {
         const bvh = await mocapBVH(m.file); if (e._mkey !== key || !e.data.motion) return;
         const poses = await M.bvhTrackAsync(bvh, e.fig, { hand: m.hand, noFeet: !!m.noFeet, duo: m.duo }, () => e._mkey !== key || !e.data.motion); if (!poses) return;
-        const n = keepTrack(key, { file: m.file, poses, ft: bvh.frameTime }); e._mt = n; motionRefresh();
+        const n = keepTrack(key, { file: m.file, poses, ft: bvh.frameTime, ...(m.duo ? { raw: poses } : {}) }); e._mt = n; motionRefresh();
+        if (partnerOf(e)) return; // (the arms are sorted out together with the other figure's)
         const r = await settleTrack(e, n.poses, () => e._mkey !== key || !e.data.motion); if (r) { n.poses = r; motionRefresh(); }
       } catch (err) { console.warn('motion', err); toast('This motion could not be loaded: ' + err.message, 4000); }
       finally { done(); }
@@ -1397,7 +1453,7 @@ function turnPose(p, a) {
 function applyMotions(layer, doc, rt, frame) {
   if (doc.mode !== 'animate') return;
   for (const e of rt.objs.values()) {
-    const m = e.data.motion; if (!m || !e.fig || e.rig !== 'human' || e._preview) continue;
+    const m = e.data.motion; if (!m || !e.fig || e.rig !== 'human' || e._preview) continue; e._rt = rt;
     const t = motionTrack(e); if (!t) continue;
     e.data.pose = clipPose(t, m, motionAt(m, frame, doc.anim.fps)); syncObject(e);
   }
@@ -1476,7 +1532,7 @@ motionHooks.prepare3d = async (doc) => {
   for (const L of motionLayers(doc)) {
     if (!L.visible) continue;
     const rt = (await render3D(L, doc, 1));
-    for (const e of rt.objs.values()) if (e.data.motion && e.fig) { motionTrack(e); if (e._mready) await e._mready; }
+    for (const e of rt.objs.values()) if (e.data.motion && e.fig) { e._rt = rt; motionTrack(e); if (e._mready) await e._mready; }
     L._mf = null;
   }
 };
@@ -3320,7 +3376,7 @@ export function tool3d(app) {
       let mirror = !!store.prefs.get('cspMirror', false), last = null;
       const keepHands = () => Object.fromEntries(Object.entries(e.data.pose || {}).filter(([k]) => /^(thumb|index|middle|ring|pinky)[LR]\d$/.test(k)));
       // each item knows how to make its pose; thumbnails show it on this very figure
-      const make = (it) => (it.def ? { ...(e.rig === 'human' ? keepHands() : {}), ...M.poseFromDegrees(e.fig && e.fig.planarHands ? M.planarizeHands(it.def) : it.def) } : it.pose ? JSON.parse(JSON.stringify(it.pose)) : it.csp ? M.retargetCSP(it.csp, e.fig) : it.still ? stillPose(it.still, stills, e.fig) : {});
+      const make = (it) => (it.def ? M.tuckThumbs(e.rig === 'human' ? e.fig : null, { ...(e.rig === 'human' ? keepHands() : {}), ...M.poseFromDegrees(e.fig && e.fig.planarHands ? M.planarizeHands(it.def) : it.def) }) : it.pose ? JSON.parse(JSON.stringify(it.pose)) : it.csp ? M.retargetCSP(it.csp, e.fig) : it.still ? stillPose(it.still, stills, e.fig) : {});
       const put = (it) => { try { const ps = make(it); if (it.sp && it.sp.hand) e.data.hand = JSON.parse(JSON.stringify(it.sp.hand)); e.data.pose = mirror && e.rig === 'human' ? M.mirrorStored(ps) : ps; settlePose(e); this.redraw(this.previewScale()); last = it; } catch (err) { console.error(err); toast('Could not apply that pose: ' + err.message, 4000); } };
       const thumbOf = (key, it) => () => {
         const k = 'pose:' + e.data.id + ':' + key; if (thumbMem.has(k)) return thumbMem.get(k);
@@ -3448,7 +3504,7 @@ export function tool3d(app) {
         const x = ent(), pose = { ...x.data.pose };
         for (const s of sides()) {
           for (const k of Object.keys(pose)) if (/^(thumb|index|middle|ring|pinky)[LR]\d$/.test(k) && k.includes(s)) delete pose[k];
-          if (name !== 'Relaxed') Object.assign(pose, M.poseFromDegrees(M.handPose(name, s, !!(x.fig && x.fig.planarHands))));
+          if (name !== 'Relaxed') Object.assign(pose, M.poseFromDegrees(M.handPose(name, s, !!(x.fig && x.fig.planarHands)))), M.tuckThumbs(x.fig, pose);
           (x.data.hand ||= {})[s] = { pad: null, f: {} };
         }
         x.data.pose = pose; syncObject(x); draw(); refresh();
@@ -3497,7 +3553,7 @@ export function tool3d(app) {
     resetCamera() { const L = this.layer(); if (!L) return; const s = L.scene3d, b = this.snapshot(); s.camera = JSON.parse(JSON.stringify(s.camHome || defaultScene().camera)); s.followPersp = false; this.commit('Original camera', b); this.redraw(1); this.panelRefresh && this.panelRefresh(); },
     async rebuild(e) {
       const L = this.layer(), rt = runtimes.get(L);
-      rt.scene.remove(e.node);
+      e.node.removeFromParent();
       e.node.traverse((m) => { if (m.isMesh && m.geometry && !m.userData.outline && m.userData.objId === e.data.id) m.geometry.dispose(); });
       await buildObject(L, rt, e.data);
       attachAll(rt);
@@ -3531,7 +3587,7 @@ export function tool3d(app) {
       const L = L0 || (app.tool === '3d' && this.layer()) || motionLayers(d)[0] || layers3D(d)[0]; if (!L || !L.scene3d.objects.length) { toast('Add a figure or a motion first (＋ Motion)', 3000); return; }
       try { await SH.loadMoves(); } catch (e) { toast(e.message); return; }
       const rt = await render3D(L, d, 1); app.timeline.stop();
-      for (const e of rt.objs.values()) if (e.data.motion && e.fig) { motionTrack(e); if (e._mready) await e._mready; }
+      for (const e of rt.objs.values()) if (e.data.motion && e.fig) { e._rt = rt; motionTrack(e); if (e._mready) await e._mready; }
       const list = () => L.scene3d.shots || [], box = h('div', {}), len = () => Math.max(d.anim.length, motionEnd(d)); let seed = 1 + Math.floor(Math.random() * 900);
       const goTo = (f) => { app.timeline.setFrame(clamp(f, 0, d.anim.length - 1)); L._mf = null; app.requestRender(); draw(); };
       const make = (what) => { const S = subjectOf(L, d, rt); if (!S) { toast('One moment, the motion is loading'); return; } seed++; const two = L.scene3d.objects.filter((o) => o.motion && o.motion.duo).length > 1; this.editShots(L, 'Camera shots', () => this.shotsFor(S, what, 0, len(), seed, two)); goTo(0); app.timeline.play(); };
@@ -3572,7 +3628,7 @@ export function tool3d(app) {
       let cur = null, bvh = null, track = null, ready = null, k = 0, timer = 0, busy = false, closed = false, go = false;
       // the partner in a two-person motion: another figure of this layer, a copy of this one, a
       // mannequin or a saved / downloaded model. `mateSel` says which, `swap` who plays which part
-      let mate = null, duo = null, swap = false, turned = false;
+      let raw0 = null, mate = null, duo = null, swap = false, turned = false;
       const near = (x) => x !== e && x.rig === 'human' && x.fig && !x.data.hidden, others = () => [...runtimes.get(L).objs.values()].filter((x) => near(x) && !(mate && mate.made && mate.e === x));
       const stored = await store.listAssets().catch(() => []), presets = stored.filter((a) => a.kind === 'preset' && a.obj), models = stored.filter((a) => a.kind === 'model' && a.bytes && (AS.modelRigged(a) || a.autorig));
       const firstName = (e.data.modelId && L.models.get(e.data.modelId)?.name) || e.data.name || '';
@@ -3606,10 +3662,26 @@ export function tool3d(app) {
         mate = { e: x, made, files, old: JSON.stringify({ pos: x.data.pos, quat: x.data.quat, pose: x.data.pose }), fits: {}, track: null, ready: null }; x._preview = true;
         x.data.pos = e.data.pos.slice(); x.data.quat = e.data.quat.slice();
       };
-      const gone = (id, files = []) => { for (const k of files) L.models.delete(k); const rt = runtimes.get(L), x = rt.objs.get(id); if (x) { rt.scene.remove(x.node); rt.objs.delete(id); } L.scene3d.objects = L.scene3d.objects.filter((o) => o.id !== id); };
-      const mateOut = () => { const q = mate; mate = null; duo = null; if (!q) return; q.e._preview = false; if (q.made) gone(q.e.data.id, q.files); else { Object.assign(q.e.data, JSON.parse(q.old)); syncObject(q.e); } };
+      const gone = (id, files = []) => { for (const k of files) L.models.delete(k); const rt = runtimes.get(L), x = rt.objs.get(id); if (x) { x.node.removeFromParent(); rt.objs.delete(id); } L.scene3d.objects = L.scene3d.objects.filter((o) => o.id !== id); };
+      // fists in a fight, hands closed round the hilt in a sword fight
+      const holds = (m) => m.hand || (m.group === 'Two people: fights' ? 'Fist' : m.group === SWORDS ? 'Grip' : undefined), SWORDS = 'Two people: sword fights';
+      // swords for a sword fight: one in each right hand (a figure that holds something keeps that)
+      let blades = [], bladeSel = store.prefs.get('mocapSwords', 'fit');
+      let bladeRun = 0;
+      const bladesOut = () => { bladeRun++; for (const id of blades) gone(id); blades = []; };
+      const bladesIn = async () => {
+        bladesOut(); if (!cur || cur.group !== SWORDS || !mate || bladeSel === 'none') return; const run = bladeRun, rt = runtimes.get(L), kind = bladeSel === 'fit' ? (/^sword|^struck|^cut down|^pushed|^low dodge/i.test(cur.title) ? 'katana' : 'longsword') : bladeSel;
+        for (const x of [e, mate.e]) {
+          if (L.scene3d.objects.some((o) => o.attach && o.attach.to === x.data.id && (o.attach.side === 'R' || o.attach.part === 'handR'))) continue;
+          const o = { id: uid(), kind: 'weapon', weapon: kind, name: WD.WEAPONS[kind].label, scale: +(x.fig.H / 1.72).toPrecision(4), color: '#cccccc', attach: { to: x.data.id, side: 'R' }, ...gripIn(x.fig, 'R', WD.WEAPONS[kind].grip) };
+          L.scene3d.objects.push(o); blades.push(o.id); await buildObject(L, rt, o);
+          if (run !== bladeRun) { gone(o.id); return; } // another choice came in meanwhile
+        }
+        attachAll(rt);
+      };
+      const mateOut = () => { bladesOut(); const q = mate; mate = null; duo = null; if (!q) return; q.e._preview = false; if (q.made) gone(q.e.data.id, q.files); else { Object.assign(q.e.data, JSON.parse(q.old)); syncObject(q.e); } };
       // each figure's share of the frame of the pair: scale and middle in its own heights
-      const share = (x) => { const k = (e.data.scale || 1) / (x.data.scale || 1), g = x === e ? -1 : 1, f = duo.meet || [0, 0]; return { yaw: duo.yaw, s: duo.s * k, place: [(duo.mid[0] + g * f[0]) * k / x.fig.H, (duo.mid[1] + g * f[1]) * k / x.fig.H] }; };
+      const share = (x) => { const k = realSize(e) / realSize(x), g = x === e ? -1 : 1, f = duo.meet || [0, 0]; return { yaw: duo.yaw, s: duo.s * k, place: [(duo.mid[0] + g * f[0]) * k / x.fig.H, (duo.mid[1] + g * f[1]) * k / x.fig.H], ...(cur && cur.heads ? { heads: 1 } : {}) }; };
       const fits = {}; // what is played: the poses with the path over the floor worked out for them
       const HARD = new Set(['Fighting', 'Acrobatics & parkour', 'Jumping', 'Sports']); let punch = false, beat = null;
       // the clip as it would go on the timeline; the slider and `k` run over its own length
@@ -3656,21 +3728,28 @@ export function tool3d(app) {
         try {
           let v = await mocapBVH(m.file), v2 = m.duo && await mocapBVH(m.duo); if (off()) return;
           if (m.duo) {
-            duo = null; await mateIn(); if (off()) { if (closed) mateOut(); return; }
+            duo = null; await mateIn(); if (!off()) await bladesIn(); if (off()) { if (closed) mateOut(); return; }
             // the taller figure gets the taller performer's part; "Swap parts" turns that round
-            const size = (x) => x.fig.H * (x.data.scale || 1), by = size(mate.e) / size(e), was = m.tall ? (m.tall === 'a' ? 0.9 : 1.1) : M.bvhHeight(v2) / M.bvhHeight(v);
+            const size = (x) => x.fig.H * realSize(x), by = size(mate.e) / size(e), was = m.tall ? (m.tall === 'a' ? 0.9 : 1.1) : M.bvhHeight(v2) / M.bvhHeight(v);
             turned = swap !== ((by > 1.03 && was < 0.97) || (by < 0.97 && was > 1.03)); if (turned) [v, v2] = [v2, v];
           }
           bvh = v;
           if (m.duo) {
             mate.track = mate.ready = null; mate.bvh = v2; duo = M.duoFrame(v, v2, e.fig, mate.e.fig, { heads: !!m.heads });
-            const w = await M.bvhTrackAsync(v2, mate.e.fig, { duo: share(mate.e) }, off); if (!w || off()) return; mate.track = w;
+            const w = await M.bvhTrackAsync(v2, mate.e.fig, { hand: holds(m), duo: share(mate.e) }, off); if (!w || off()) return; mate.track = mate.raw = w;
           }
-          const had = m.duo ? null : motionTracks.get(motionKey(e, m)), t = had ? had.poses : await M.bvhTrackAsync(bvh, e.fig, { hand: m.hand, noFeet: !!m.noFeet, duo: m.duo ? share(e) : null }, off); if (!t || off()) return;
-          track = t; if (m.duo) duo.meet = M.duoMeet(duo, e.fig, t, mate.e.fig, mate.track, (mate.e.data.scale || 1) / (e.data.scale || 1)); if (had) ready = t; beat = beatsOf(e, had || { poses: t, ft: bvh.frameTime }); punch = !m.duo && !!m.dyn && HARD.has(m.group); if (m.duo) { const b2 = beatsOf(mate.e, { poses: mate.track, ft: bvh.frameTime }); beat = { from: Math.min(beat.from, b2.from), to: Math.max(beat.to, b2.to), tm: null }; } punchRow.style.display = goRow.style.display = m.duo ? 'none' : ''; punchRow.querySelector('.switch').classList.toggle('on', punch);
+          const had = m.duo ? null : motionTracks.get(motionKey(e, m)), t = had ? had.poses : await M.bvhTrackAsync(bvh, e.fig, { hand: holds(m), noFeet: !!m.noFeet, duo: m.duo ? share(e) : null }, off); if (!t || off()) return;
+          track = raw0 = t;
+          if (m.duo) {
+            const C = await touchesOf(...(turned ? [m.duo, m.file] : [m.file, m.duo]), v, v2, e.fig, duo.yaw, off); if (!C || off()) return; const at0 = (x) => share(x).place;
+            if (!m.heads) duo.meet = TC.stepIn(C, [asPair(e, t, at0(e)), asPair(mate.e, mate.raw, at0(mate.e))], M.jointsOf);
+            duo.meet ||= M.duoMeet(duo, e.fig, t, mate.e.fig, mate.track, realSize(mate.e) / realSize(e));
+            const r = await fitPair(C, e, t, at0(e), mate.e, mate.raw, at0(mate.e), v.frameTime, m.heads, off, holds(m) === 'Grip'); if (!r || off()) return; [track, mate.track] = r;
+          }
+          if (had) ready = t; beat = beatsOf(e, had || { poses: raw0, ft: bvh.frameTime }); punch = !m.duo && !!m.dyn && HARD.has(m.group); if (m.duo) { const b2 = beatsOf(mate.e, { poses: mate.raw, ft: bvh.frameTime }); beat = { from: Math.min(beat.from, b2.from), to: Math.max(beat.to, b2.to), tm: null }; } punchRow.style.display = goRow.style.display = m.duo ? 'none' : ''; punchRow.querySelector('.switch').classList.toggle('on', punch);
         } catch (err) { console.warn('motion', err); toast('Could not load this motion: ' + err.message, 4000); return; }
         go = false; if (!m.duo) go = pathOf({ poses: track }, cut()).size < 1.3; goRow.querySelector('.switch').classList.toggle('on', go);
-        mateRow.style.display = m.duo ? '' : 'none'; if (m.duo) mateMenu();
+        mateRow.style.display = m.duo ? '' : 'none'; bladeRow.style.display = m.group === SWORDS ? '' : 'none'; if (m.duo) mateMenu();
         k = 0; player.style.display = ''; title.textContent = m.title; show();
         // plays as soon as the arms are sorted out, which is a moment; a slow device starts without
         if (!ready) await Promise.race([prepare(), new Promise((r) => setTimeout(r, 900))]); if (!off() && !timer) { show(); play(); }
@@ -3706,22 +3785,25 @@ export function tool3d(app) {
       const again = async (fn) => { if (!cur || !cur.duo || changing) return; changing = true; mateRow.classList.add('busy'); stop(); fn(); try { await pick(cur); } finally { changing = false; mateRow.classList.remove('busy'); } }; let changing = false;
       mateSelect.onchange = () => again(() => { mateOut(); mateSel = mateSelect.value; if (!mateSel.startsWith('o:')) store.prefs.set('mocapMate', mateSel); });
       const mateRow = h('div', { class: 'mocap-ctl mocap-mate', style: { display: 'none' } }, h('span', {}, 'Second figure'), mateSelect, h('button', { class: 'small-btn', title: 'The two figures trade parts', onclick: () => again(() => { swap = !swap; }) }, '⇄ Swap parts'));
-      const player = h('div', { class: 'mocap-player', style: { display: 'none' } }, title, slider, h('div', { class: 'mocap-ctl' }, playBtn, speed, label), mateRow, camRow, punchRow, goRow);
+      const bladeSelect = h('select', { class: 'text-in', title: 'What they fight with', style: { flex: 1 } }, ...[['fit', 'Swords that suit the fight'], ['katana', 'Katana'], ['longsword', 'Longsword'], ['energysword', 'Energy sword'], ['none', 'Empty hands']].map(([v, t]) => h('option', { value: v, selected: v === bladeSel }, t)));
+      bladeSelect.onchange = async () => { bladeSel = bladeSelect.value; store.prefs.set('mocapSwords', bladeSel); try { await bladesIn(); } catch (err) { console.warn('swords', err); } show(); };
+      const bladeRow = h('div', { class: 'mocap-ctl', style: { display: 'none' } }, h('span', {}, 'Weapons'), bladeSelect);
+      const player = h('div', { class: 'mocap-player', style: { display: 'none' } }, title, slider, h('div', { class: 'mocap-ctl' }, playBtn, speed, label), mateRow, bladeRow, camRow, punchRow, goRow);
       renderList();
       let hide = store.prefs.get('motionPrivate', true);
       const back = (keepMate = false) => { stop(); closed = true; L._shotPrev = false; L._shot = null; e._preview = false; if (!keepMate) mateOut(); const s0 = JSON.parse(snap); e.data.pose = s0.objects.find((x) => x.id === e.data.id)?.pose || {}; syncObject(e); };
-      const clip = (start) => ({ file: duo && turned ? cur.duo : cur.file, title: cur.title, start, ...cut(), speed: +speed.value || 1, n: bvh.frames.length, ...(cur.hand ? { hand: cur.hand } : {}), ...(cur.noFeet ? { noFeet: true } : {}) });
+      const clip = (start) => ({ file: duo && turned ? cur.duo : cur.file, title: cur.title, start, ...cut(), speed: +speed.value || 1, n: bvh.frames.length, ...(holds(cur) ? { hand: holds(cur) } : {}), ...(cur.noFeet ? { noFeet: true } : {}) });
       const toTimeline = async () => {
         if (!cur || !bvh || !track) { toast(cur ? 'One moment, the motion is loading' : 'Pick a motion first'); return false; }
         const done = ready, raw = track, q = duo ? mate : null, start = !anim ? 0 : e.data.motion ? e.data.motion.start : app.doc.playhead, m = clip(start), m2 = q ? { ...m, file: turned ? cur.file : cur.duo, duo: share(q.e) } : null;
         // the shots, timed for the timeline they go on
         const fps = anim ? app.doc.anim.fps : 24, total = motionLen(m, fps); let shots = null;
         if (cam !== 'mine' && SH.moves.size) { const part = (x, tr, mm) => ({ e: x, pose: (f) => clipPose({ poses: tr }, mm, motionAt(mm, f, fps)), hits: hitFrames(x, { poses: tr, ft: m.ft, beats: beat }, mm, fps) }); shots = this.shotsFor(subjectFrom([part(e, raw, m), ...(q ? [part(q.e, q.track, m2)] : [])], fps, start + total, 130), cam, start, total, seed, !!q); }
-        if (q) { m.duo.mate = q.e.data.id; m2.duo.mate = e.data.id; delete m2.hand; } back(!!q);
+        if (q) { m.duo.mate = q.e.data.id; m2.duo.mate = e.data.id; } back(!!q);
         if (!anim) { const scene = JSON.parse(JSON.stringify(L.scene3d)); delete scene.shots; if (shots) { scene.camFree = scene.camera; scene.shots = shots; } const put = [[e.data.id, m]], lent = q && q.made ? q.files.map((k) => [k, L.models.get(k)]) : []; if (q) { put.push([q.e.data.id, m2]); mateOut(); } for (const [k, f] of lent) L.models.set(k, f); try { await motionCanvas(app, L, scene, put, hide); } finally { for (const [k] of lent) L.models.delete(k); } return; }
-        e.data.motion = m; e.data.hidden = false; if (q) { q.e._preview = false; q.e.data.motion = m2; q.e.data.hidden = false; q.e._mt = null; q.e._mkey = motionKey(q.e); if (q.ready) keepTrack(q.e._mkey, { file: m2.file, poses: q.ready, ft: m.ft }); else q.e._mkey = null; }
+        e.data.motion = m; e.data.hidden = false; if (q) { q.e._preview = false; q.e.data.motion = m2; q.e.data.hidden = false; q.e._mt = null; q.e._mkey = motionKey(q.e); if (q.ready) keepTrack(q.e._mkey, { file: m2.file, poses: q.ready, ft: m.ft, raw: q.raw, fitted: true }); else q.e._mkey = null; }
         // what was fitted for the preview is what plays
-        if (raw) { e._mkey = motionKey(e); e._mt = null; if (done) keepTrack(e._mkey, { file: m.file, poses: done, ft: m.ft }); else e._mkey = null; }
+        if (raw) { e._mkey = motionKey(e); e._mt = null; if (done) keepTrack(e._mkey, { file: m.file, poses: done, ft: m.ft, ...(q ? { raw: raw0, fitted: true } : {}) }); else e._mkey = null; }
         const a = app.doc.anim, end = m.start + motionLen(m, a.fps); if (end > a.length) a.length = end;
         if (shots) { const s = L.scene3d; if (!(s.shots || []).length) s.camFree = JSON.parse(JSON.stringify(s.camera)); s.shots = [...(s.shots || []).filter((x) => x.f < start || x.f >= end), ...shots].sort((x, y) => x.f - y.f); L._sc = null; }
         if (hide !== !!L.private) this.setPrivate(L, hide, true);
@@ -3964,8 +4046,8 @@ export function tool3d(app) {
       const o = { id: uid(), kind: 'weapon', weapon: kind, name: def.label, pos: [L.scene3d.objects.length * 0.5, 0.9, 0], quat: [0, 0, 0, 1], scale: 1, color: '#cccccc' };
       if (host) {
         const side = def.grip === 'shield' ? 'L' : 'R';
-        Object.assign(o, { attach: { to: host.data.id, side } }, WD.gripTransform(side, def.grip, host.fig.H * 0.105));
-        host.data.pose = { ...host.data.pose, ...M.poseFromDegrees(M.handPose('Grip', side, !!(host.fig && host.fig.planarHands))) };
+        Object.assign(o, { attach: { to: host.data.id, side } }, gripIn(host.fig, side, def.grip));
+        host.data.pose = M.tuckThumbs(host.fig, { ...host.data.pose, ...M.poseFromDegrees(M.handPose('Grip', side, !!(host.fig && host.fig.planarHands))) });
       }
       await this.addObject(o, 'Add ' + def.label);
     },
@@ -3989,7 +4071,7 @@ export function tool3d(app) {
           const m = /^hand([LR])$/.exec(part), j = fig.joints[part];
           if (!j) { toast('This figure has no such part'); return; }
           e.data.attach = { to: fig.data.id, part, side: m ? m[1] : undefined };
-          if (m && def) { Object.assign(e.data, WD.gripTransform(m[1], def.grip, fig.fig.H * 0.105)); fig.data.pose = { ...fig.data.pose, ...M.poseFromDegrees(M.handPose('Grip', m[1], !!(fig.fig && fig.fig.planarHands))) }; }
+          if (m && def) { Object.assign(e.data, gripIn(fig.fig, m[1], def.grip)); fig.data.pose = M.tuckThumbs(fig.fig, { ...fig.data.pose, ...M.poseFromDegrees(M.handPose('Grip', m[1], !!(fig.fig && fig.fig.planarHands))) }); }
           else if (m) { e.data.pos = [(m[1] === 'L' ? 1 : -1) * fig.fig.H * 0.045, 0, 0]; e.data.quat = [0, 0, 0, 1]; } // in the palm, pointing with the hand
           else {
             // on the part, a little outside it, keeping the way it is turned in the scene
@@ -4207,7 +4289,7 @@ export function tool3d(app) {
     },
     async rebuildSel() {
       const L = this.layer(), rt = runtimes.get(L), e = rt && rt.objs.get(this.sel); if (!e) return;
-      rt.scene.remove(e.node); rt.objs.delete(this.sel);
+      e.node.removeFromParent(); rt.objs.delete(this.sel);
       await buildObject(L, rt, e.data);
       attachAll(rt); this.redraw(1);
     },
@@ -4226,7 +4308,7 @@ export function tool3d(app) {
       const L = this.layer(), rt = runtimes.get(L), e = rt && rt.objs.get(this.sel);
       if (!e) return;
       const b = this.snapshot(), ids = this.groupIds();
-      for (const id of ids) { const x = rt.objs.get(id); if (x) { rt.scene.remove(x.node); rt.objs.delete(id); } }
+      for (const id of ids) { const x = rt.objs.get(id); if (x) { x.node.removeFromParent(); rt.objs.delete(id); } }
       L.scene3d.objects = L.scene3d.objects.filter((o) => !ids.includes(o.id));
       this.sel = null; this.joint = null; this.multi = null;
       // the undo snapshot restores data only, so rebuild the runtime on undo
