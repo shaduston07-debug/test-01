@@ -1015,7 +1015,7 @@ export function parseBVH(text) {
   return { joints, frames, frameTime: ft };
 }
 // world positions + rotations of every BVH joint for one frame (row = null → rest pose)
-function bvhWorld(bvh, row) {
+export function bvhWorld(bvh, row) {
   const out = new Map();
   for (const j of bvh.joints) {
     const pos = v3(j.offset), q = new T.Quaternion();
@@ -1038,9 +1038,11 @@ function canonical(raw) {
   n = n.replace(/^(mixamorig|bip0?1|cc_base_|def[-_]|j_bip_[clr]_|valvebiped\.bip01_|character\d*_|rig_)/, '').replace(/[\s_.-]/g, '');
   if (!side) {
     if (n.startsWith('left')) { side = 'L'; n = n.slice(4); } else if (n.startsWith('right')) { side = 'R'; n = n.slice(5); }
-    else { const m = n.match(/^([lr])(collar|shldr|shoulder|uparm|upperarm|arm|forearm|lowarm|hand|wrist|thigh|upleg|shin|leg|lowleg|foot|toe|humerus|radius|femur|tibia|clavicle|thumb|index|mid|middle|ring|pinky|pinkie|little)/); if (m) { side = m[1].toUpperCase(); n = n.slice(1); } }
+    else { const m = n.match(/^([lr])(collar|shldr|shoulder|uparm|upperarm|arm|forearm|lowarm|hand|wrist|thigh|upleg|shin|leg|lowleg|foot|toe|calf|humerus|radius|femur|tibia|clavicle|thumb|index|mid|middle|ring|pinky|pinkie|little|finger[0-4])/); if (m) { side = m[1].toUpperCase(); n = n.slice(1); } }
   }
   n = n.replace(/^hand(?=(thumb|index|middle|ring|pinky|little))/, '').replace(/^(thumb|index|middle|mid|ring|pinky|pinkie|little)finger(?=\d)/, '$1');
+  // 3ds Max Biped: Finger0 / Finger01 / Finger02 = the thumb's three joints, Finger1… = the index…
+  if (side) n = n.replace(/^finger([0-4])([12])?$/, (m, f, k) => ['thumb', 'index', 'middle', 'ring', 'pinky'][f] + (+(k || 0) + 1));
   return { side, n };
 }
 const BODY_ALIAS = [
@@ -1049,8 +1051,9 @@ const BODY_ALIAS = [
 ];
 const SIDE_ALIAS = [
   ['clav', /^(shoulder|collar|clavicle)$/], ['shoulder', /^(arm|uparm|upperarm|shldr|humerus)$/], ['elbow', /^(forearm|lowarm|lowerarm|radius|elbow)$/], ['hand', /^(hand|wrist)$/],
-  ['hip', /^(upleg|upperleg|thigh|femur)$/], ['knee', /^(leg|lowleg|lowerleg|shin|tibia|knee|calf)$/], ['foot', /^(foot|ankle)$/], ['toe', /^(toebase|toes?)$/],
+  ['hip', /^(upleg|upperleg|thigh|femur)$/], ['knee', /^(leg|lowleg|lowerleg|shin|tibia|knee|calf)$/], ['foot', /^(foot|ankle)$/], ['toe', /^(toebase|toes?|toe0)$/],
 ];
+export { mapBVH as bvhMap };
 function mapBVH(bvh) { return mapRigNames(bvh.joints); }
 // map any named joints / bones (BVH joints, an imported model's skeleton) onto the figure's joints
 export function mapRigNames(list) {
@@ -1079,20 +1082,116 @@ export function mapRigNames(list) {
 }
 export function bvhInfo(bvh) { const m = mapBVH(bvh); return { frames: bvh.frames.length, mapped: Object.keys(m).length, hasBody: !!(m.pelvis && m.hipL && m.shoulderL) }; }
 
+// Keeps a retargeted pose within what a body can do (joint angles in the figure's T-pose bind, palms
+// down, facing +Z): elbows and knees bend only on their hinge (the upper arm / thigh turns to put the
+// hinge where the bend is), the forearm carries the hand's turn, and wrists, ankles and feet stay in
+// their range. The direction of every arm and leg bone stays exactly as recorded.
+function anatomy(fig, pose, o = {}) {
+  const X = new T.Vector3(1, 0, 0), Y = new T.Vector3(0, 1, 0), Z = new T.Vector3(0, 0, 1), rad = Math.PI / 180;
+  const Q = (n) => (pose[n] ? new T.Quaternion(...pose[n]) : null), rot = (ax, a) => new T.Quaternion().setFromAxisAngle(ax, a);
+  const st = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)), clip = (v, a, b) => Math.max(a, Math.min(b, v));
+  const twistOf = (q, k) => wrap(2 * Math.atan2(k === 0 ? q.x : k === 1 ? q.y : q.z, q.w));
+  for (const [S, sx] of [['L', 1], ['R', -1]]) {
+    // ── arm
+    let up = Q('shoulder' + S), fo = Q('elbow' + S), ha = Q('hand' + S);
+    if (up && fo) {
+      const ax = X.clone().multiplyScalar(sx), d = ax.clone().applyQuaternion(fo), bend = Math.acos(clip(d.dot(ax), -1, 1));
+      // the elbow closes forwards: turn the upper arm about itself until the forearm lies that way
+      const turn = -Math.atan2(d.y, d.z) * st(12 * rad, 35 * rad, bend), R = rot(X, turn);
+      up = up.multiply(R); fo = R.clone().invert().multiply(fo);
+      // the forearm = its hinge bend, then a turn about its own length
+      const d2 = ax.clone().applyQuaternion(fo), hinge = new T.Quaternion().setFromUnitVectors(ax, d2);
+      let tf = twistOf(hinge.clone().invert().multiply(fo), 0);
+      if (ha) {
+        const hd = ax.clone().applyQuaternion(ha), swing = new T.Quaternion().setFromUnitVectors(ax, hd), th = twistOf(swing.clone().invert().multiply(ha), 0);
+        // the hand's whole turn from the elbow: from palm down (a little past) round to palm up
+        let all = tf + th; const w = st(12 * rad, 35 * rad, bend); while (all > 95 * rad) all -= 2 * Math.PI; while (all < -265 * rad) all += 2 * Math.PI;
+        all += (clip(all, -170 * rad, 20 * rad) - all) * w;
+        const keep = clip(all * 0.4, -38 * rad, 38 * rad); tf = all - keep;
+        // bend of the wrist: up / down and sideways (towards the little finger more than the thumb)
+        let ud = Math.asin(clip(hd.y, -1, 1)), side = Math.atan2(hd.z, Math.max(0.05, hd.x * sx));
+        // the wrist's bend was read in the hand's old frame: turn it by what moved into the forearm
+        const c = Math.cos(tf - twistOf(hinge.clone().invert().multiply(fo), 0)), s0 = Math.sin(tf - twistOf(hinge.clone().invert().multiply(fo), 0));
+        [ud, side] = [ud * c + side * s0, side * c - ud * s0];
+        ud = clip(ud, -65 * rad, 60 * rad); side = clip(side, -26 * rad, 22 * rad);
+        const nd = new T.Vector3(sx * Math.cos(ud) * Math.cos(side), Math.sin(ud), Math.cos(ud) * Math.sin(side));
+        ha = new T.Quaternion().setFromUnitVectors(ax, nd).multiply(rot(X, keep));
+        if (o.palm && o.palm[S]) { ha = o.palm[S].half.clone().invert().multiply(ha).multiply(o.palm[S].full); }
+        pose['hand' + S] = ha.toArray();
+      }
+      fo = hinge.multiply(rot(X, tf)); if (o.palm && o.palm[S]) fo.multiply(o.palm[S].half);
+      pose['shoulder' + S] = up.toArray(); pose['elbow' + S] = fo.toArray();
+    }
+    // ── leg
+    let th = Q('hip' + S), sh = Q('knee' + S), ft = Q('foot' + S);
+    if (th && sh) {
+      const tl = fig.world['knee' + S].clone().sub(fig.world['hip' + S]).normalize(), sl = fig.world['foot' + S].clone().sub(fig.world['knee' + S]).normalize();
+      const d = sl.clone().applyQuaternion(sh), bend = Math.acos(clip(d.dot(tl), -1, 1));
+      const off = Math.atan2(d.x - tl.x, -(d.z - tl.z)); // 0: the shin folds straight back
+      let turn = -off * st(12 * rad, 30 * rad, bend);
+      if (o.noFeet && bend < 30 * rad) { // nothing recorded but the bone itself: a straight leg faces with the hips
+        const f = Z.clone().applyQuaternion(th.clone().invert()); turn += Math.atan2(f.x, f.z) * (1 - st(12 * rad, 30 * rad, bend));
+      }
+      const R = rot(tl.clone().negate(), turn);
+      th = th.multiply(R); sh = R.clone().invert().multiply(sh);
+      const d2 = sl.clone().applyQuaternion(sh), hinge = new T.Quaternion().setFromUnitVectors(sl, d2), tw = twistOf(hinge.clone().invert().multiply(sh), 1), sh0 = sh;
+      sh = hinge.multiply(rot(Y, clip(tw, -10 * rad, 10 * rad)));
+      if (ft) ft = sh.clone().invert().multiply(sh0).multiply(ft);
+      pose['hip' + S] = th.toArray(); pose['knee' + S] = sh.toArray();
+      if (ft) {
+        const e = new T.Euler().setFromQuaternion(ft, 'YXZ');
+        if (Math.abs(e.y) > 1.9) { e.y = wrap(e.y + Math.PI); e.x = Math.PI - e.x; e.z = wrap(e.z + Math.PI); e.x = wrap(e.x); }
+        let px = e.x, y = e.y * sx, r = e.z * sx;
+        if (o.noFeet) { // flat on the ground under an upright shin, pointed in the air
+          const chain = new T.Quaternion(); for (const k of ['pelvis', 'hip' + S, 'knee' + S]) if (pose[k]) chain.multiply(new T.Quaternion(...pose[k]));
+          const dn = Y.clone().negate().applyQuaternion(chain), tilt = Math.acos(clip(-dn.y, -1, 1)); px = clip(-Math.asin(clip(-Z.clone().applyQuaternion(chain).y, -1, 1)), -30 * rad, 45 * rad); px += (26 * rad - px) * st(35 * rad, 70 * rad, tilt); y = 6 * rad; r = 0;
+        }
+        px = clip(px, -34 * rad, 52 * rad); y = clip(y, -18 * rad, 30 * rad); r = clip(r, -16 * rad, 16 * rad);
+        pose['foot' + S] = new T.Quaternion().setFromEuler(new T.Euler(px, y * sx, r * sx, 'YXZ')).toArray();
+      }
+    }
+  }
+}
+
 // Retarget one BVH frame onto a drawing figure (its bind is a T-pose facing +Z).
 // Limbs copy the BVH bone directions (works whatever the BVH's rest pose is);
 // the rest copies world rotation changes. Returns a stored pose.
-export function retargetBVH(bvh, frameIndex, fig) {
+export function retargetBVH(bvh, frameIndex, fig, opt = {}) {
   const map = mapBVH(bvh);
   if (!map.pelvis) throw new Error('No hips / pelvis joint found in this BVH');
   const rest = bvhWorld(bvh, null), cur = bvhWorld(bvh, bvh.frames[Math.min(frameIndex, bvh.frames.length - 1)]);
   // face the BVH skeleton like ours: its left hip must point to +X
-  let yaw = new T.Quaternion();
-  if (map.hipL && map.hipR) { const rv = rest.get(map.hipL).p.clone().sub(rest.get(map.hipR).p); yaw.setFromAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(rv.z, rv.x)); }
+  let yaw = new T.Quaternion(); const upFix = new T.Quaternion();
+  const top = map.head || map.neck || map.chest;
+  if (top && map.pelvis) { const u = rest.get(top).p.clone().sub(rest.get(map.pelvis).p); if (Math.abs(u.z) > 2 * Math.abs(u.y)) upFix.setFromAxisAngle(new T.Vector3(1, 0, 0), u.z > 0 ? -Math.PI / 2 : Math.PI / 2); } // files with Z up (Blender, MakeHuman)
+  if (map.hipL && map.hipR) { const rv = rest.get(map.hipL).p.clone().sub(rest.get(map.hipR).p).applyQuaternion(upFix); yaw.setFromAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(rv.z, rv.x)); }
+  yaw.multiply(upFix);
+  // a still pose faces the front whichever way the performer was heading (cur only, not the rest)
+  let face = new T.Quaternion();
+  if (opt.face && map.hipL && map.hipR) {
+    const l = cur.get(map.hipL).p.clone().sub(cur.get(map.hipR).p).applyQuaternion(yaw); l.y = 0;
+    if (l.length() > 0.35 * rest.get(map.hipL).p.distanceTo(rest.get(map.hipR).p)) face.setFromAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(l.z, l.x));
+  }
   const yawI = yaw.clone().invert();
-  const P = (j, w) => w.get(j).p.clone().applyQuaternion(yaw);
-  const worldDelta = (j) => yaw.clone().multiply(cur.get(j).q.clone().multiply(rest.get(j).q.clone().invert())).multiply(yawI);
+  const P = (j, w) => { const p = w.get(j).p.clone().applyQuaternion(yaw); return w === cur ? p.applyQuaternion(face) : p; };
+  const worldDelta = (j) => face.clone().multiply(yaw).multiply(cur.get(j).q.clone().multiply(rest.get(j).q.clone().invert())).multiply(yawI);
   const LIMB_CHILD = { shoulderL: 'elbowL', elbowL: 'handL', hipL: 'kneeL', kneeL: 'footL', shoulderR: 'elbowR', elbowR: 'handR', hipR: 'kneeR', kneeR: 'footR' };
+  // The recording's rest pose need not be a T-pose like ours (arms down, A-pose…): the turn that
+  // takes its resting limb onto ours, taken out of the limb's / hand's rotation, so the arm's
+  // twist and the wrist follow the recording instead of staying as in the T-pose
+  const restFix = (a, b) => new T.Quaternion().setFromUnitVectors(fig.world[b].clone().sub(fig.world[a]).normalize(), P(map[b], rest).sub(P(map[a], rest)).normalize());
+  // Recordings rest palms down once the arm is out to the side (thumb to the front). A model
+  // sculpted palms forward or up gets its hand rolled to match, its forearm half of that.
+  const palm = {};
+  for (const S of ['L', 'R']) {
+    const h = fig.world['hand' + S], th = fig.world['thumb' + S + '3'] || fig.world['thumb' + S + '2'], el = fig.world['elbow' + S]; if (!h || !th || !el) continue;
+    const ax = h.clone().sub(el).normalize(), out = th.clone().sub(h); out.addScaledVector(ax, -out.dot(ax));
+    const fwd = new T.Vector3(0, 0, 1); fwd.addScaledVector(ax, -fwd.dot(ax)).normalize();
+    if (out.length() < 0.008 * fig.H) continue;
+    const ang = Math.atan2(out.clone().cross(fwd).dot(ax), out.dot(fwd));
+    if (Math.abs(ang) > 1) palm[S] = { full: new T.Quaternion().setFromAxisAngle(ax, ang), half: new T.Quaternion().setFromAxisAngle(ax, ang / 2) };
+  }
   const order = humanJointNames(), worldRot = {}, pose = {};
   const parentOf = (n) => fig.joints[n].parent && fig.joints[n].parent.name ? fig.joints[n].parent.name : null;
   for (const n of order) {
@@ -1103,7 +1202,18 @@ export function retargetBVH(bvh, frameIndex, fig) {
     if (child && map[n] && map[child]) {
       const ours = fig.world[child].clone().sub(fig.world[n]).normalize();
       const theirs = P(map[child], cur).sub(P(map[n], cur)).normalize();
-      w = new T.Quaternion().setFromUnitVectors(ours, theirs);
+      w = worldDelta(map[n]).multiply(restFix(n, child));
+      // exactly along the recorded bone, whatever its joints' own offsets do
+      w.premultiply(new T.Quaternion().setFromUnitVectors(ours.applyQuaternion(w).normalize(), theirs));
+    } else if (/^hand[LR]$/.test(n) && map[n] && map['elbow' + n.slice(4)]) w = worldDelta(map[n]).multiply(restFix('elbow' + n.slice(4), n));
+    else if (/^foot[LR]$/.test(n) && map[n] && map['knee' + n.slice(4)]) {
+      // legs that rest splayed carry their feet tilted with them: only that sideways tilt comes out
+      const d = P(map[n], rest).sub(P(map['knee' + n.slice(4)], rest)), splay = Math.atan2(d.x, -d.y);
+      w = worldDelta(map[n]); if (Math.abs(splay) > 0.12 && Math.abs(splay) < 1.2) w.multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 0, 1), splay));
+    } else if (/^(thumb|index|middle|ring|pinky)[LR]\d$/.test(n) && map[n]) {
+      // fingers: along the recorded finger bones, relative to the (already matched) hand
+      const k = +n.slice(-1), a0 = k < 3 ? n : n.slice(0, -1) + '2', b0 = n.slice(0, -1) + (k < 3 ? k + 1 : 3);
+      w = worldDelta(map[n]); if (map[a0] && map[b0] && fig.world[a0] && fig.world[b0]) w.multiply(restFix(a0, b0));
     } else if (map[n]) w = worldDelta(map[n]);
     if (w) { worldRot[n] = w; pose[n] = pw.clone().invert().multiply(w).toArray(); }
     else {
@@ -1112,12 +1222,15 @@ export function retargetBVH(bvh, frameIndex, fig) {
       worldRot[n] = pw.clone().multiply(lq);
     }
   }
+  anatomy(fig, pose, { noFeet: opt.noFeet, palm });
   // height: lift / lower the pelvis by the same proportion
   if (map.hipL && map.footL) {
     const legB = rest.get(map.hipL).p.distanceTo(rest.get(map.footL).p), legO = fig.world.hipL.distanceTo(fig.world.footL), k = legO / (legB || 1);
     const dy = (P(map.pelvis, cur).y - P(map.pelvis, rest).y) * k;
     pose.$root = [0, dy / fig.H, 0];
   }
+  // a recording without fingers: a natural hand (or the grip / fist the motion needs), not a flat one
+  for (const S of ['L', 'R']) if (!map['index' + S + 2]) Object.assign(pose, poseFromDegrees(handPose((opt.hands || {})[S] || opt.hand || 'Relaxed', S, !!fig.planarHands)));
   return pose;
 }
 // Retarget a Clip Studio pose (world bone positions in cm + rotations, from clipfile.js) onto a

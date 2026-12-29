@@ -13,6 +13,7 @@ import * as SC from './sculpt.js';
 import * as C from './creatures.js';
 import * as WD from './world3d.js';
 import * as MH from './mhbody.js';
+import * as AC from './armclear.js';
 import * as AS from './assets3d.js';
 import * as store from './storage.js';
 import { openFloating, closeFloat, isFloating, openPopover, closePopover } from './ui.js';
@@ -22,7 +23,7 @@ async function three() {
   if (!T) { T = await import('../vendor/three.bundle.js'); M.setThree(T); A.setThree(T); MH.setThree(T); M.setSculptor(async (b, c) => {
     try { return await MH.buildHumanGLB(b, c); } catch (e) { console.warn('figure model unavailable, using the base mesh', e); }
     try { return await MH.buildHumanMH(b, c); } catch (e) { console.warn('realistic body unavailable, sculpting one', e); return A.sculptHuman(b, c); }
-  }); C.setThree(T); WD.setThree(T); }
+  }); C.setThree(T); WD.setThree(T); AC.setThree(T); }
   return T;
 }
 
@@ -561,6 +562,35 @@ function syncObject(e) {
   else if (e.joints) applyPose({ joints: e.joints }, o);
 }
 
+// A pose just applied to a figure: arms and hands that ended up inside its body are moved out to the
+// surface (switch: Keep arms out of the body). The joints are set; returns the joints that changed.
+function armsOut(e) {
+  if (e.rig !== 'human' || !e.fig || !store.prefs.get('armsOut', true)) return null;
+  try {
+    const key = JSON.stringify({ ...e.data, pose: 0, pos: 0, quat: 0, hand: 0, name: 0, color: 0 });
+    if (e.fig.bodyKey !== key) {
+      M.applyPose(e.joints, {}, e.fig.rest || M.HUMAN_REST, e.fig.H); if (e.fig.drive) e.fig.drive();
+      e.fig.bodyShape = AC.measureBody(e.node, e.joints, e.fig.H); e.fig.bodyKey = key;
+    }
+    syncObject(e);
+    const r = AC.clearArms(e.node, e.joints, e.fig.bodyShape, e.fig.H); if (e.fig.drive) e.fig.drive();
+    return r;
+  } catch (err) { console.warn('arms', err); syncObject(e); return null; }
+}
+// The still pose library: one-frame recordings and hand-made poses, sharing a few skeletons
+let _stills = null;
+async function stillPoses() {
+  if (_stills) return _stills;
+  try { _stills = await (await fetch('vendor/mocap/stills.json')).json(); } catch { return null; }
+  return _stills;
+}
+const _stillBvh = new Map();
+function stillPose(p, lib, fig) {
+  if (!_stillBvh.has(p)) _stillBvh.set(p, M.parseBVH(lib.sk[p.k] + 'MOTION\nFrames: 1\nFrame Time: 0.033333\n' + p.r + '\n'));
+  return M.retargetBVH(_stillBvh.get(p), 0, fig, { face: true, hand: p.h, noFeet: !!p.nf });
+}
+function settlePose(e) { syncObject(e); const r = armsOut(e); if (r) e.data.pose = { ...e.data.pose, ...r.set }; return r; }
+
 // ───────── PBR materials from the asset library ─────────
 // Meshes without texture coordinates (the sculpted figures, shapes) get box-projected UVs.
 function boxUV(geo, tile) {
@@ -1067,7 +1097,15 @@ function shapeFrame(e, meshes) {
   const butts = peak(-1, -0.45 * Hn, 0.22 * Hn, 'wTT');
   // thigh centres (left / right) across the leg
   const th = [1, -1].map((s) => { let x = 0, z = 0, n = 0; for (const p of per) for (let i = 0; i < p.n; i++) if (p.wTh[i] > 0.6 && p.side[i] === s) { x += p.l[i]; z += p.f[i]; n++; } return n ? { l: x / n, f: z / n } : null; });
-  return { per, U, Lv, F, Hn, W, breasts, butts, th };
+  // the thigh bones (hip to knee) in the same coordinates: the slider thickens the leg round its bone
+  const bone = (s) => {
+    const S = s > 0 ? 'L' : 'R', out = [];
+    for (const m of meshes) for (const [i, b] of m.skeleton.bones.entries()) { const n = jb.get(b), k = n === 'hip' + S ? 0 : n === 'knee' + S ? 1 : -1; if (k < 0 || out[k] || (b.parent && jb.get(b.parent) === n)) continue;
+      const v = new T.Vector3().setFromMatrixPosition(m.skeleton.boneInverses[i].clone().invert()).applyMatrix4(m.bindMatrixInverse).applyMatrix4(M0i.clone().multiply(m.matrixWorld)).sub(pel); out[k] = { u: v.dot(U), l: v.dot(Lv), f: v.dot(F) }; }
+    return out[0] && out[1] && out[0].u - out[1].u > 0.1 * Hn ? out : null;
+  };
+  const thBone = [bone(1), bone(-1)];
+  return { per, U, Lv, F, Hn, W, breasts, butts, th, thBone };
 }
 function shapeModel(e) {
   const fig = e.fig; if (!fig || !fig.jointOfBone || fig.planar || e.rig !== 'human') return;
@@ -1118,7 +1156,7 @@ function shapeModel(e) {
         f -= aBt * (aBt > 0 ? 0.36 : 0.25) * rBt * k; u += aBt * 0.05 * rBt * k;
       });
       // thighs: fuller / slimmer around each leg
-      if (aT && p.wTh[i] > 0.05) { const c = fr.th[p.side[i] > 0 ? 0 : 1]; if (c) { const k = p.wTh[i] * gauss(Math.max(0, -u0 - 0.35 * Hn) / (0.6 * Hn)) * body; l += (l0 - c.l) * aT * 0.25 * k; f += (f0 - c.f) * aT * 0.25 * k; } }
+      if (aT && p.wTh[i] > 0.05) { const si = p.side[i] > 0 ? 0 : 1, tb = fr.thBone[si]; let c = fr.th[si]; if (tb) { const t = Math.max(0, Math.min(1, (tb[0].u - u0) / (tb[0].u - tb[1].u))); c = { l: tb[0].l + (tb[1].l - tb[0].l) * t, f: tb[0].f + (tb[1].f - tb[0].f) * t }; } if (c) { const k = p.wTh[i] * gauss(Math.max(0, -u0 - 0.35 * Hn) / (0.6 * Hn)) * body; l += (l0 - c.l) * aT * 0.25 * k; f += (f0 - c.f) * aT * 0.25 * k; } }
       const du = u - u0, dl = l - l0, df = f - f0;
       if (Math.abs(du) + Math.abs(dl) + Math.abs(df) < 1e-7) { out[i * 3] = P0[i * 3]; out[i * 3 + 1] = P0[i * 3 + 1]; out[i * 3 + 2] = P0[i * 3 + 2]; continue; }
       moved[i] = 1;
@@ -1306,7 +1344,7 @@ function importBundledCsp() {
 // a model pack built into a personal copy of the app (vendor/models-bundled.zip: manifest.json +
 // .glb files + thumbnails) goes into the downloaded-models library once
 let bundledModels = null;
-const BUNDLED_N = 35; // models in vendor/lookalikes/manifest.json (raise it when adding more)
+const BUNDLED_N = 36; // models in vendor/lookalikes/manifest.json (raise it when adding more)
 function importBundledModels() {
   return (bundledModels ||= (async () => {
     // models shipped with the app (vendor/lookalikes: manifest + .glb + thumbnails), added once
@@ -1319,6 +1357,16 @@ function importBundledModels() {
           let n = 0;
           for (const m of man) {
             if (have.has('sf:model:' + m.uid)) {
+              // a shipped model that was improved since: its new file replaces the old one
+              if (m.rev) {
+                const a = await store.getAsset('sf:model:' + m.uid);
+                if (a && (a.rev || 1) < m.rev) {
+                  const g = await fetch(new URL(m.file, base)); if (!g.ok) continue;
+                  a.bytes = await g.arrayBuffer(); a.size = a.bytes.byteLength; a.rev = m.rev; a.name = m.name;
+                  try { const t = await fetch(new URL(m.thumb, base)); if (t.ok) a.thumb = await t.arrayBuffer(); } catch { /* keeps the old one */ }
+                  await store.putAsset(a);
+                }
+              }
               // already there: newer settings (tapped arms) still reach it
               if (m.armHints || m.autorig || m.parts) {
                 const a = await store.getAsset('sf:model:' + m.uid);
@@ -1331,7 +1379,7 @@ function importBundledModels() {
             const bytes = await g.arrayBuffer();
             let thumb = null; try { const t = await fetch(new URL(m.thumb, base)); if (t.ok) thumb = await t.arrayBuffer(); } catch { /* none */ }
             await store.putAsset({ id: 'sf:model:' + m.uid, kind: 'model', src: 'Sketchfab', name: m.name, author: m.author, license: m.license, page: m.page,
-              ext: 'glb', bytes, thumb, added: Date.now() + n, size: bytes.byteLength, like: m.like || null, builtin: true, autorig: m.autorig || undefined, parts: m.parts || undefined, faceTurn: m.faceTurn || undefined, fit: m.fit || undefined, armHints: m.armHints || undefined });
+              ext: 'glb', bytes, thumb, added: Date.now() + n, size: bytes.byteLength, like: m.like || null, builtin: true, rev: m.rev || undefined, autorig: m.autorig || undefined, parts: m.parts || undefined, faceTurn: m.faceTurn || undefined, fit: m.fit || undefined, armHints: m.armHints || undefined });
             n++;
           }
           store.prefs.set('lookalikesDone', true); store.prefs.set('lookalikesN', man.length);
@@ -1408,7 +1456,7 @@ function folderBrowser({ title, folders, onPick, onHold, extra = [], startKey, r
     const list = query ? all.filter((it) => (it.label + ' ' + it.folder.label + ' ' + (it.folder.sub || '')).toLowerCase().includes(query)) : where === 'all' ? all : all.filter((it) => it.folder.key === where);
     const f = folders.find((x) => x.key === where);
     head.replaceChildren(h('b', {}, query ? `Search “${query}”` : f ? f.label : 'All'), h('span', { class: 'hint' }, ` · ${list.length}`));
-    grid.replaceChildren(...list.slice(0, 400).map((it) => {
+    grid.replaceChildren(...list.slice(0, 2000).map((it) => {
       const img = h('img', { alt: '' });
       if (typeof it.thumb === 'string') img.src = it.thumb; else if (typeof it.thumb === 'function') { img._thumb = it.thumb; io ? io.observe(img) : (queue.push([img, it.thumb]), pump()); }
       const bt = h('button', { class: 'lib3d-item my-model' + (cur === it.key ? ' on' : ''), onclick: () => { if (bt.dataset.held) { delete bt.dataset.held; return; } cur = it.key; grid.querySelectorAll('.on').forEach((x) => x.classList.remove('on')); bt.classList.add('on'); onPick(it); } }, img, h('span', {}, it.label));
@@ -1432,7 +1480,14 @@ function snapNode(node, opts = {}) {
   const sc = new T.Scene(); sc.add(new T.HemisphereLight(0xffffff, 0x8a8478, 1.2)); const sun = new T.DirectionalLight(0xffffff, 2.2); sun.position.set(2, 4, 3); sc.add(sun);
   const parent = node.parent, idx = parent ? parent.children.indexOf(node) : -1;
   sc.add(node); node.updateMatrixWorld(true);
-  const box = new T.Box3().setFromObject(node), c = box.getCenter(new T.Vector3()), size = box.getSize(new T.Vector3());
+  const box = new T.Box3();
+  if (opts.fig && opts.joints && opts.joints.head) {
+    // a posed figure is framed by where its joints are now (a skinned mesh's own box is its rest pose)
+    const v = new T.Vector3(), k = opts.fig.H * node.getWorldScale(new T.Vector3()).y, pad = (q, r) => { box.expandByPoint(q.clone().addScalar(r)); box.expandByPoint(q.clone().addScalar(-r)); };
+    for (const [n, jt] of Object.entries(opts.joints)) if (/^(pelvis|chest|neck|shoulder|elbow|hand|hip|knee|foot|toe|middle)/.test(n) && jt.getWorldPosition) pad(jt.getWorldPosition(v), 0.035 * k);
+    const hd = opts.joints.head; pad(hd.getWorldPosition(v).add(new T.Vector3(0, 0.07 * k, 0).applyQuaternion(hd.getWorldQuaternion(new T.Quaternion()))), 0.075 * k);
+  } else box.setFromObject(node);
+  const c = box.getCenter(new T.Vector3()), size = box.getSize(new T.Vector3());
   const cam = new T.PerspectiveCamera(30, 1, 0.01, 10000), r = Math.max(size.length() / 2, 0.01);
   const dir = new T.Vector3(...(opts.dir || [0.45, 0.25, 1])).normalize();
   cam.position.copy(c).add(dir.multiplyScalar(r / Math.sin((15 * Math.PI) / 180) * 1.02)); cam.near = r / 50; cam.far = r * 50; cam.lookAt(c); cam.updateProjectionMatrix();
@@ -2990,6 +3045,7 @@ export function tool3d(app) {
       ] });
     },
     async poseMenu(open) {
+      const stills = await stillPoses();
       const e = this.poseTarget();
       if (!e) { toast('Add a figure or a creature first'); return; }
       const cname = e.rig === 'creature' ? e.data.name : 'Dragon';
@@ -3000,16 +3056,20 @@ export function tool3d(app) {
       let mirror = !!store.prefs.get('cspMirror', false), last = null;
       const keepHands = () => Object.fromEntries(Object.entries(e.data.pose || {}).filter(([k]) => /^(thumb|index|middle|ring|pinky)[LR]\d$/.test(k)));
       // each item knows how to make its pose; thumbnails show it on this very figure
-      const make = (it) => (it.def ? { ...(e.rig === 'human' ? keepHands() : {}), ...M.poseFromDegrees(e.fig && e.fig.planarHands ? M.planarizeHands(it.def) : it.def) } : it.pose ? JSON.parse(JSON.stringify(it.pose)) : it.csp ? M.retargetCSP(it.csp, e.fig) : {});
-      const put = (it) => { try { const ps = make(it); if (it.sp && it.sp.hand) e.data.hand = JSON.parse(JSON.stringify(it.sp.hand)); e.data.pose = mirror && e.rig === 'human' ? M.mirrorStored(ps) : ps; syncObject(e); this.redraw(this.previewScale()); last = it; } catch (err) { console.error(err); toast('Could not apply that pose: ' + err.message, 4000); } };
+      const make = (it) => (it.def ? { ...(e.rig === 'human' ? keepHands() : {}), ...M.poseFromDegrees(e.fig && e.fig.planarHands ? M.planarizeHands(it.def) : it.def) } : it.pose ? JSON.parse(JSON.stringify(it.pose)) : it.csp ? M.retargetCSP(it.csp, e.fig) : it.still ? stillPose(it.still, stills, e.fig) : {});
+      const put = (it) => { try { const ps = make(it); if (it.sp && it.sp.hand) e.data.hand = JSON.parse(JSON.stringify(it.sp.hand)); e.data.pose = mirror && e.rig === 'human' ? M.mirrorStored(ps) : ps; settlePose(e); this.redraw(this.previewScale()); last = it; } catch (err) { console.error(err); toast('Could not apply that pose: ' + err.message, 4000); } };
       const thumbOf = (key, it) => () => {
         const k = 'pose:' + e.data.id + ':' + key; if (thumbMem.has(k)) return thumbMem.get(k);
-        try { M.applyPose(e.joints, make(it), rest, H); if (e.fig && e.fig.drive) e.fig.drive(); const url = snapNode(e.node, { dir: [0.3, 0.12, 1] }); thumbMem.set(k, url); return url; }
-        finally { syncObject(e); }
+        const was = e.data.pose; try { e.data.pose = make(it); settlePose(e); const url = snapNode(e.node, { dir: [0.4, 0.14, 1], fig: e.rig === 'human' ? e.fig : null, joints: e.joints }); thumbMem.set(k, url); return url; }
+        finally { e.data.pose = was; syncObject(e); }
       };
       const folders = [];
       const saved = store.prefs.get('savedPoses', []).filter((x) => x.rig === rigKey);
       folders.push({ key: 'mine', label: 'My poses', group: 'Mine', items: saved.map((sp, i) => ({ key: 'my' + i + sp.name, label: sp.name, pose: sp.pose, sp })) });
+      if (e.rig === 'human' && stills) {
+        const by = new Map(); for (const p of stills.poses) { if (!by.has(p.g)) by.set(p.g, []); by.get(p.g).push(p); }
+        for (const [g, ps] of by) folders.push({ key: 's:' + g, label: g, group: 'Pose library', items: ps.map((p, i) => ({ key: 's' + g + i, label: p.n, still: p })) });
+      }
       for (const [cat, poses] of Object.entries(lib)) folders.push({ key: 'b:' + cat, label: cat, group: 'Built-in', items: Object.entries(poses).map(([name, def]) => ({ key: cat + name, label: name, def })) });
       if (e.rig === 'human') {
         const csp = await importedCsp('csppose'), sets = new Map();
@@ -3017,7 +3077,8 @@ export function tool3d(app) {
         for (const [k, rs] of sets) folders.push({ key: 'csp:' + k, label: k.startsWith('my:') ? k.slice(3) : cspSetTitle(k, rs), sub: !k.startsWith('my:') && cspSetTitle(k, rs) !== k ? k : undefined, group: 'Clip Studio', items: rs.map((r) => ({ key: r.id, label: r.set && r.name.startsWith(r.set + ' · ') ? 'Pose ' + r.name.slice(r.set.length + 3) : r.name, csp: r.data, thumb: r.thumb ? URL.createObjectURL(store.toBlob(r.thumb)) : undefined })) });
       }
       for (const f of folders) for (const it of f.items) if (!it.thumb) it.thumb = thumbOf(it.key, it);
-      const extra = e.rig === 'human' ? [switchRow('Mirror (flip left ↔ right)', mirror, (v) => { mirror = v; store.prefs.set('cspMirror', v); if (last) put(last); })] : [];
+      const extra = e.rig === 'human' ? [switchRow('Mirror (flip left ↔ right)', mirror, (v) => { mirror = v; store.prefs.set('cspMirror', v); if (last) put(last); }),
+        switchRow('Keep arms out of the body', store.prefs.get('armsOut', true), (v) => { store.prefs.set('armsOut', v); if (last) put(last); })] : [];
       const fb = folderBrowser({ title: 'Poses', folders, extra, remember: open === 'mine' ? null : 'poseFolder:' + rigKey, startKey: open === 'mine' ? 'mine' : folders[1] && folders[1].key, onPick: put,
         hint: 'Tap a pose to put it on the figure. Hold one of your saved poses to rename or delete it.',
         onHold: (it, gone) => {
@@ -3163,6 +3224,8 @@ export function tool3d(app) {
     },
     mirrorPose() { const e = this.poseTarget(); if (!e || e.rig !== 'human') return; const b = this.snapshot(); e.data.pose = M.mirrorStored(e.data.pose || {}); syncObject(e); this.commit('Mirror pose', b); this.redraw(1); },
     // back to the pose it came in (as modelled, or the figure's standing pose), hands included
+    // (for tests) puts a pose on the selected figure the way the pose menus do
+    testPose(pose) { const e = this.selEntry(); e.data.pose = pose; return settlePose(e); },
     resetPose() { const e = this.poseTarget(); if (!e) return; const b = this.snapshot(); e.data.pose = {}; delete e.data.hand; syncObject(e); this.commit('Original pose', b); this.redraw(1); this.panelRefresh && this.panelRefresh(); },
     // back to where this layer's camera started (the default view, or the framing a big scene got)
     resetCamera() { const L = this.layer(); if (!L) return; const s = L.scene3d, b = this.snapshot(); s.camera = JSON.parse(JSON.stringify(s.camHome || defaultScene().camera)); s.followPersp = false; this.commit('Original camera', b); this.redraw(1); this.panelRefresh && this.panelRefresh(); },
@@ -3186,7 +3249,7 @@ export function tool3d(app) {
       let cur = null, bvh = null, k = 0, timer = 0, busy = false;
       const show = () => {
         if (!bvh || busy) return; busy = true;
-        try { e.data.pose = M.retargetBVH(bvh, k, e.fig); syncObject(e); this.redraw(this.previewScale()); } catch (err) { toast(err.message, 4000); }
+        try { e.data.pose = M.retargetBVH(bvh, k, e.fig, { hand: cur && cur.hand, noFeet: !!(cur && cur.noFeet) }); settlePose(e); this.redraw(this.previewScale()); } catch (err) { toast(err.message, 4000); }
         busy = false; slider.value = String(k); label.textContent = `${(k * bvh.frameTime).toFixed(1)} s · frame ${k + 1} of ${bvh.frames.length}`;
       };
       const stop = () => { if (timer) clearInterval(timer); timer = 0; playBtn.textContent = '▶ Play'; };
@@ -3224,7 +3287,7 @@ export function tool3d(app) {
       speed.onchange = () => { if (timer) { stop(); play(); } };
       const player = h('div', { class: 'mocap-player', style: { display: 'none' } }, title, slider, label, h('div', { class: 'mocap-ctl' }, stepBtn(-10, '−10'), stepBtn(-1, '‹'), playBtn, stepBtn(1, '›'), stepBtn(10, '+10'), speed));
       renderList();
-      dialog({ title: `Motion library (${man.length} motions)`, docked: true, body: h('div', {}, h('p', { class: 'hint' }, 'Real motion capture. Pick a motion, play or scrub it, and keep the frame you want to draw over. Orbit the camera to see it from any side.'), tabs, list, player), actions: [
+      dialog({ title: `Motion library (${man.length} motions)`, docked: true, body: h('div', {}, h('p', { class: 'hint' }, 'Real motion capture. Pick a motion, play or scrub it, and keep the frame you want to draw over. Orbit the camera to see it from any side.'), tabs, list, switchRow('Keep arms out of the body', store.prefs.get('armsOut', true), (v) => { store.prefs.set('armsOut', v); show(); }), player), actions: [
         { label: 'Credits', onClick: async () => { const L = await import('./learn/learn.js'); L.creditsDialog(); return false; } },
         { label: 'Cancel', onClick: () => { stop(); const s0 = JSON.parse(snap); e.data.pose = s0.objects.find((x) => x.id === e.data.id)?.pose || {}; syncObject(e); this.redraw(1); } },
         { label: 'Keep this pose', primary: true, onClick: () => { stop(); this.commit(cur ? 'Motion: ' + cur.title : 'Motion', snap); this.redraw(1); } },
@@ -3271,7 +3334,7 @@ export function tool3d(app) {
       const gloss = cspGloss;
       const label = (r) => (r.set && r.name.startsWith(r.set + ' · ') ? 'Pose ' + r.name.slice(r.set.length + 3) : r.name);
       const put = (r) => {
-        try { const ps = M.retargetCSP(r.data, e.fig); e.data.pose = mirror ? M.mirrorStored(ps) : ps; syncObject(e); this.redraw(this.previewScale()); return true; }
+        try { const ps = M.retargetCSP(r.data, e.fig); e.data.pose = mirror ? M.mirrorStored(ps) : ps; settlePose(e); this.redraw(this.previewScale()); return true; }
         catch (err) { console.error(err); toast('Could not apply that pose: ' + err.message, 4000); return false; }
       };
       const save = (r) => store.putAsset(r);
@@ -3368,7 +3431,7 @@ export function tool3d(app) {
       const info = M.bvhInfo(bvh);
       if (!info.hasBody) { toast(`Only ${info.mapped} joints matched a human skeleton — this BVH may use unusual joint names`, 5000); if (!info.mapped) return; }
       const b = this.snapshot();
-      const show = (k) => { try { e.data.pose = M.retargetBVH(bvh, k, e.fig); syncObject(e); this.redraw(this.previewScale()); } catch (err) { toast(err.message, 4000); } };
+      const show = (k) => { try { e.data.pose = M.retargetBVH(bvh, k, e.fig); settlePose(e); this.redraw(this.previewScale()); } catch (err) { toast(err.message, 4000); } };
       show(0);
       if (bvh.frames.length === 1) { this.commit('Import BVH pose', b); this.redraw(1); toast(`Pose imported (${info.mapped} joints matched)`); return; }
       let k = 0;

@@ -527,6 +527,19 @@ export function rigImported(node, mapNames) {
     }
     node.updateMatrixWorld(true);
   };
+  // bones between two matched ones of the spine (Spine1, a second neck bone…) turn part of the way:
+  // the back curves instead of folding at one joint
+  const between = new Map(), chainEnds = [];
+  {
+    const CH = ['pelvis', 'spine', 'chest', 'neck', 'head'].filter((n) => map[n] && joints[n]);
+    for (let i = 0; i + 1 < CH.length; i++) {
+      const lo = byBone.get(map[CH[i]].bone), hi = byBone.get(map[CH[i + 1]].bone), path = []; if (!lo || !hi) continue;
+      let p = hi.bone.parent; while (p && p !== lo.bone && bones.has(p)) { path.unshift(p); p = p.parent; }
+      if (p !== lo.bone || !path.length || path.some((b) => byBone.has(b))) continue;
+      path.forEach((b, k) => between.set(b, { lo, hi, t: (k + 1) / (path.length + 1), rest: local(b) }));
+      chainEnds.push(hi);
+    }
+  }
   const driveBones = () => {
     node.updateMatrixWorld(true);
     const cur = node.getWorldQuaternion(new T.Quaternion()).invert();
@@ -537,6 +550,10 @@ export function rigImported(node, mapNames) {
       if (d) {
         const jq = cur.clone().multiply(d.joint.getWorldQuaternion(new T.Quaternion()));
         q = jq.multiply(d.jBindInv).multiply(d.boneRest); // node-space world rotation
+        b.quaternion.copy(parentQ.clone().invert().multiply(q));
+      } else if (between.has(b)) {
+        const m = between.get(b), turn = (x) => cur.clone().multiply(x.joint.getWorldQuaternion(new T.Quaternion())).multiply(x.jBindInv);
+        q = turn(m.lo).slerp(turn(m.hi), m.t).multiply(m.rest);
         b.quaternion.copy(parentQ.clone().invert().multiply(q));
       } else {
         b.quaternion.copy(boneRestLocal.get(b));
@@ -550,6 +567,8 @@ export function rigImported(node, mapNames) {
     const parentScale = pelvisBone.parent.getWorldScale(new T.Vector3()).x / node.getWorldScale(new T.Vector3()).x;
     pelvisBone.position.copy(pelvisRest).add(dp.applyQuaternion(pelvisBone.parent.getWorldQuaternion(new T.Quaternion()).invert().multiply(node.getWorldQuaternion(new T.Quaternion()))).divideScalar(parentScale || 1));
     node.updateMatrixWorld(true);
+    // …and the bone after them stays on its joint, so the arms and hands are where the pose puts them
+    for (const d of chainEnds) { d.bone.position.copy(d.bone.parent.worldToLocal(d.joint.getWorldPosition(new T.Vector3()))); d.bone.updateMatrixWorld(true); }
   };
   // a skeleton fitted by autoRigHumanoid: at rest it stands exactly as it was sculpted (the generic
   // arm angle would swing arms modelled close to the body out through it). Rigs from a file keep
@@ -921,8 +940,16 @@ export function autoRigHumanoid(node, opt = {}) {
     }
   } catch (e) { console.warn('auto-rig parts', e); fixedBone.fill(null); capV.fill(null); neckV.fill(null); torsoV.fill(null); }
   if (opt.landmarksOnly) return { J, L, H, cx, minY };
+  // the jointed mannequin's spine: waist, mid-back and chest bend a third each. On models made of
+  // body parts the three sit where the mannequin has them between the hips and the neck
+  if (fixedBone.some(Boolean) && J.hipL && J.hipR) {
+    const h0 = lerp(J.hipL, J.hipR, 0.5), up = J.neck[1] - h0[1], ys = [0.2, 0.47, 0.74].map((f) => h0[1] + up * f);
+    // front to back: through the middle of the torso at that height
+    const zAt = (y, z0) => { let lo = Infinity, hi = -Infinity; for (const [pi, { a }] of parts.entries()) { const tv = torsoV[pi]; if (!tv) continue; for (let i = 0; i < tv.length; i++) if (tv[i] && Math.abs(a[i * 3 + 1] - y) < H * 0.012 && Math.abs(a[i * 3] - cx) < H * 0.05) { lo = Math.min(lo, a[i * 3 + 2]); hi = Math.max(hi, a[i * 3 + 2]); } } return hi > lo ? lo + (hi - lo) * (L > 0 ? 0.42 : 0.58) : z0; };
+    const x0 = h0[0]; J.spine = [x0, ys[0], zAt(ys[0], J.spine[2])]; J.mid = [x0, ys[1], zAt(ys[1], J.spine[2])]; J.chest = [x0, ys[2], zAt(ys[2], J.chest[2])];
+  } else J.mid = lerp(J.spine, J.chest, 0.5);
   // skeleton (Mixamo names, so rigImported maps it)
-  const SPEC = [['pelvis', 'Hips', null], ['spine', 'Spine', 'pelvis'], ['chest', 'Spine2', 'spine'], ['neck', 'Neck', 'chest'], ['head', 'Head', 'neck']];
+  const SPEC = [['pelvis', 'Hips', null], ['spine', 'Spine', 'pelvis'], ['mid', 'TorsoMid', 'spine'], ['chest', 'Spine2', 'mid'], ['neck', 'Neck', 'chest'], ['head', 'Head', 'neck']];
   for (const [S, side] of [['L', 'Left'], ['R', 'Right']]) SPEC.push(['clav' + S, side + 'Shoulder', 'chest'], ['shoulder' + S, side + 'Arm', 'clav' + S], ['elbow' + S, side + 'ForeArm', 'shoulder' + S], ['hand' + S, side + 'Hand', 'elbow' + S],
     ['hip' + S, side + 'UpLeg', 'pelvis'], ['knee' + S, side + 'Leg', 'hip' + S], ['foot' + S, side + 'Foot', 'knee' + S], ['toe' + S, side + 'ToeBase', 'foot' + S]);
   for (const [S, side] of [['L', 'Left'], ['R', 'Right']]) for (const fn of ['thumb', 'index', 'middle', 'ring', 'pinky']) {
@@ -937,7 +964,7 @@ export function autoRigHumanoid(node, opt = {}) {
     if (par) bones[bi[par]].add(b);
     bi[k] = bones.length; bones.push(b);
   }
-  const TAIL = { pelvis: 'spine', spine: 'chest', chest: 'neck', neck: 'head', head: 'headTop' };
+  const TAIL = { pelvis: 'spine', spine: 'mid', mid: 'chest', chest: 'neck', neck: 'head', head: 'headTop' };
   for (const S of ['L', 'R']) Object.assign(TAIL, { ['clav' + S]: 'shoulder' + S, ['shoulder' + S]: 'elbow' + S, ['elbow' + S]: 'hand' + S, ['hand' + S]: 'handTip' + S, ['hip' + S]: 'knee' + S, ['knee' + S]: 'foot' + S, ['foot' + S]: 'toe' + S, ['toe' + S]: 'toeTip' + S });
   for (const fk of Object.keys(fingInfo)) for (let k = 1; k <= 3; k++) TAIL[fk + k] = k < 3 ? fk + (k + 1) : fk + 'Tip';
   const segs = SPEC.map(([k]) => ({ k, a: new T.Vector3(...J[k]), b: new T.Vector3(...J[TAIL[k]]), side: /L\d?$/.test(k) ? 'L' : /R\d?$/.test(k) ? 'R' : '', limb: /^(clav|shoulder|elbow|hand|thumb|index|middle|ring|pinky)/.test(k) ? 'arm' : /^(hip|knee|foot|toe)/.test(k) ? 'leg' : 'body' }));
@@ -982,11 +1009,11 @@ export function autoRigHumanoid(node, opt = {}) {
   for (const { a } of parts) for (let i = 0; i < a.length; i += 3) { const y = a[i + 1]; if (y > Y(0.6) && y < Y(0.72) && Math.abs(a[i] - cx) < torsoHalf * 0.6) zs.push(Math.abs(a[i + 2] - J.chest[2])); }
   zs.sort((p, q) => p - q);
   const torsoDepth = zs.length ? Math.max(H * 0.045, Math.min(H * 0.11, zs[Math.floor(zs.length * 0.9)] * 1.02)) : H * 0.065;
-  const R0 = { pelvis: 0, spine: 0, chest: 0, neck: 0.035, head: 0.075, clav: 0.04, shoulder: 0.04, elbow: 0.035, hand: 0.03, hip: 0.065, knee: 0.05, foot: 0.04, toe: 0.03 };
+  const R0 = { pelvis: 0, spine: 0, mid: 0, chest: 0, neck: 0.035, head: 0.075, clav: 0.04, shoulder: 0.04, elbow: 0.035, hand: 0.03, hip: 0.065, knee: 0.05, foot: 0.04, toe: 0.03 };
   const sst = (e0, e1, x) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
   segs.forEach((sg, i) => {
     const base = sg.k.replace(/[LR]$/, '');
-    sg.torso = ['pelvis', 'spine', 'chest'].includes(base);
+    sg.torso = ['pelvis', 'spine', 'mid', 'chest'].includes(base);
     sg.r = sg.torso ? torsoHalf : R0[base] * H; sg.rz = sg.torso ? torsoDepth : sg.r;
     sg.dir = sg.b.clone().sub(sg.a); sg.len = sg.dir.length() || 1e-6; sg.dir.divideScalar(sg.len);
     sg.par = parentOf[sg.k] ? segs.findIndex((x) => x.k === parentOf[sg.k]) : -1;
@@ -1229,18 +1256,15 @@ export function autoRigHumanoid(node, opt = {}) {
     // another when the body twists or bends (the back plate sinks into the stomach): across each
     // waist joint they blend over a short band, so the torso bends like one body
     if (torsoV[pi]) {
-      const chain = [['pelvis', 'spine'], ['spine', 'chest']].map(([lo, hi]) => ({ lo: segIx[lo], hi: segIx[hi], y: J[hi] && J[hi][1] })).filter((c) => c.lo >= 0 && c.hi >= 0 && c.y !== undefined);
-      const band = H * 0.045;
+      const chain = ['pelvis', 'spine', 'mid', 'chest'], ys = chain.slice(1).map((k) => J[k][1]);
+      // each point between two spine joints is shared by them, so the torso curves like a spine
+      const gap = Math.min(ys[1] - ys[0], ys[2] - ys[1]), band = [Math.min(H * 0.05, gap * 0.8), gap * 0.62, gap * 0.62];
       for (let v = 0; v < cnt; v++) {
-        if (!torsoV[pi][v]) continue;
-        const y = a[v * 3 + 1];
-        for (const c of chain) {
-          if (Math.abs(y - c.y) >= band) continue;
-          const own = si[v * 4]; if (sw[v * 4] < 0.999 || (own !== c.lo && own !== c.hi)) continue;
-          const wh = sst(-band, band, y - c.y);
-          si[v * 4] = c.hi; sw[v * 4] = wh; si[v * 4 + 1] = c.lo; sw[v * 4 + 1] = 1 - wh; si[v * 4 + 2] = si[v * 4 + 3] = 0; sw[v * 4 + 2] = sw[v * 4 + 3] = 0;
-          break;
-        }
+        if (!torsoV[pi][v] || sw[v * 4] < 0.999) continue;
+        const own = si[v * 4]; if (!chain.some((k) => segIx[k] === own)) continue;
+        const y = a[v * 3 + 1], up = ys.map((y0, k) => sst(-band[k], band[k], y - y0)); // how much of each joint's turn it follows
+        const w = [1 - up[0], up[0] - up[0] * up[1], up[0] * up[1] * (1 - up[2]), up[0] * up[1] * up[2]];
+        for (let k = 0; k < 4; k++) { si[v * 4 + k] = segIx[chain[k]]; sw[v * 4 + k] = w[k]; }
       }
     }
     // A neck piece that also covers the trapezius: moving all of it with the neck swings the traps
