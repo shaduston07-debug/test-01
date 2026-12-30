@@ -1,6 +1,6 @@
 // Animation studio: multi-track timeline (each track = flipbook drawings + keyframed motion),
 // live "performance" motion capture, onion skinning, and GIF / video / PNG export.
-import { $, h, clamp, toast, dialog, field, switchRow, seg, makeCanvas, canvasToBlob, download } from './util.js';
+import { $, h, clamp, toast, dialog, field, switchRow, seg, makeCanvas, canvasAlive, canvasToBlob, download } from './util.js';
 import { ICONS } from './icons.js';
 import { encodeGif } from './gif.js';
 import * as UI from './ui.js';
@@ -142,6 +142,7 @@ export class Timeline {
     if (this.el.hidden) return;
     clearTimeout(this.rt);
     this.rt = setTimeout(() => {
+      if (!this.doc) return;
       // update the thumbnail of the drawing that was just edited
       const tr = this.doc.activeItem;
       const cel = tr && tr.celAt && tr.celAt(this.doc.playhead);
@@ -475,9 +476,14 @@ export class Timeline {
   step(dir) { this.closeBubble(); const L = this.grid ? this.doc.anim.length : Math.max(this.contentEnd(), this.doc.playhead + 1); this.setFrame((this.doc.playhead + dir + L) % L); }
 
   // ── frame ops on the active track ──
-  track() { const t = this.doc.activeItem; if (!t || t.type !== 'track') { toast('Select a track'); return null; } return t; }
+  track() { this.stop(); this.app.flushStroke(); const t = this.doc.activeItem; if (!t || t.type !== 'track') { toast('Select a track'); return null; } return t; }
   shiftAfter(t, from, by, except) { for (const c of t.cels) if (c !== except && c.start >= from) c.start += by; }
 
+  // no memory left for another drawing: say so instead of adding one that can't be drawn on
+  gotRoom(cel, t, before) {
+    if (canvasAlive(cel.canvas)) return true;
+    t.cels = before; toast('The iPad is out of memory for another drawing. Close other apps, or delete frames you don’t need', 4500); this.refresh(); return false;
+  }
   addFrame() {
     const t = this.track(); if (!t || !this.app.canAddRaster()) return;
     const d = this.doc, f = d.playhead + (t.celAt(d.playhead) ? 1 : 0);
@@ -485,7 +491,7 @@ export class Timeline {
     const hold = t.celAt(f);
     if (hold && hold.start < f) hold.dur = f - hold.start;
     else if (hold) this.shiftAfter(t, f, 1);
-    d.addCel(t, f, 1);
+    if (!this.gotRoom(d.addCel(t, f, 1), t, before)) return;
     if (f >= d.anim.length) d.anim.length = f + 1;
     this.pushCels('New frame', t, before);
     this.setFrame(f); this.app.changed();
@@ -498,7 +504,7 @@ export class Timeline {
     const before = t.cels.map((c) => ({ ...c }));
     const f = cur.start + cur.dur;
     this.shiftAfter(t, f, cur.dur);
-    const n = d.addCel(t, f, cur.dur);
+    const n = d.addCel(t, f, cur.dur); if (!this.gotRoom(n, t, before)) return;
     n.canvas.getContext('2d').drawImage(cur.canvas, 0, 0);
     d.anim.length = Math.max(d.anim.length, f + cur.dur);
     this.pushCels('Duplicate frame', t, before);
@@ -610,6 +616,9 @@ export class Timeline {
     }
     this.syncHead();
   }
+
+  // pictures that can be made again: small ones of the frames, the onion skin's scratch
+  freeMemory() { if (this.tint) { this.tint.width = this.tint.height = 0; this.tint = null; } for (const c of this.thumbs.values()) c.width = c.height = 0; this.thumbs.clear(); if (this.doc && this.el) this.refreshSoon(); }
 
   // ── onion skin (drawn under the tracks) ──
   drawOnion(ctx) {

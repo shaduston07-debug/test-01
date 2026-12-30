@@ -2348,7 +2348,7 @@ export function transformTool(app) {
     get snapPx() { return pref('tf.snapPx', 10); },
     guides: null,
     enter() {
-      this.entered = true;
+      this.entered = true; app.timeline.stop();
       const tg = app.doc.getTarget(false);
       if (!tg) { toast('Select a raster layer to transform'); return; }
       snapshot(tg.canvas);

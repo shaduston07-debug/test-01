@@ -35,6 +35,29 @@ export function makeCanvas(w, hgt) {
   return c;
 }
 
+// iPadOS gives a page only so much canvas memory. Past it a new canvas looks normal, but whatever
+// is drawn on it is silently dropped, for good. So a canvas that will hold a drawing is tried out
+// once (one pixel, read through a tiny canvas so the big one stays on the GPU).
+export const memory = { free: null }; // free(): the app lets go of what it can rebuild
+let probe = null;
+export function canvasAlive(c) {
+  if (c._alive) return true;
+  if (!probe) { probe = makeCanvas(1, 1); probe.getContext('2d', { willReadFrequently: true }); }
+  const p = probe.getContext('2d'), x = c.getContext('2d'); if (!x) return false;
+  const read = () => { p.clearRect(0, 0, 1, 1); p.drawImage(c, 0, 0, 1, 1, 0, 0, 1, 1); return p.getImageData(0, 0, 1, 1).data[3] > 0; };
+  if (!read()) {
+    x.save(); x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = 'source-over'; x.fillStyle = '#000'; x.fillRect(0, 0, 1, 1);
+    const ok = read(); x.clearRect(0, 0, 1, 1); x.restore(); if (!ok) return false;
+  }
+  return (c._alive = true);
+}
+// a canvas to keep a drawing on; when memory is full, room is made first (check canvasAlive after)
+export function drawingCanvas(w, hgt) {
+  let c = makeCanvas(w, hgt);
+  if (!canvasAlive(c) && memory.free) { c.width = c.height = 0; memory.free(); c = makeCanvas(w, hgt); }
+  return c;
+}
+
 export function cloneCanvas(src) {
   const c = makeCanvas(src.width, src.height);
   c.getContext('2d').drawImage(src, 0, 0);

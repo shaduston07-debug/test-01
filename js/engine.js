@@ -2,7 +2,7 @@
 // Paint/erase stamps go into a per-stroke buffer that is composited onto the layer with
 // the stroke opacity (so overlapping stamps never exceed it, like Procreate's "glaze").
 // Smudge works directly on the layer.
-import { makeCanvas, emptyRect, growRect, clampRect, clamp, hexToRgb } from './util.js';
+import { makeCanvas, drawingCanvas, emptyRect, growRect, clampRect, clamp, hexToRgb } from './util.js';
 import { snapshot, getBackup, pixelCmd } from './history.js';
 import { getTintedTip, getTipMask, getGrain, isInkBrush, steadyInk } from './brushes.js';
 
@@ -20,8 +20,8 @@ export class StrokeEngine {
 
   ensure(w, h) {
     if (!this.buffer || this.buffer.width !== w || this.buffer.height !== h) {
-      this.buffer = makeCanvas(w, h);
-      this.preview = makeCanvas(w, h);
+      this.buffer = drawingCanvas(w, h);
+      this.preview = drawingCanvas(w, h);
     }
   }
 

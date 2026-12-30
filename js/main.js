@@ -1,5 +1,5 @@
 // Inkwell Studio — app core: view, input & gestures, tools, rendering, persistence.
-import { $, $$, h, clamp, pressureCurveLUT, lookupCurve, emptyRect, growRect, toast, makeCanvas, rgbToHex, hexToRgb, canvasToBlob, dist, confirmDialog } from './util.js';
+import { $, $$, h, clamp, pressureCurveLUT, lookupCurve, emptyRect, growRect, toast, makeCanvas, canvasAlive, memory, rgbToHex, hexToRgb, canvasToBlob, dist, confirmDialog } from './util.js';
 import { ICONS } from './icons.js';
 import { Doc, Layer } from './doc.js';
 import { History, snapshot, pixelCmd, withUndo, setOwnerResolver } from './history.js';
@@ -59,6 +59,7 @@ class App {
       this.settings.v = SETTINGS_VERSION;
     }
     this.history = new History(() => this.updateUndoButtons());
+    memory.free = () => { this.trimMemory(); this.timeline && this.timeline.freeMemory(); };
     // which layer (or animation cel) a canvas belongs to: pixel steps are saved by layer id
     setOwnerResolver((canvas) => {
       const d = this.doc; if (!d) return null;
@@ -1435,6 +1436,7 @@ class App {
   // ───────── fill ─────────
   async fillAt(x, y, color = this.color, tolerance = null) {
     const d = this.doc;
+    this.timeline.stop();
     const target = d.getTarget(true);
     if (!target) { toast(d.isLocked(d.activeItem) ? 'This layer is locked' : 'Pick a raster layer to fill'); return; }
     const s = this.settings;
@@ -1497,7 +1499,12 @@ class App {
       coalesced: true,
       down(p) {
         const d = app.doc;
+        app.timeline.stop(); // a line belongs to the frame you see, not to one that is passing by
         const target = d.getTarget(true);
+        if (target && !canvasAlive(target.canvas)) {
+          d.reviveTarget(target).then((ok) => { toast(ok ? 'Memory was full: this drawing was reloaded, you can draw on it again' : 'The iPad is out of memory for this drawing. Close other apps, or delete layers or frames you don’t need', 4500); app.changed(); });
+          return false;
+        }
         if (!target) {
           const a = d.activeItem;
           toast(!a ? 'Add a layer first' : d.isLocked(a) ? `"${a.name}" is locked — unlock it in the Layers panel` : a.type === '3d' ? '3D layer — use the 3D tool, or Rasterize it to paint on it' : a.type === 'group' ? 'Pick a layer inside the group to paint on' : `"${a.name}" isn't a paint layer — pick or add a raster layer`);

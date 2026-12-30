@@ -1,6 +1,6 @@
 // Document model: raster layers, vector layers (comic frames, balloons), animation tracks.
 import { hooks } from './motion.js';
-import { makeCanvas, uid, canvasToBlob, blobToCanvas, dataURLToBlob, blobToDataURL } from './util.js';
+import { makeCanvas, drawingCanvas, canvasAlive, uid, canvasToBlob, blobToCanvas, dataURLToBlob, blobToDataURL } from './util.js';
 import { encodePNG } from './pool.js';
 
 // PNG-encode a layer only if it changed since the last save (canvas._ver is bumped by history).
@@ -427,7 +427,7 @@ export class Doc {
   panels() { const f = this.framesLayer(); return f && f.visible ? f.panels : []; }
 
   addCel(track, start, dur = 1) {
-    const cel = { id: uid(), start, dur, canvas: makeCanvas(this.width, this.height) };
+    const cel = { id: uid(), start, dur, canvas: drawingCanvas(this.width, this.height) };
     track.cels.push(cel); track.sortCels();
     return cel;
   }
@@ -456,6 +456,16 @@ export class Doc {
     }
     if (!it.isRaster || this.isLocked(it)) return null;
     return { canvas: it.canvas, layer: it, scale: 1, matrix: null, toLocal: (x, y) => ({ x, y }) };
+  }
+
+  // A drawing whose canvas got no memory takes no paint (see canvasAlive): give it a working one,
+  // with the picture last saved from it. Returns false when there is no memory for that either.
+  async reviveTarget(tg) {
+    const old = tg.canvas, img = old._blob ? await readImage(old._blob) : null, c = drawingCanvas(this.width, this.height);
+    if (!canvasAlive(c)) return false;
+    if (img) { c.getContext('2d').drawImage(img.canvas, 0, 0); img.canvas.width = img.canvas.height = 0; seedBlob(c, old._blob); }
+    for (const it of this.items) { if (it.canvas === old) it.canvas = c; for (const k of it.cels || []) if (k.canvas === old) k.canvas = c; }
+    return true;
   }
 
   // Scratch canvas covering only rectangle reg (doc px): drawn with a translate(-reg.x, -reg.y),
