@@ -1120,13 +1120,21 @@ function anatomy(fig, pose, o = {}) {
       const tl = fig.world['knee' + S].clone().sub(fig.world['hip' + S]).normalize(), sl = fig.world['foot' + S].clone().sub(fig.world['knee' + S]).normalize();
       const d = sl.clone().applyQuaternion(sh), bend = Math.acos(clip(d.dot(tl), -1, 1));
       const off = Math.atan2(d.x - tl.x, -(d.z - tl.z)); // 0: the shin folds straight back
-      const wl = st(12 * rad, 30 * rad, bend); let turn = -off * wl, face = 0;
+      let wl = st(12 * rad, 30 * rad, bend), face = 0, sure = 0;
+      if (ft && !o.noFeet) { // where the toes point: a knee locked a little backwards is no knee that faces backwards
+        const f = Z.clone().applyQuaternion(ft).applyQuaternion(sh); f.addScaledVector(tl, -f.dot(tl)); face = Math.atan2(f.x, f.z) - sx * 7 * rad; sure = st(0.35, 0.75, f.length());
+        wl *= 1 - sure * st(0.1, 0.6, -Math.cos(off + face)) * (1 - st(70 * rad, 100 * rad, bend));
+      }
+      let turn = -off * wl;
       if (o.noFeet) { const f = Z.clone().applyQuaternion(th.clone().invert()); face = Math.atan2(f.x, f.z); if (bend < 30 * rad) turn += face * (1 - wl); } // nothing recorded but the bone itself: a straight leg faces with the hips
-      if (o.rec) { const k = o.noFeet ? 0.25 * (1 - wl) : 0; o.rec[S].leg = [Math.cos(off) * wl + Math.cos(face) * k, -Math.sin(off) * wl + Math.sin(face) * k]; }
+      if (o.rec) { const k = 0.25 * (1 - wl) * (o.noFeet ? 1 : sure); o.rec[S].leg = [Math.cos(off) * wl + Math.cos(face) * k, -Math.sin(off) * wl + Math.sin(face) * k]; }
       if (o.trk) turn = o.trk[S].leg;
       const R = rot(tl.clone().negate(), turn);
       th = th.multiply(R); sh = R.clone().invert().multiply(sh);
-      const d2 = sl.clone().applyQuaternion(sh); { const fwd = d2.z - tl.z, m = Math.sin(3 * rad); if (fwd > m) { d2.z = tl.z + m; d2.normalize(); } } // a knee doesn't bend forwards
+      const d2 = sl.clone().applyQuaternion(sh), was = sh.clone(); { const fwd = d2.z - tl.z, m = Math.sin(3 * rad); if (fwd > m) { // a knee doesn't bend forwards: the leg goes straight from the hip to where the ankle is
+        const c = tl.clone().multiplyScalar(fig.world['knee' + S].distanceTo(fig.world['hip' + S])).addScaledVector(d2, fig.world['foot' + S].distanceTo(fig.world['knee' + S])).normalize();
+        const lean = new T.Quaternion().slerp(new T.Quaternion().setFromUnitVectors(tl, c), st(m, 0.2, fwd) * (1 - st(48 * rad, 70 * rad, bend))); th.multiply(lean); lean.invert(); was.premultiply(lean); sh = was; d2.applyQuaternion(lean); if (d2.z > tl.z + m) { d2.z = tl.z + m; d2.normalize(); }
+      } }
       const hinge = new T.Quaternion().setFromUnitVectors(sl, d2), tw = twistOf(hinge.clone().invert().multiply(sh), 1), sh0 = sh;
       sh = hinge.multiply(rot(Y, clip(tw, -10 * rad, 10 * rad)));
       if (ft) ft = sh.clone().invert().multiply(sh0).multiply(ft);
