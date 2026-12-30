@@ -516,14 +516,19 @@ export function rigImported(node, mapNames) {
     const saved = autoShrug ? shrug() : [];
     try { driveBones(); driveCaps(); } finally { for (const [j, q] of saved) j.quaternion.copy(q); if (saved.length) node.updateMatrixWorld(true); }
   };
-  // shoulder-cap helpers (auto-rigged jointed models): 85% of the arm's turn from its collarbone
-  const caps = ['L', 'R'].map((S) => { const c = node.getObjectByName('xcap' + S), arm = c && c.parent && c.parent.children.find((x) => x !== c && x.isBone); return c && arm ? { c, arm, armRest: arm.quaternion.clone(), capRest: c.quaternion.clone() } : null; }).filter(Boolean);
+  // shoulder-cap helpers (auto-rigged jointed models): 85% of the arm's turn from its collarbone;
+  // buttock helpers: half of the thigh's
+  const caps = ['L', 'R'].flatMap((S) => [['xcap', 0.85, /./], ['xbutt', GLUTE.turn, S === 'L' ? /^LeftUpLeg/ : /^RightUpLeg/]].map(([n, by, re]) => {
+    const c = node.getObjectByName(n + S), arm = c && c.parent && c.parent.children.find((x) => x !== c && x.isBone && !/^x(cap|butt)/.test(x.name) && re.test(x.name));
+    return c && arm ? { c, arm, by, tuck: n === 'xbutt' ? GLUTE.tuck : 0, armRest: arm.quaternion.clone(), capRest: c.quaternion.clone() } : null;
+  })).filter(Boolean);
   for (const k of caps) { k.armRest = boneRestLocal.get(k.arm) || k.armRest; k.capRest = boneRestLocal.get(k.c) || k.capRest; }
   const driveCaps = () => {
     if (!caps.length) return;
     for (const k of caps) {
       const d = k.arm.quaternion.clone().multiply(k.armRest.clone().invert());
-      k.c.quaternion.copy(new T.Quaternion().slerp(d, 0.85).multiply(k.capRest));
+      k.c.quaternion.copy(new T.Quaternion().slerp(d, k.by).multiply(k.capRest));
+      if (k.tuck) { const t = Math.min(1, Math.abs(new T.Vector3(0, -1, 0).applyQuaternion(d).x) / 0.8); k.c.scale.setScalar(1 - k.tuck * t * t * (3 - 2 * t)); } // under a leg raised sideways it flattens
     }
     node.updateMatrixWorld(true);
   };
@@ -658,6 +663,7 @@ function armorMH(fig, style) {
 // (height, where the hands and feet are, the body's centre line), a Mixamo-named skeleton is
 // placed on them, and every vertex is skinned to its nearest bones (arms never mix with legs,
 // left never with right). rigImported then poses it like any rigged model.
+const GLUTE = { w: 1, x: 0.025, up: 0.11, dn: 0.02, turn: 0.55, tuck: 0.2, tw: 0.35, t0: 0, t1: 0.09 };
 export function autoRigHumanoid(node, opt = {}) {
   node.updateMatrixWorld(true);
   const inv = new T.Matrix4().copy(node.matrixWorld).invert();
@@ -848,6 +854,7 @@ export function autoRigHumanoid(node, opt = {}) {
   const neckV = parts.map(() => null);
   // torso pieces (chest, abs, hips): per vertex 1
   const torsoV = parts.map(() => null);
+  const buttV = parts.map(() => null), pelvC = []; // buttock pieces
   // finger pieces: per vertex its finger ('indexL'…), and each finger's axis (joints fitted along it)
   const fingV = parts.map(() => null), fingInfo = {};
   try {
@@ -878,6 +885,7 @@ export function autoRigHumanoid(node, opt = {}) {
         if (/^(thumb|index|middle|ring|pinky)$/.test(nm) && side) { const fv = fingV[pi] ||= new Array(cnt).fill(''); for (const i of c.vs) fv[i] = nm + side; }
         if (bone === 'neck') { const nv = neckV[pi] ||= new Uint8Array(cnt); for (const i of c.vs) nv[i] = 1; }
         if (bone === 'chest' || bone === 'spine' || bone === 'pelvis') { const tv = torsoV[pi] ||= new Uint8Array(cnt); for (const i of c.vs) tv[i] = 1; }
+        if (bone === 'pelvis') pelvC.push([pi, cnt, c.vs, c.vs.reduce((t, i) => t + a[i * 3 + 2], 0) / c.vs.length]);
         if (/^(shoulder|deltoid|clavicle|clavicles)$/.test(nm) && side) { const cv = capV[pi] ||= new Array(cnt).fill(''); for (const i of c.vs) cv[i] = (/^clav/.test(nm) ? 'c' : '') + side; }
       }
     }
@@ -947,6 +955,13 @@ export function autoRigHumanoid(node, opt = {}) {
         const ft = merged('foot' + S, 'toes' + S);
         if (ft.length) { const f = J['foot' + S]; let far = null, fd = -1; for (let i = 0; i < ft.length; i += 3) { const d = (ft[i] - f[0]) ** 2 + (ft[i + 2] - f[2]) ** 2; if (d > fd) { fd = d; far = [ft[i], ft[i + 1], ft[i + 2]]; } } if (far) { J['toeTip' + S] = far; J['toe' + S] = lerp(f, far, 0.6).map((v, i) => i === 1 ? Math.min(v, f[1] - (f[1] - far[1]) * 0.6) : v); } }
       }
+    }
+    // the pieces of the pelvis that lie behind the hip joints and hang well below the hips' own piece:
+    // full buttocks (flatter ones, laid on the hips, look right staying with them)
+    if (ok && J.hipL && J.hipR && pelvC.length > 1) {
+      const low = ([pi, , vs]) => vs.reduce((m, i) => Math.min(m, parts[pi].a[i * 3 + 1]), Infinity), zh = (J.hipL[2] + J.hipR[2]) / 2, back = pelvC.filter((c) => (zh - c[3]) * L > H * 0.004), rest = pelvC.filter((c) => !back.includes(c));
+      const y0 = Math.min(...(rest.length ? rest : pelvC).map(low));
+      for (const c of back) if (y0 - low(c) > H * 0.018) { const bv = buttV[c[0]] ||= new Uint8Array(c[1]); for (const i of c[2]) bv[i] = 1; }
     }
   } catch (e) { console.warn('auto-rig parts', e); fixedBone.fill(null); capV.fill(null); neckV.fill(null); torsoV.fill(null); }
   if (opt.landmarksOnly) return { J, L, H, cx, minY };
@@ -1064,6 +1079,13 @@ export function autoRigHumanoid(node, opt = {}) {
     const p = J['shoulder' + S], pp = J['clav' + S];
     b.position.set(p[0] - pp[0], p[1] - pp[1], p[2] - pp[2]);
     bones[ci].add(b); capIx[S] = bones.length; bones.push(b);
+  }
+  // and the buttocks one at each hip joint
+  const buttIx = {};
+  if (buttV.some(Boolean)) for (const S of ['L', 'R']) {
+    const ci = SPEC.findIndex(([k]) => k === 'pelvis'), b = new T.Bone(), p = J['hip' + S], pp = J.pelvis; b.name = 'xbutt' + S;
+    b.position.set(p[0] - pp[0], p[1] - pp[1], p[2] - pp[2]);
+    bones[ci].add(b); buttIx[S] = bones.length; bones.push(b);
   }
   const skeleton = new T.Skeleton(bones);
   // everything goes into one group placed first under the node (rigImported turns that child)
@@ -1276,6 +1298,21 @@ export function autoRigHumanoid(node, opt = {}) {
         const w = [1 - up[0], up[0] - up[0] * up[1], up[0] * up[1] * (1 - up[2]), up[0] * up[1] * up[2]];
         for (let k = 0; k < 4; k++) { si[v * 4 + k] = segIx[chain[k]]; sw[v * 4 + k] = w[k]; }
       }
+    }
+    // Buttocks modelled as their own rounded piece stayed on the pelvis whole: with the thigh raised
+    // they hung below it like a ball. Each goes with its helper bone, which turns part of the way with
+    // the thigh, fading to the pelvis at the top; in the middle the two sides share
+    if (buttV[pi]) for (let v = 0; v < cnt; v++) {
+      if (!buttV[pi][v]) continue;
+      const x = (a[v * 3] - cx) * L, y = a[v * 3 + 1], wl = sst(-H * GLUTE.x, H * GLUTE.x, x), w = GLUTE.w * sst(-H * GLUTE.up, H * GLUTE.dn, (J.hipL[1] + J.hipR[1]) / 2 - y);
+      si.set([buttIx.L, buttIx.R, segIx.pelvis, 0], v * 4); sw.set([w * wl, w * (1 - wl), 1 - w, 0], v * 4);
+    }
+    // The thigh's round upper end, inside the hip, stays partly with the pelvis: turning whole
+    // with the leg it came out of the hip as a bump
+    if (fixedBone[pi] && buttV.some(Boolean)) for (let v = 0; v < cnt; v++) {
+      const k = fixedBone[pi][v]; if (k !== 'hipL' && k !== 'hipR') continue;
+      const w = GLUTE.tw * sst(H * GLUTE.t0, H * GLUTE.t1, a[v * 3 + 1] - J[k][1]); if (w < 0.004) continue;
+      si.set([segIx[k], segIx.pelvis, 0, 0], v * 4); sw.set([1 - w, w, 0, 0], v * 4);
     }
     // A neck piece that also covers the trapezius: moving all of it with the neck swings the traps
     // off the shoulders (down the back, out in front) as soon as the head turns. Only the column
