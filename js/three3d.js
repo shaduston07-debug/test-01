@@ -1881,7 +1881,7 @@ export function tool3d(app) {
       // can be put away when it gets in the way of another
       const parts = { rings: store.prefs.get('gzRings', true), arrows: store.prefs.get('gzArrows', true), scale: store.prefs.get('gzScale', true) };
       const show = !this.off && this.gizmoOn && (parts.rings || parts.arrows || parts.scale) && this.sel && rt.objs.has(this.sel) && ['object', 'move', 'rotate', 'scale', 'pose'].includes(this.mode) && !rt.objs.get(this.sel)._preview; // (no handles over a motion being previewed)
-      const ids = this.groupIds();
+      const ids = this.movingEntries().map((x) => x.data.id);
       rt.gizmoTarget = show ? { id: this.sel, joint: this.mode === 'object' || this.mode === 'pose' ? this.joint : null, ids: ids.length > 1 ? ids : null, parts } : null;
     },
     async redraw(scale = 1) {
@@ -2171,7 +2171,9 @@ export function tool3d(app) {
         const ka = 0.008 * this.gain(), o = e.data;
         const qy = new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), this.scr(dx) * ka);
         const qx = new T.Quaternion().setFromAxisAngle(right, this.scr(dy) * ka);
-        o.quat = qy.multiply(qx).multiply(e.node.quaternion).toArray();
+        const qt = qy.multiply(qx), c0 = e.node.position.clone();
+        for (const x of this.movingEntries()) if (x !== e && x.node.parent === e.node.parent) { x.data.quat = qt.clone().multiply(x.node.quaternion).toArray(); x.data.pos = x.node.position.clone().sub(c0).applyQuaternion(qt).add(c0).toArray(); syncObject(x); } // (a pair turns as one)
+        o.quat = qt.multiply(e.node.quaternion).toArray();
         syncObject(e);
       } else if (this.mode === 'orbit' || (this.mode === 'object' && !this.dragIK && !this.dragPose)) {
         if (this.mode === 'object' && !this.moved) return; // a tap selects (on release)
@@ -2189,7 +2191,7 @@ export function tool3d(app) {
         const e = rt.objs.get(this.sel); if (!e) return;
         const o = e.data;
         const ka = 0.008 * this.gain(), qd = new T.Quaternion().setFromAxisAngle(up, this.scr(dx) * ka).multiply(new T.Quaternion().setFromAxisAngle(right, this.scr(dy) * ka));
-        const grp = ['move', 'rotate', 'scale'].includes(this.mode) ? this.groupEntries() : [e];
+        const grp = ['move', 'rotate', 'scale'].includes(this.mode) ? this.movingEntries() : [e];
         if (this.mode === 'move') {
           const k = unit(cam.position.distanceTo(e.node.position)), dv = right.clone().multiplyScalar(dx * k).add(up.clone().multiplyScalar(-dy * k));
           for (const x of grp) { x.data.pos = x.node.position.clone().add(dv).toArray(); if (x !== e) syncObject(x); }
@@ -2350,7 +2352,7 @@ export function tool3d(app) {
         this.gz.per = sd.length() > 12 ? per : rt.camera.position.distanceTo(this.gz.c) * 0.002;
         this.gz.pp = new T.Vector2(p.x, p.y);
       }
-      if (!this.gz.joint) { const grp = this.groupEntries(); if (grp.length > 1) this.gz.group = grp.map((x) => ({ e: x, s0: x.data.scale || 1, wp0: x.node.getWorldPosition(new T.Vector3()) })); }
+      if (!this.gz.joint) { const grp = this.movingEntries(); if (grp.length > 1) this.gz.group = grp.map((x) => ({ e: x, s0: x.data.scale || 1, wp0: x.node.getWorldPosition(new T.Vector3()) })); }
       if (handle === 'sc') { this.gz.d0 = this.gz.last; this.gz.s0 = e.data.scale || 1; this.gz.p0 = e.node.getWorldPosition(new T.Vector3()); }
       return true;
     },
@@ -2726,7 +2728,7 @@ export function tool3d(app) {
       }
       if (e.joints) {
         const mo = app.doc.mode === 'animate' && o.motion;
-        if (mo) out.push(sec('Motion', h('p', { class: 'hint' }, `Plays “${mo.title}” on the timeline, from frame ${mo.start + 1}.`), grid(btn('Trim, speed…', () => this.motionDialog(L, o.id)), btn('Another motion…', () => this.motionLibrary()), btn('Keep this frame as a pose', () => this.endMotion(L, o.id, true)))));
+        if (mo) out.push(sec('Motion', h('p', { class: 'hint' }, `Plays “${mo.title}” on the timeline, from frame ${mo.start + 1}.`), grid(btn('Trim, speed…', () => this.motionDialog(L, o.id)), btn('Another motion…', () => this.motionLibrary()), btn('Keep this frame as a pose', () => this.endMotion(L, o.id, true))), ...(mo.duo && mo.duo.mate ? [switchRow('Move both figures together', store.prefs.get('pairMove', true), (v) => { store.prefs.set('pairMove', v); this.syncGizmo(); this.redraw(1); })] : [])));
         out.push(sec('Pose', grid(btn('Poses…', () => this.poseMenu()), btn('Save pose…', () => this.savePose()), human && btn('Hands…', () => this.handMenu()), human && btn('Mirror', () => this.mirrorPose()), human && btn('Motion library…', () => this.motionLibrary()), human && btn('BVH…', () => this.bvhMenu()), btn('Original pose', () => this.resetPose()),
             // an auto-rigged model whose facing was guessed wrong: turn it a quarter and rig it again
             o.kind === 'model' && o.autorig && btn('Fix the arms…', () => this.armFixStart(e)),
@@ -3279,6 +3281,13 @@ export function tool3d(app) {
       return ids;
     },
     groupEntries() { const rt = runtimes.get(this.layer()); return rt ? this.groupIds().map((id) => rt.objs.get(id)).filter(Boolean) : []; },
+    // what a move, a turn or a new size goes for: the selection, and with one of the two in a
+    // two-person motion the other as well (or they would no longer hold, hit or face each other)
+    movingEntries() {
+      const rt = runtimes.get(this.layer()), out = this.groupEntries(); if (!rt || !store.prefs.get('pairMove', true)) return out;
+      for (const e of [...out]) { const d = e.data.motion && e.data.motion.duo, x = e._pair ? rt.objs.get(e._pair) : !e._preview && d && d.mate ? rt.objs.get(d.mate) : null; if (x && !out.includes(x) && !x.data.hidden && (e._pair || (x.data.motion && x.data.motion.duo && x.data.motion.duo.mate === e.data.id))) out.push(x); }
+      return out;
+    },
     jointLabel(j) {
       const side = /L\d?$/.test(j) ? 'left ' : /R\d?$/.test(j) ? 'right ' : '';
       const base = j.replace(/^d_/, '').replace(/(L|R)(\d?)$/, '$2').replace(/(\d)$/, ' $1');
@@ -3669,7 +3678,7 @@ export function tool3d(app) {
           if (fit) { x.node.updateMatrixWorld(true); const z = new T.Box3().setFromObject(x.node).getSize(new T.Vector3()), big = Math.max(z.x, z.y, z.z); if (big > 0 && (big > 6 || big < 0.25)) { o.scale = +(1.8 / big).toPrecision(4); syncObject(x); } }
         }
         mate = { e: x, made, files, old: JSON.stringify({ pos: x.data.pos, quat: x.data.quat, pose: x.data.pose }), fits: {}, track: null, ready: null }; x._preview = true;
-        x.data.pos = e.data.pos.slice(); x.data.quat = e.data.quat.slice();
+        x.data.pos = e.data.pos.slice(); x.data.quat = e.data.quat.slice(); e._pair = x.data.id; x._pair = e.data.id;
       };
       const gone = (id, files = []) => { for (const k of files) L.models.delete(k); const rt = runtimes.get(L), x = rt.objs.get(id); if (x) { x.node.removeFromParent(); rt.objs.delete(id); } L.scene3d.objects = L.scene3d.objects.filter((o) => o.id !== id); };
       // fists in a fight, hands closed round the hilt in a sword fight
@@ -3689,7 +3698,7 @@ export function tool3d(app) {
         }
         attachAll(rt);
       };
-      const mateOut = () => { bladesOut(); const q = mate; mate = null; duo = null; if (!q) return; q.e._preview = false; if (q.made) gone(q.e.data.id, q.files); else { Object.assign(q.e.data, JSON.parse(q.old)); syncObject(q.e); } };
+      const mateOut = () => { bladesOut(); const q = mate; mate = null; duo = null; delete e._pair; if (!q) return; q.e._preview = false; delete q.e._pair; if (q.made) gone(q.e.data.id, q.files); else { Object.assign(q.e.data, JSON.parse(q.old)); syncObject(q.e); } };
       // each figure's share of the frame of the pair: scale and middle in its own heights
       const share = (x) => { const k = realSize(e) / realSize(x), g = x === e ? -1 : 1, f = duo.meet || [0, 0]; return { yaw: duo.yaw, s: duo.s * k, place: [(duo.mid[0] + g * f[0]) * k / x.fig.H, (duo.mid[1] + g * f[1]) * k / x.fig.H], ...(cur && cur.heads ? { heads: 1 } : {}) }; };
       const fits = {}; // what is played: the poses with the path over the floor worked out for them
@@ -3748,7 +3757,7 @@ export function tool3d(app) {
           }
           bvh = v;
           if (m.duo) {
-            mate.track = mate.ready = null; mate.bvh = v2; duo = M.duoFrame(v, v2, e.fig, mate.e.fig, { heads: !!m.heads });
+            mate.track = mate.ready = null; mate.bvh = v2; duo = M.duoFrame(v, v2, e.fig, mate.e.fig, { heads: !!m.heads, r: realSize(mate.e) / realSize(e) });
             const w = await M.bvhTrackAsync(v2, mate.e.fig, { hand: holds(m), duo: share(mate.e) }, off); if (!w || off()) return; mate.track = mate.raw = w;
           }
           const had = m.duo ? null : motionTracks.get(motionKey(e, m)), t = had ? had.poses : await M.bvhTrackAsync(bvh, e.fig, { hand: holds(m), noFeet: !!m.noFeet, duo: m.duo ? share(e) : null }, off); if (!t || off()) return;
@@ -3816,7 +3825,7 @@ export function tool3d(app) {
         if (cam !== 'mine' && SH.moves.size) { const part = (x, tr, mm) => ({ e: x, pose: (f) => clipPose({ poses: tr }, mm, motionAt(mm, f, fps)), hits: hitFrames(x, { poses: tr, ft: m.ft, beats: beat }, mm, fps) }); shots = this.shotsFor(subjectFrom([part(e, raw, m), ...(q ? [part(q.e, q.track, m2)] : [])], fps, start + total, 130), cam, start, total, seed, !!q); }
         if (q) { m.duo.mate = q.e.data.id; m2.duo.mate = e.data.id; } back(true);
         if (!anim) { const scene = JSON.parse(JSON.stringify(L.scene3d)); delete scene.shots; if (shots) { scene.camFree = scene.camera; scene.shots = shots; } const put = [[e.data.id, m]], lent = q && q.made ? q.files.map((k) => [k, L.models.get(k)]) : []; if (q) put.push([q.e.data.id, m2]); mateOut(); for (const [k, f] of lent) L.models.set(k, f); try { await motionCanvas(app, L, scene, put, hide); } finally { for (const [k] of lent) L.models.delete(k); } return; }
-        e.data.motion = m; e.data.hidden = false; if (q) { q.e._preview = false; q.e.data.motion = m2; q.e.data.hidden = false; q.e._mt = null; q.e._mkey = motionKey(q.e); if (q.ready) keepTrack(q.e._mkey, { file: m2.file, poses: q.ready, ft: m.ft, raw: q.raw, fitted: true }); else q.e._mkey = null; }
+        e.data.motion = m; e.data.hidden = false; delete e._pair; if (q) { q.e._preview = false; delete q.e._pair; q.e.data.motion = m2; q.e.data.hidden = false; q.e._mt = null; q.e._mkey = motionKey(q.e); if (q.ready) keepTrack(q.e._mkey, { file: m2.file, poses: q.ready, ft: m.ft, raw: q.raw, fitted: true }); else q.e._mkey = null; }
         // what was fitted for the preview is what plays
         if (raw) { e._mkey = motionKey(e); e._mt = null; if (done) keepTrack(e._mkey, { file: m.file, poses: done, ft: m.ft, ...(q ? { raw: raw0, fitted: true } : {}) }); else e._mkey = null; }
         const a = app.doc.anim, end = m.start + motionLen(m, a.fps); if (end > a.length) a.length = end;
@@ -3829,7 +3838,7 @@ export function tool3d(app) {
       };
       dialog({ title: `Motion library (${man.length} motions)`, docked: true, body: h('div', {}, h('p', { class: 'hint' }, anim ? 'Add a motion and it plays on the timeline like a video to draw over.' : 'Play a motion as an animation to draw over, or stop on a frame and keep the pose.'), tabs, list, player, switchRow('Hide it from the time-lapse', hide, (v) => { hide = v; store.prefs.set('motionPrivate', v); }), switchRow('Keep arms out of the body', store.prefs.get('armsOut', true), (v) => { store.prefs.set('armsOut', v); ready = null; if (track) { show(); prepare(); } }), h('button', { class: 'link-btn', onclick: async () => { const L2 = await import('./learn/learn.js'); L2.creditsDialog(); } }, 'Where the motions come from')), actions: [
         { label: 'Cancel', onClick: () => { back(); this.redraw(1); if (backTo) app.setTool(backTo); } },
-        { label: 'Keep pose', onClick: () => { if (!bvh || !track) { toast('Pick a motion first'); return false; } stop(); show(); closed = true; if (L._shot && !anim) L.scene3d.camera = { ...L._shot }; L._shotPrev = false; L._shot = null; e._preview = false; delete e.data.motion; if (duo) { mate.e._preview = false; delete mate.e.data.motion; } this.syncGizmo(); this.commit(cur ? 'Pose from ' + cur.title : 'Motion', snap); this.redraw(1); if (anim) app.timeline.refresh(); } },
+        { label: 'Keep pose', onClick: () => { if (!bvh || !track) { toast('Pick a motion first'); return false; } stop(); show(); closed = true; if (L._shot && !anim) L.scene3d.camera = { ...L._shot }; L._shotPrev = false; L._shot = null; e._preview = false; delete e.data.motion; delete e._pair; if (duo) { mate.e._preview = false; delete mate.e._pair; delete mate.e.data.motion; } this.syncGizmo(); this.commit(cur ? 'Pose from ' + cur.title : 'Motion', snap); this.redraw(1); if (anim) app.timeline.refresh(); } },
         { label: anim ? 'Add to timeline' : 'Play in an animation', primary: true, onClick: toTimeline },
       ], onClose: () => { if (!closed) { back(); this.redraw(1); } } });
     },

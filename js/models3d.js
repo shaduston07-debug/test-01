@@ -1360,7 +1360,7 @@ export const bladeAxis = (fig, S) => new T.Vector3(S === 'L' ? 1 : -1, 0, 0).mul
 // facing you where they face the same way), the common scale and the middle of where they go.
 export function duoFrame(a, b, figA, figB, opt = {}) {
   const read = (bvh, fig) => { const at = [], all = [], side = new T.Vector3(); let leg = 1; for (let k = 0; k < bvh.frames.length; k += 3) retargetBVH(bvh, k, fig, { raw: true, where: (p, l) => { leg = l; at.push(p('pelvis')); all.push(Object.fromEntries([...MEET, 'head'].map((j) => [j, p(j)]))); }, head: (v) => { v.y = 0; if (v.length() > 1e-6) side.add(v.normalize()); } }); return { at, all, side: side.divideScalar(at.length), s: fig.world.hipL.distanceTo(fig.world.footL) / (leg || 1) }; };
-  const A = read(a, figA), B = read(b, figB), n = Math.min(A.at.length, B.at.length), d = new T.Vector3(), Y = new T.Vector3(0, 1, 0), s = (A.s + B.s) / 2;
+  const A = read(a, figA), B = read(b, figB), n = Math.min(A.at.length, B.at.length), d = new T.Vector3(), Y = new T.Vector3(0, 1, 0), s = (A.s + B.s * (opt.r || 1)) / 2; // (r: size of the second figure's units in the first one's)
   let c2 = 0, s2 = 0; for (let k = 0; k < n; k++) { const g = B.at[k].clone().sub(A.at[k]), t = 2 * Math.atan2(g.z, g.x), l = Math.hypot(g.x, g.z); d.add(g); c2 += l * Math.cos(t); s2 += l * Math.sin(t); }
   let yaw = Math.atan2(s2, c2) / 2; if (d.x * Math.cos(yaw) + d.z * Math.sin(yaw) < 0) yaw += Math.PI; // (the line between them, also when they change sides)
   if (A.side.clone().add(B.side).applyAxisAngle(Y, yaw).x < -0.8) yaw += Math.PI;
